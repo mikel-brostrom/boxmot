@@ -1,4 +1,4 @@
-"""验证 ByteTrack 专用 PAKF 和第二轮原始 IoU 匹配。"""
+"""验证 ByteTrack 专用 PAKF 和第二轮 MDRM 匹配。"""
 
 import numpy as np
 import pytest
@@ -66,9 +66,9 @@ def test_xywh_lost_prediction_and_raw_iou_on_both_update_paths():
 
 @pytest.mark.parametrize(
     ('first_score', 'second_score', 'offset', 'matched'),
-    [(0.46, 0.44, 7, False), (0.99, 0.11, 6, True)],
+    [(0.46, 0.44, 7, True), (0.99, 0.11, 6, False)],
 )
-def test_second_association_uses_raw_iou(first_score, second_score, offset, matched):
+def test_second_association_uses_mdrm(first_score, second_score, offset, matched):
     tracker = ByteTrack()
     image = np.zeros((60, 80, 3), dtype=np.uint8)
     tracker.update(np.array([[0, 0, 20, 10, first_score, 0]]), image)

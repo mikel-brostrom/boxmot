@@ -7,6 +7,7 @@ import numpy as np
 from boxmot.trackers.basetracker import BaseTracker
 from boxmot.trackers.bytetrack.basetrack import BaseTrack, TrackState
 from boxmot.trackers.bytetrack.pakf import PAKalmanFilterXYWH
+from boxmot.trackers.bytetrack.uav_matching import mdrm_cost, suppress_duplicates
 from boxmot.utils.matching import fuse_score, iou_distance, linear_assignment
 from boxmot.utils.ops import xywh2tlwh, xywh2xyxy, xyxy2xywh
 
@@ -188,6 +189,7 @@ class ByteTrack(BaseTracker):
         self.active_tracks = []  # type: list[STrack]
         self.lost_stracks = []  # type: list[STrack]
         self.removed_stracks = []  # type: list[STrack]
+        self.uav_stats = {"frames": 0, "high_matches": 0, "low_matches": 0, "dsi_first": 0, "dsi_second": 0}
 
     @BaseTracker.setup_decorator
     @BaseTracker.per_class_decorator
@@ -199,6 +201,7 @@ class ByteTrack(BaseTracker):
 
         dets = np.hstack([dets, np.arange(len(dets)).reshape(-1, 1)])
         self.frame_count += 1
+        self.uav_stats["frames"] += 1
         activated_starcks = []
         refind_stracks = []
         lost_stracks = []
@@ -240,6 +243,7 @@ class ByteTrack(BaseTracker):
             dists, thresh=self.match_thresh
         )
 
+        self.uav_stats["high_matches"] += len(matches)
         for itracked, idet in matches:
             track = strack_pool[itracked]
             det = detections[idet]
@@ -264,8 +268,9 @@ class ByteTrack(BaseTracker):
             for i in u_track
             if strack_pool[i].state == TrackState.Tracked
         ]
-        dists = iou_distance(r_tracked_stracks, detections_second)
+        dists = mdrm_cost(r_tracked_stracks, detections_second, self.frame_count)
         matches, u_track, u_detection_second = linear_assignment(dists, thresh=0.5)
+        self.uav_stats["low_matches"] += len(matches)
         for itracked, idet in matches:
             track = r_tracked_stracks[itracked]
             det = detections_second[idet]
@@ -284,6 +289,10 @@ class ByteTrack(BaseTracker):
 
         """Deal with unconfirmed tracks, usually tracks with only one beginning frame"""
         detections = [detections[i] for i in u_detection]
+        detections, suppressed = suppress_duplicates(
+            joint_stracks(activated_starcks, refind_stracks), detections, self.frame_count
+        )
+        self.uav_stats["dsi_first"] += suppressed
         dists = iou_distance(unconfirmed, detections)
         # if not self.args.mot20:
         dists = fuse_score(dists, detections)
@@ -297,8 +306,12 @@ class ByteTrack(BaseTracker):
             removed_stracks.append(track)
 
         """ Step 4: Init new stracks"""
-        for inew in u_detection:
-            track = detections[inew]
+        candidates = [detections[i] for i in u_detection]
+        candidates, suppressed = suppress_duplicates(
+            joint_stracks(activated_starcks, refind_stracks), candidates, self.frame_count
+        )
+        self.uav_stats["dsi_second"] += suppressed
+        for track in candidates:
             if track.conf < self.det_thresh:
                 continue
             track.activate(self.kalman_filter, self.frame_count)
