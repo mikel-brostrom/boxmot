@@ -4,21 +4,20 @@ from collections import deque
 
 import numpy as np
 
-from boxmot.motion.kalman_filters.aabb.xyah_kf import KalmanFilterXYAH
 from boxmot.trackers.basetracker import BaseTracker
 from boxmot.trackers.bytetrack.basetrack import BaseTrack, TrackState
+from boxmot.trackers.bytetrack.pakf import PAKalmanFilterXYWH
 from boxmot.utils.matching import fuse_score, iou_distance, linear_assignment
-from boxmot.utils.ops import tlwh2xyah, xywh2tlwh, xywh2xyxy, xyxy2xywh
+from boxmot.utils.ops import xywh2tlwh, xywh2xyxy, xyxy2xywh
 
 
 class STrack(BaseTrack):
-    shared_kalman = KalmanFilterXYAH()
+    shared_kalman = PAKalmanFilterXYWH()
 
     def __init__(self, det, max_obs):
         # wait activate
         self.xywh = xyxy2xywh(det[0:4])  # (x1, y1, x2, y2) --> (xc, yc, w, h)
         self.tlwh = xywh2tlwh(self.xywh)  # (xc, yc, w, h) --> (t, l, w, h)
-        self.xyah = tlwh2xyah(self.tlwh)
         self.conf = det[4]
         self.cls = det[5]
         self.det_ind = det[6]
@@ -28,13 +27,15 @@ class STrack(BaseTrack):
         self.is_activated = False
         self.tracklet_len = 0
         self.history_observations = deque([], maxlen=self.max_obs)
+        self.previous_iou = None
 
     def predict(self):
         mean_state = self.mean.copy()
         if self.state != TrackState.Tracked:
-            mean_state[7] = 0
+            # XYWH 的宽、高均有独立速度，丢失时停止尺度外推。
+            mean_state[6:8] = 0
         self.mean, self.covariance = self.kalman_filter.predict(
-            mean_state, self.covariance
+            mean_state, self.covariance, self.previous_iou
         )
 
     @staticmethod
@@ -44,9 +45,10 @@ class STrack(BaseTrack):
             multi_covariance = np.asarray([st.covariance for st in stracks])
             for i, st in enumerate(stracks):
                 if st.state != TrackState.Tracked:
-                    multi_mean[i][7] = 0
+                    # 与单轨预测一致，丢失时停止宽高速度外推。
+                    multi_mean[i, 6:8] = 0
             multi_mean, multi_covariance = STrack.shared_kalman.multi_predict(
-                multi_mean, multi_covariance
+                multi_mean, multi_covariance, [st.previous_iou for st in stracks]
             )
             for i, (mean, cov) in enumerate(zip(multi_mean, multi_covariance)):
                 stracks[i].mean = mean
@@ -56,7 +58,7 @@ class STrack(BaseTrack):
         """Start a new tracklet"""
         self.kalman_filter = kalman_filter
         self.id = self.next_id()
-        self.mean, self.covariance = self.kalman_filter.initiate(self.xyah)
+        self.mean, self.covariance = self.kalman_filter.initiate(self.xywh)
 
         self.tracklet_len = 0
         self.state = TrackState.Tracked
@@ -66,9 +68,15 @@ class STrack(BaseTrack):
         self.frame_id = frame_id
         self.start_frame = frame_id
 
+    def _record_match(self, new_track):
+        """在状态修正前记录原始框 IoU。"""
+        raw_iou = 1.0 - iou_distance([self], [new_track])[0, 0]
+        self.previous_iou = float(np.clip(raw_iou, 0.0, 1.0))
+
     def re_activate(self, new_track, frame_id, new_id=False):
+        self._record_match(new_track)
         self.mean, self.covariance = self.kalman_filter.update(
-            self.mean, self.covariance, new_track.xyah
+            self.mean, self.covariance, new_track.xywh, new_track.conf
         )
         self.tracklet_len = 0
         self.state = TrackState.Tracked
@@ -92,8 +100,9 @@ class STrack(BaseTrack):
         self.tracklet_len += 1
         self.history_observations.append(self.xyxy)
 
+        self._record_match(new_track)
         self.mean, self.covariance = self.kalman_filter.update(
-            self.mean, self.covariance, new_track.xyah
+            self.mean, self.covariance, new_track.xywh, new_track.conf
         )
         self.state = TrackState.Tracked
         self.is_activated = True
@@ -110,8 +119,7 @@ class STrack(BaseTrack):
         if self.mean is None:
             ret = self.xywh.copy()  # (xc, yc, w, h)
         else:
-            ret = self.mean[:4].copy()  # kf (xc, yc, a, h)
-            ret[2] *= ret[3]  # (xc, yc, a, h)  -->  (xc, yc, w, h)
+            ret = self.mean[:4].copy()  # kf (xc, yc, w, h)
         ret = xywh2xyxy(ret)
         return ret
 
@@ -145,7 +153,7 @@ class ByteTrack(BaseTracker):
     - removed_stracks (list[STrack]): List of removed tracks.
     - buffer_size (int): Size of the track buffer based on frame rate.
     - max_time_lost (int): Maximum time a track can be lost.
-    - kalman_filter (KalmanFilterXYAH): Kalman filter for motion prediction.
+    - kalman_filter (PAKalmanFilterXYWH): Kalman filter for motion prediction.
     """
 
     def __init__(
@@ -175,7 +183,7 @@ class ByteTrack(BaseTracker):
         self.det_thresh = track_thresh  # Same as track_thresh
 
         # Motion model
-        self.kalman_filter = KalmanFilterXYAH()
+        self.kalman_filter = PAKalmanFilterXYWH()
         
         self.active_tracks = []  # type: list[STrack]
         self.lost_stracks = []  # type: list[STrack]
