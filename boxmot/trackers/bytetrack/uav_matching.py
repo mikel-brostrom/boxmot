@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from boxmot.trackers.bytetrack.sa_siou import sa_siou_similarity
 from boxmot.utils.matching import iou_distance
 
 
@@ -24,11 +25,13 @@ def mdrm_cost(tracks, detections, frame_id):
     """组合空间、可靠度、运动与形状，硬门控防止无重叠配对。"""
     if not tracks or not detections:
         return np.empty((len(tracks), len(detections)))
-    iou = 1.0 - iou_distance(tracks, detections)
+    siou = sa_siou_similarity(
+        [track.xyxy for track in tracks], [detection.xyxy for detection in detections]
+    )
     det_scores = np.asarray([d.conf for d in detections])
     conf = reliability(tracks, frame_id)[:, None] * det_scores[None, :]
     measurements = np.asarray([d.xywh for d in detections])
-    motion = np.empty_like(iou)
+    motion = np.empty(siou.shape, dtype=np.float64)
     for i, track in enumerate(tracks):
         dist = track.kalman_filter.gating_distance(track.mean, track.covariance, measurements)
         logits = 9.4877 - np.minimum(dist, 9.4877)
@@ -36,9 +39,9 @@ def mdrm_cost(tracks, detections, frame_id):
         motion[i] = weights / weights.sum()
     shape = shape_similarity(tracks, detections, frame_id)
     wc, wm, ws = 0.2, 0.4, 0.4
-    similarity = (iou + wc * conf * iou + wm * motion + ws * shape) / (1 + wc + wm + ws)
+    similarity = (siou + wc * conf * siou + wm * motion + ws * shape) / (1 + wc + wm + ws)
     cost = 1 - similarity
-    cost[iou < 0.3] = 1e5
+    cost[siou < 0.3] = 1e5
     return cost
 
 

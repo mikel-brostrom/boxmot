@@ -5,6 +5,7 @@ import pytest
 from boxmot.trackers.bytetrack.bytetrack import ByteTrack, STrack
 from boxmot.trackers.bytetrack.pakf import PAKalmanFilterXYWH
 from boxmot.trackers.bytetrack.uav_matching import mdrm_cost, suppress_duplicates
+from boxmot.trackers.bytetrack.sa_siou import sa_siou_similarity
 from boxmot.utils.matching import iou_distance
 
 
@@ -12,13 +13,25 @@ def det(x1, y1, x2, y2, score=0.95):
     return STrack(np.array([x1, y1, x2, y2, score, 1, 0]), max_obs=30)
 
 
-def test_iou_hard_gate_and_empty():
+def test_sa_siou_hard_gate_and_empty():
     track = det(0, 0, 10, 10)
     track.activate(PAKalmanFilterXYWH(), 1)
     assert mdrm_cost([track], [], 2).shape == (1, 0)
     costs = mdrm_cost([track], [det(0, 0, 10, 10), det(100, 100, 110, 110)], 2)
     assert costs[0, 0] < 0.9
     assert costs[0, 1] > 1
+
+
+def test_mdrm_gate_uses_sa_siou_instead_of_raw_iou():
+    track = det(0, 0, 10, 10)
+    track.activate(PAKalmanFilterXYWH(), 1)
+    detection = det(0, 0, 10, 20)
+    raw_iou = 1 - iou_distance([track], [detection])[0, 0]
+    similarity = sa_siou_similarity([track.xyxy], [detection.xyxy])[0, 0]
+
+    assert raw_iou > 0.3
+    assert similarity < 0.3
+    assert mdrm_cost([track], [detection], 2)[0, 0] == 1e5
 
 
 def test_dsi_requires_nonempty_and_all_overlapping_tracks():
@@ -64,7 +77,7 @@ def test_mdrm_xywh_default_gating_and_numeric_cost(monkeypatch):
     distances = np.einsum('ni,ij,nj->n', differences, np.linalg.inv(covariance), differences)
     weights = np.exp(-np.minimum(distances, 9.4877))
     motion = weights / weights.sum()
-    overlap = 1 - iou_distance([track], candidates)[0]
+    overlap = sa_siou_similarity([track.xyxy], [candidate.xyxy for candidate in candidates])[0]
     confidence = 0.95 ** 5 * np.array([0.4, 0.3])
     expected = 1 - (overlap + 0.2 * confidence * overlap + 0.4 * motion + 0.4 * confidence) / 2
     np.testing.assert_allclose(actual, expected, rtol=1e-12)

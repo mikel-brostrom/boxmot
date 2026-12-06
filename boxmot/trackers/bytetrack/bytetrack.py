@@ -7,6 +7,7 @@ import numpy as np
 from boxmot.trackers.basetracker import BaseTracker
 from boxmot.trackers.bytetrack.basetrack import BaseTrack, TrackState
 from boxmot.trackers.bytetrack.pakf import PAKalmanFilterXYWH
+from boxmot.trackers.bytetrack.sa_siou import sa_siou_distance
 from boxmot.trackers.bytetrack.uav_matching import mdrm_cost, suppress_duplicates
 from boxmot.utils.matching import fuse_score, iou_distance, linear_assignment
 from boxmot.utils.ops import xywh2tlwh, xywh2xyxy, xyxy2xywh
@@ -236,7 +237,7 @@ class ByteTrack(BaseTracker):
         strack_pool = joint_stracks(tracked_stracks, self.lost_stracks)
         # Predict the current location with KF
         STrack.multi_predict(strack_pool)
-        dists = iou_distance(strack_pool, detections)
+        dists = sa_siou_distance(strack_pool, detections)
         # if not self.args.mot20:
         dists = fuse_score(dists, detections)
         matches, u_track, u_detection = linear_assignment(
@@ -293,7 +294,7 @@ class ByteTrack(BaseTracker):
             joint_stracks(activated_starcks, refind_stracks), detections, self.frame_count
         )
         self.uav_stats["dsi_first"] += suppressed
-        dists = iou_distance(unconfirmed, detections)
+        dists = sa_siou_distance(unconfirmed, detections)
         # if not self.args.mot20:
         dists = fuse_score(dists, detections)
         matches, u_unconfirmed, u_detection = linear_assignment(dists, thresh=0.7)
