@@ -22,3 +22,8 @@ frame_rate:
   type: choice
   default: 30  # from the default parameters
   options: [25, 30]  # static choice for Ray Search
+
+cmc_method:
+  type: choice
+  default: null
+  options: [null, ecc, sof]

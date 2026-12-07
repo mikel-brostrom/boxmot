@@ -1,9 +1,11 @@
 # Mikel Broström 🔥 BoxMOT 🧾 AGPL-3.0 license
 
 from collections import deque
+from typing import Optional
 
 import numpy as np
 
+from boxmot.motion.cmc import get_cmc_method
 from boxmot.trackers.basetracker import BaseTracker
 from boxmot.trackers.bytetrack.basetrack import BaseTrack, TrackState
 from boxmot.trackers.bytetrack.pakf import PAKalmanFilterXYWH
@@ -55,6 +57,27 @@ class STrack(BaseTrack):
             for i, (mean, cov) in enumerate(zip(multi_mean, multi_covariance)):
                 stracks[i].mean = mean
                 stracks[i].covariance = cov
+
+    @staticmethod
+    def multi_gmc(stracks: list["STrack"], warp: np.ndarray) -> None:
+        """在 XYWH 状态中变换中心与中心速度，并同步传播协方差。"""
+        if not stracks:
+            return
+
+        rotation = np.asarray(warp[:2, :2], dtype=np.float64)
+        translation = np.asarray(warp[:2, 2], dtype=np.float64)
+        state_transform = np.eye(8, dtype=np.float64)
+        state_transform[:2, :2] = rotation
+        state_transform[4:6, 4:6] = rotation
+
+        for track in stracks:
+            mean = track.mean.copy()
+            mean[:2] = rotation @ mean[:2] + translation
+            mean[4:6] = rotation @ mean[4:6]
+            track.mean = mean
+            track.covariance = (
+                state_transform @ track.covariance @ state_transform.T
+            )
 
     def activate(self, kalman_filter, frame_id):
         """Start a new tracklet"""
@@ -147,6 +170,7 @@ class ByteTrack(BaseTracker):
     - match_thresh (float): Threshold for the matching step in data association. Controls the maximum distance allowed between tracklets and detections for a match.
     - track_buffer (int): Number of frames to keep a track alive after it was last detected.
     - frame_rate (int): Frame rate of the video being processed. Used to scale the track buffer size.
+    - cmc_method (Optional[str]): 相机运动补偿方法；None 表示关闭。
     
     Attributes:
     - frame_count (int): Counter for the frames processed.
@@ -166,6 +190,7 @@ class ByteTrack(BaseTracker):
         match_thresh: float = 0.8,
         track_buffer: int = 25,
         frame_rate: int = 30,
+        cmc_method: Optional[str] = None,
         **kwargs  # BaseTracker parameters
     ):
         # Capture all init params for logging
@@ -191,6 +216,9 @@ class ByteTrack(BaseTracker):
         self.lost_stracks = []  # type: list[STrack]
         self.removed_stracks = []  # type: list[STrack]
         self.uav_stats = {"frames": 0, "high_matches": 0, "low_matches": 0, "dsi_first": 0, "dsi_second": 0}
+        self.cmc_method = cmc_method
+        cmc_cls = get_cmc_method(cmc_method)
+        self.cmc = None if cmc_cls is None else cmc_cls()
 
     @BaseTracker.setup_decorator
     @BaseTracker.per_class_decorator
@@ -203,6 +231,11 @@ class ByteTrack(BaseTracker):
         dets = np.hstack([dets, np.arange(len(dets)).reshape(-1, 1)])
         self.frame_count += 1
         self.uav_stats["frames"] += 1
+        warp = (
+            self.cmc.apply(img, dets)
+            if self.cmc is not None and img is not None
+            else None
+        )
         activated_starcks = []
         refind_stracks = []
         lost_stracks = []
@@ -237,6 +270,9 @@ class ByteTrack(BaseTracker):
         strack_pool = joint_stracks(tracked_stracks, self.lost_stracks)
         # Predict the current location with KF
         STrack.multi_predict(strack_pool)
+        if warp is not None:
+            STrack.multi_gmc(strack_pool, warp)
+            STrack.multi_gmc(unconfirmed, warp)
         dists = sa_siou_distance(strack_pool, detections)
         # if not self.args.mot20:
         dists = fuse_score(dists, detections)
