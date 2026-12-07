@@ -8,7 +8,7 @@ from boxmot.trackers.basetracker import BaseTracker
 from boxmot.trackers.bytetrack.basetrack import BaseTrack, TrackState
 from boxmot.trackers.bytetrack.pakf import PAKalmanFilterXYWH
 from boxmot.trackers.bytetrack.sa_siou import sa_siou_distance
-from boxmot.trackers.bytetrack.uav_matching import mdrm_cost, suppress_duplicates
+from boxmot.trackers.bytetrack.uav_matching import mdrm_cost
 from boxmot.utils.matching import fuse_score, iou_distance, linear_assignment
 from boxmot.utils.ops import xywh2tlwh, xywh2xyxy, xyxy2xywh
 
@@ -290,10 +290,6 @@ class ByteTrack(BaseTracker):
 
         """Deal with unconfirmed tracks, usually tracks with only one beginning frame"""
         detections = [detections[i] for i in u_detection]
-        detections, suppressed = suppress_duplicates(
-            joint_stracks(activated_starcks, refind_stracks), detections, self.frame_count
-        )
-        self.uav_stats["dsi_first"] += suppressed
         dists = sa_siou_distance(unconfirmed, detections)
         # if not self.args.mot20:
         dists = fuse_score(dists, detections)
@@ -308,10 +304,6 @@ class ByteTrack(BaseTracker):
 
         """ Step 4: Init new stracks"""
         candidates = [detections[i] for i in u_detection]
-        candidates, suppressed = suppress_duplicates(
-            joint_stracks(activated_starcks, refind_stracks), candidates, self.frame_count
-        )
-        self.uav_stats["dsi_second"] += suppressed
         for track in candidates:
             if track.conf < self.det_thresh:
                 continue
