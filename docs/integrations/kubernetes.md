@@ -631,9 +631,9 @@ The left navigation separates daily work from configuration:
 
 | Group | Page | Use it to |
 | --- | --- | --- |
-| Daily use | Live view | Watch cameras and inspect tracked objects. |
-| Daily use | Alerts | Review alerts, inspect evidence and mark alerts as reviewed. |
-| Daily use | Search | Find retained observations by time, camera or attributes. |
+| Workspace | Live view | Watch cameras and inspect tracked objects. |
+| Workspace | Alerts | Review alerts, inspect evidence and mark alerts as reviewed. |
+| Workspace | Search | Find retained observations by time, camera or attributes. |
 | Setup | Cameras | Connect feeds, start tracking and organize camera groups. |
 | Setup | Rules | Create counting and alert rules, or reuse another camera's settings. |
 | Advanced | Calibration | Align overlapping cameras for shared object identities. |

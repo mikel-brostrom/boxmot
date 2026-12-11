@@ -121,14 +121,19 @@ small {
   filter: brightness(0) invert(1);
 }
 .nav-group {
-  margin-bottom: 30px;
+  margin-bottom: 24px;
 }
-.nav-group > p,
-.nav-advanced > summary {
-  padding: 8px 12px;
+.nav-group + .nav-group {
+  padding-top: 24px;
+  border-top: 1px solid #365148;
+}
+.nav-group > p {
+  margin: 0 12px 8px;
   color: #a4bdb0;
-  font-size: 0.8rem;
-  font-weight: 550;
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 .rail nav a {
   display: flex;
@@ -173,8 +178,23 @@ small {
   color: #1b503a;
   font-weight: 650;
 }
+.nav-advanced {
+  padding-top: 8px;
+  border-top: 1px solid #365148;
+}
 .nav-advanced > summary {
+  padding: 12px;
+  border-radius: 7px;
+  color: inherit;
+  font-size: 0.9rem;
   cursor: pointer;
+}
+.nav-advanced > summary:hover {
+  background: #29473b;
+}
+.nav-advanced > summary:focus-visible {
+  outline: 3px solid #50b69b;
+  outline-offset: 3px;
 }
 .nav-advanced[open] > summary {
   margin-bottom: 5px;
@@ -1331,6 +1351,10 @@ select {
   }
   .nav-group {
     margin-bottom: 6px;
+  }
+  .nav-group + .nav-group {
+    padding-top: 0;
+    border-top: 0;
   }
   .nav-advanced {
     grid-column: 1 / -1;

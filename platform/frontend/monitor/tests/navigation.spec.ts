@@ -12,13 +12,13 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("navigation separates daily work, setup and advanced tools", async ({
+test("navigation separates the workspace, setup and advanced tools", async ({
   page,
 }) => {
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   await expect(
-    nav.getByRole("group", { name: "Daily use" }).getByRole("link"),
+    nav.getByRole("group", { name: "Workspace" }).getByRole("link"),
   ).toHaveText(["Live view", "Alerts", "Search"]);
   await expect(
     nav.getByRole("group", { name: "Setup" }).getByRole("link"),

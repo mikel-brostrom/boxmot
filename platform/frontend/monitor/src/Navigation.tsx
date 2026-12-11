@@ -162,9 +162,9 @@ export function Navigation({
           <div
             className="nav-group"
             role="group"
-            aria-labelledby="daily-use-heading"
+            aria-labelledby="workspace-heading"
           >
-            <p id="daily-use-heading">Daily use</p>
+            <p id="workspace-heading">Workspace</p>
             {item("monitor")}
             {item("incidents")}
             <span id="alert-count-description" className="visually-hidden">
