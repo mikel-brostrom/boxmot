@@ -9,25 +9,28 @@ type RegisteredCamera = {
   name: string;
   location: string;
   source_secret: { name: string; key: string };
+  capture_backend: "ffmpeg" | "gstreamer";
   enabled: boolean;
   revision: number;
   status: { phase: string; message: string; observed_revision: number };
 };
 type CameraDraft = Pick<
   RegisteredCamera,
-  "id" | "name" | "location" | "source_secret"
+  "id" | "name" | "location" | "source_secret" | "capture_backend"
 >;
 const emptyDraft = (): CameraDraft => ({
   id: "",
   name: "",
   location: "",
   source_secret: { name: "", key: "" },
+  capture_backend: "ffmpeg",
 });
 const cameraDraft = (camera: RegisteredCamera): CameraDraft => ({
   id: camera.id,
   name: camera.name,
   location: camera.location,
   source_secret: { ...camera.source_secret },
+  capture_backend: camera.capture_backend,
 });
 
 async function request<T>(
@@ -302,6 +305,7 @@ export function Cameras({
         name: camera.name,
         location: camera.location,
         source_secret: camera.source_secret,
+        capture_backend: camera.capture_backend,
         enabled: !camera.enabled,
         revision: camera.revision,
       },
@@ -523,6 +527,32 @@ export function Cameras({
                 Cameras use the deployment’s tracking profile. Calibration is
                 not required for local tracking.
               </p>
+              <label>
+                Capture backend
+                <select
+                  aria-label="Capture backend"
+                  value={draft.capture_backend}
+                  disabled={busy || Boolean(editing?.enabled)}
+                  aria-describedby={
+                    editing?.enabled ? "capture-backend-help" : undefined
+                  }
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      capture_backend: event.target
+                        .value as CameraDraft["capture_backend"],
+                    })
+                  }
+                >
+                  <option value="ffmpeg">FFmpeg</option>
+                  <option value="gstreamer">GStreamer</option>
+                </select>
+              </label>
+              {editing?.enabled && (
+                <p className="muted" id="capture-backend-help">
+                  Stop tracking to change the capture backend.
+                </p>
+              )}
               <div className="cal-actions">
                 <button className="button primary" disabled={busy}>
                   {editing ? "Save camera settings" : "Save camera"}
@@ -551,6 +581,16 @@ export function Cameras({
                   : ""}
               </p>
               {record.status.message && <p>{record.status.message}</p>}
+              <dl className="camera-facts">
+                <div>
+                  <dt>Capture backend</dt>
+                  <dd>
+                    {record.capture_backend === "gstreamer"
+                      ? "GStreamer"
+                      : "FFmpeg"}
+                  </dd>
+                </div>
+              </dl>
               <button
                 className="button"
                 disabled={busy}

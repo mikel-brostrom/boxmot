@@ -5,13 +5,17 @@ import time
 
 import numpy as np
 import pytest
+from boxmot_platform.engine.streaming import capture as capture_module
 from boxmot_platform.engine.streaming.capture import (
     CapturedFrame,
     CaptureDisconnected,
     FrameSlot,
     NetworkCapture,
     _ffmpeg_options,
+    validate_capture_backend,
 )
+
+from boxmot.utils.config import ConfigurationError
 
 
 def produce(_url, _timeout, slot, stop, _timestamp_source, _rtsp_transport, _decoder_buffering):
@@ -107,3 +111,49 @@ def test_old_pending_frame_does_not_trigger_reconnect():
     frame = capture.next()
     assert frame.index == 0
     assert time.monotonic() - frame.captured_at >= 10
+
+
+@pytest.mark.parametrize("backend", ["auto", "", None, [], {}])
+def test_unknown_backend_fails_before_process_allocation(monkeypatch, backend):
+    monkeypatch.setattr(capture_module.mp, "get_context", lambda *_: pytest.fail("Allocated a child process"))
+    with pytest.raises(ConfigurationError, match="capture_backend"):
+        NetworkCapture("rtsp://camera", backend=backend)
+    with pytest.raises(ConfigurationError, match="capture_backend"):
+        validate_capture_backend(backend)
+
+
+def test_backend_preflight_is_lazy_and_does_not_fall_back(monkeypatch):
+    from boxmot_platform.engine.streaming import gstreamer
+
+    def unavailable():
+        raise ConfigurationError("Install boxmot-platform[gstreamer]")
+
+    monkeypatch.setattr(gstreamer, "validate_backend", unavailable)
+    validate_capture_backend("ffmpeg")
+    monkeypatch.setattr(capture_module.mp, "get_context", lambda *_: pytest.fail("Allocated a child process"))
+    with pytest.raises(ConfigurationError, match="Install"):
+        NetworkCapture("rtsp://camera", backend="gstreamer")
+
+
+@pytest.mark.parametrize("backend", ["ffmpeg", "gstreamer"])
+def test_backend_selects_worker_and_preserves_spawn_arguments(monkeypatch, backend):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from boxmot_platform.engine.streaming import gstreamer
+
+    process = Mock()
+    constructor = Mock(return_value=process)
+    context = SimpleNamespace(Event=lambda: "stop-event", Process=constructor)
+    monkeypatch.setattr(capture_module.mp, "get_context", lambda mode: context if mode == "spawn" else None)
+    monkeypatch.setattr(capture_module, "FrameSlot", lambda *_: "frame-slot")
+    monkeypatch.setattr(gstreamer, "validate_backend", lambda: None)
+    NetworkCapture(
+        "rtsp://camera", 12, backend=backend, timestamp_source="media",
+        rtsp_transport="udp", decoder_buffering="low_latency",
+    )
+    kwargs = constructor.call_args.kwargs
+    assert kwargs["target"] is (capture_module._capture if backend == "ffmpeg" else gstreamer.capture)
+    assert kwargs["args"] == ("rtsp://camera", 12, "frame-slot", "stop-event", "media", "udp", "low_latency")
+    assert kwargs["daemon"] is True
+    process.start.assert_called_once_with()

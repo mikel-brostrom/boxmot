@@ -44,6 +44,9 @@ tuning, research, and ReID workflows.
 | BoxMOT | `boxmot/` | `boxmot` | Trackers, perception, local tracking, attributes, evaluation, tuning, and ReID |
 | [BoxMOT Platform](platform/README.md) | `platform/` | `boxmot-platform` | Camera workers, monitoring, HTTP services, and deployment |
 
+The platform supports per-camera FFmpeg or GStreamer capture, selectable in
+**Cameras** or the [camera configuration](docs/integrations/kubernetes.md#configure-cameras-and-dependencies).
+
 ## Why BoxMOT
 
 - One interface for `track`, `materialize`, `materialize --time-variant`, `eval`,

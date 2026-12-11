@@ -55,6 +55,9 @@ FROM build-base AS cli-build-base
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         g++ \
+        pkg-config \
+        libcairo2-dev \
+        libgirepository1.0-dev \
         libopencv-calib3d406 \
         libopencv-core406 \
         libopencv-dnn406 \
@@ -103,6 +106,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --extra yolo \
         --extra trackeval \
         --group platform \
+        --group gstreamer \
         --extra cu130
 
 
@@ -118,6 +122,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --extra yolo \
         --extra trackeval \
         --group platform \
+        --group gstreamer \
         --extra cpu
 
 
@@ -179,6 +184,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         ffmpeg \
+        gir1.2-gstreamer-1.0 \
+        gir1.2-gst-plugins-base-1.0 \
+        gstreamer1.0-plugins-base \
+        gstreamer1.0-plugins-good \
+        gstreamer1.0-plugins-bad \
+        gstreamer1.0-libav \
         git \
         libgl1 \
         libglib2.0-0 \
@@ -209,7 +220,8 @@ COPY --from=cli-cpu-dependencies /opt/boxmot/.venv /opt/boxmot/.venv
 RUN --mount=type=bind,from=cli-wheel-builder,source=/wheels,target=/wheels \
     uv pip install --no-cache --no-deps --python /opt/boxmot/.venv/bin/python /wheels/*.whl \
     && cd /tmp \
-    && python -I -c "import ctypes; from boxmot.native import _common; names = ('reid', 'botsort', 'bytetrack', 'occluboost', 'ocsort', 'sfsort'); paths = [_common.installed_library_candidates(name, _common.library_filename(name))[0] for name in names]; assert all(path.is_file() for path in paths), paths; [ctypes.CDLL(str(path)) for path in paths]"
+    && python -I -c "import ctypes; from boxmot.native import _common; names = ('reid', 'botsort', 'bytetrack', 'occluboost', 'ocsort', 'sfsort'); paths = [_common.installed_library_candidates(name, _common.library_filename(name))[0] for name in names]; assert all(path.is_file() for path in paths), paths; [ctypes.CDLL(str(path)) for path in paths]" \
+    && python -I -c "from boxmot_platform.engine.streaming.capture import validate_capture_backend; validate_capture_backend('gstreamer')"
 
 
 # Keep both license texts alongside the independently installed distributions.
@@ -300,7 +312,8 @@ COPY --from=cli-gpu-dependencies /opt/boxmot/.venv /opt/boxmot/.venv
 RUN --mount=type=bind,from=cli-wheel-builder,source=/wheels,target=/wheels \
     uv pip install --no-cache --no-deps --python /opt/boxmot/.venv/bin/python /wheels/*.whl \
     && cd /tmp \
-    && python -I -c "import ctypes; from boxmot.native import _common; names = ('reid', 'botsort', 'bytetrack', 'occluboost', 'ocsort', 'sfsort'); paths = [_common.installed_library_candidates(name, _common.library_filename(name))[0] for name in names]; assert all(path.is_file() for path in paths), paths; [ctypes.CDLL(str(path)) for path in paths]"
+    && python -I -c "import ctypes; from boxmot.native import _common; names = ('reid', 'botsort', 'bytetrack', 'occluboost', 'ocsort', 'sfsort'); paths = [_common.installed_library_candidates(name, _common.library_filename(name))[0] for name in names]; assert all(path.is_file() for path in paths), paths; [ctypes.CDLL(str(path)) for path in paths]" \
+    && python -I -c "from boxmot_platform.engine.streaming.capture import validate_capture_backend; validate_capture_backend('gstreamer')"
 
 
 # Keep both license texts alongside the independently installed distributions.

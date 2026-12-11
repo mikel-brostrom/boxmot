@@ -21,6 +21,10 @@ dependencies = [
   "uvicorn>=0.44.0,<1.0.0",
 ]
 
+[project.optional-dependencies]
+# This release supports the GI 1.0 library provided by Debian Bookworm images.
+gstreamer = ["PyGObject>=3.50.0,<3.51.0"]
+
 [project.scripts]
 boxmot-platform = "boxmot_platform.engine.cli:main"
 

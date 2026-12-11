@@ -11,8 +11,8 @@ from tests.unit.test_docker_native_runtime import _stages
 
 Stages = dict[str, tuple[str, list[str]]]
 PROFILES = {
-    "cli-cpu": ({"cpu", "yolo", "trackeval"}, {"platform"}),
-    "cli-gpu": ({"cu130", "yolo", "trackeval"}, {"platform"}),
+    "cli-cpu": ({"cpu", "yolo", "trackeval"}, {"platform", "gstreamer"}),
+    "cli-gpu": ({"cu130", "yolo", "trackeval"}, {"platform", "gstreamer"}),
     "service-cpu": (set(), {"service-runtime"}),
     "service-gpu": ({"cu130"}, {"platform"}),
 }

@@ -129,6 +129,7 @@ cameraDefaults:
   secretRevision: ""
   config:
     attributes: person-appearance-vllm-cpu
+    capture_backend: ffmpeg
     # Decoder receipt time; select media only for verified increasing source PTS.
     timestamp_source: capture
     # 0 disables the decoder-receipt age cutoff. Tune using measured jitter.

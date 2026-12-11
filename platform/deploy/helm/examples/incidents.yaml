@@ -1,5 +1,5 @@
 # Overlay existing camera/environment values and an immutable application image.
-# Existing databases require the explicit schema v7 upgrade before enabling.
+# Existing databases require the explicit schema v8 upgrade before enabling.
 dashboard:
   enabled: true
   incidents:

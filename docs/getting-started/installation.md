@@ -94,6 +94,27 @@ checkout with `uv run --no-sync python -m boxmot_platform.engine.service`; see
 [Service deployment](../guides/deployment.md) for configuration. There is no
 `boxmot-service` console command in the PyPI package.
 
+### GStreamer capture
+
+FFmpeg capture works with the normal platform installation. For GStreamer,
+the platform uses PyGObject directly; OpenCV does not need GStreamer support.
+Install the native libraries first. On Debian Bookworm or Ubuntu 24.04:
+
+```bash
+sudo apt-get install build-essential pkg-config python3-dev libcairo2-dev \
+  libgirepository1.0-dev gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+  gstreamer1.0-plugins-bad gstreamer1.0-libav
+uv sync --extra cpu --extra yolo --group platform --group gstreamer
+```
+
+Use the development headers matching your Python interpreter when it differs
+from the system Python. Repeat `--group gstreamer` on later syncs. The separate
+platform package also exposes a `gstreamer` extra for wheel installations.
+The platform's `cli-cpu` and `cli-gpu` Docker images include these dependencies.
+Choose **GStreamer** in Cameras, or set `capture_backend: gstreamer` in a stream
+YAML file passed to `boxmot-platform stream --config PATH`.
+
 Third-party components and model weights retain their own licenses. The root
 [LICENSE](https://github.com/mikel-brostrom/boxmot/blob/master/LICENSE) defines
 the exact library/platform scope.

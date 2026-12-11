@@ -1,5 +1,5 @@
 # Apply alongside existing camera/database values and immutable image reference.
-# Existing databases require the explicit schema v7 upgrade first.
+# Existing databases require the explicit schema v8 upgrade first.
 # Activate a validated floor calibration in the UI before expecting global IDs.
 # The worker remains idle when no calibration group is active.
 association:

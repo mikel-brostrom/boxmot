@@ -23,7 +23,7 @@ from boxmot.utils.config import ConfigurationError
 from boxmot_platform.attributes.session import create_stream_attribute_enricher
 from boxmot_platform.attributes.streams import CameraJournal, CameraLease
 from boxmot_platform.engine.config.streams import StreamConfig
-from boxmot_platform.engine.streaming.capture import CaptureDisconnected, NetworkCapture
+from boxmot_platform.engine.streaming.capture import CaptureDisconnected, NetworkCapture, validate_capture_backend
 from boxmot_platform.engine.streaming.health import HealthServer, StreamHealth
 from boxmot_platform.engine.streaming.outputs import AttributeEventWriter, RotatingJsonl, export_events, prune_outputs
 
@@ -61,6 +61,7 @@ def _wait(stop: threading.Event, lease: CameraLease, health: StreamHealth, secon
 
 def run_stream(config: StreamConfig) -> None:
     """Own model setup, capture recovery, metadata, and bounded shutdown."""
+    validate_capture_backend(config.capture_backend)
     url = os.environ.get(config.source_url_env, "").strip()
     try:
         parts = urlsplit(url)
@@ -171,6 +172,7 @@ def run_stream(config: StreamConfig) -> None:
                     timestamp_source=config.timestamp_source,
                     rtsp_transport=config.rtsp_transport,
                     decoder_buffering=config.decoder_buffering,
+                    backend=config.capture_backend,
                 )
                 enricher = None
                 tracks = None

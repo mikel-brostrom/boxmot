@@ -7,6 +7,7 @@ type RecordCamera = {
   name: string;
   location: string;
   source_secret: { name: string; key: string };
+  capture_backend: "ffmpeg" | "gstreamer";
   enabled: boolean;
   revision: number;
   status: { phase: string; message: string; observed_revision: number };
@@ -16,6 +17,7 @@ const north: RecordCamera = {
   name: "North entrance",
   location: "Ground floor",
   source_secret: { name: "camera-streams", key: "NORTH_GATE_URL" },
+  capture_backend: "ffmpeg",
   enabled: false,
   revision: 1,
   status: {
@@ -56,6 +58,7 @@ async function fixture(page: Page, enabled = true, calibration = false) {
               "name",
               "location",
               "source_secret",
+              "capture_backend",
               "enabled",
               "revision",
             ].includes(key),
@@ -234,6 +237,9 @@ test("register, verify and group a camera without calibration", async ({
   await page.getByLabel("Location", { exact: true }).fill(north.location);
   await page.getByLabel("Stream Secret name").fill(north.source_secret.name);
   await page.getByLabel("Stream Secret key").fill(north.source_secret.key);
+  await expect(page.getByLabel("Capture backend", { exact: true })).toHaveValue(
+    "ffmpeg",
+  );
   await page.getByRole("button", { name: "Save camera", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("tracking disabled");
   expect(state.writes[0].body).toEqual({
@@ -241,6 +247,7 @@ test("register, verify and group a camera without calibration", async ({
     name: north.name,
     location: north.location,
     source_secret: north.source_secret,
+    capture_backend: "ffmpeg",
     enabled: false,
   });
   await page
@@ -316,6 +323,62 @@ test("register, verify and group a camera without calibration", async ({
     })),
   ).toEqual({ local: [], session: [] });
   expect(errors).toEqual([]);
+});
+
+test("capture backend is saved per camera and changes require stopped tracking", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  state.cameras.push(structuredClone(north));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Cameras", exact: true }).click();
+  await expectOpenCameraManagement(page);
+  await page.getByLabel("Camera ID", { exact: true }).fill("south-gate");
+  await page.getByLabel("Display name").fill("South entrance");
+  await page.getByLabel("Stream Secret name").fill("camera-streams");
+  await page.getByLabel("Stream Secret key").fill("SOUTH_GATE_URL");
+  const selector = page.getByLabel("Capture backend", { exact: true });
+  await selector.selectOption("gstreamer");
+  await page.getByRole("button", { name: "Save camera", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("tracking disabled");
+  expect(state.writes.at(-1)?.body.capture_backend).toBe("gstreamer");
+  const workload = page.getByRole("region", { name: "Camera workload" });
+  await expect(workload.locator("dd")).toHaveText("GStreamer");
+
+  await page.reload();
+  await page.getByRole("button", { name: "Cameras", exact: true }).click();
+  await expectOpenCameraManagement(page);
+  const cameras = page.getByRole("region", { name: "Registered cameras" });
+  await cameras.getByRole("button", { name: /North entrance/ }).click();
+  await expect(selector).toHaveValue("ffmpeg");
+  await cameras.getByRole("button", { name: /South entrance/ }).click();
+  await expect(selector).toHaveValue("gstreamer");
+  await page
+    .getByRole("button", { name: "Enable tracking", exact: true })
+    .click();
+  await expect(selector).toBeDisabled();
+  await expect(
+    page.getByText("Stop tracking to change the capture backend.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(state.writes.at(-1)?.body.capture_backend).toBe("gstreamer");
+  await page
+    .getByRole("button", { name: "Disable tracking", exact: true })
+    .click();
+  await expect(selector).toBeEnabled();
+  expect(state.writes.at(-1)?.body.capture_backend).toBe("gstreamer");
+  await selector.selectOption("ffmpeg");
+  await page
+    .getByRole("button", { name: "Save camera settings", exact: true })
+    .click();
+  await expect(page.getByRole("status")).toContainText("Camera settings saved");
+  expect(state.writes.at(-1)?.body.capture_backend).toBe("ffmpeg");
+  await expect(workload.locator("dd")).toHaveText("FFmpeg");
+  await page
+    .getByRole("button", { name: "Reload camera settings", exact: true })
+    .click();
+  await expect(selector).toHaveValue("ffmpeg");
 });
 
 test("stale camera edits require reload and management stays open after navigation", async ({

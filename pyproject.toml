@@ -221,6 +221,7 @@ boxmot = "boxmot.engine.cli:main"
 
 [dependency-groups]
 platform = ["boxmot-platform"]
+gstreamer = ["boxmot-platform[gstreamer]"]
 dev  = ["ipykernel>=6.29.5,<7.0.0", "pre-commit>=4.0.1"]
 test = ["pytest>=8.0.2,<10.0.0", "pytest-cov>=6.0.0,<7.0.0", "pytest-xdist>=3.8.0,<4.0.0"]
 # Fetch the official backend at a pinned commit without cloning Git history.

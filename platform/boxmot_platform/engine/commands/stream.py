@@ -13,7 +13,7 @@ import click
     "config_path",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     required=True,
-    help="Continuous camera YAML configuration.",
+    help="Camera YAML configuration, including capture_backend (ffmpeg or gstreamer).",
 )
 def stream(config_path: Path) -> None:
     """Supervise a headless network camera and retain JSON metadata."""

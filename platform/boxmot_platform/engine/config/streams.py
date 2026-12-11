@@ -34,6 +34,7 @@ class StreamConfig:
     output_dir: Path = Path("runs/streams")
     health_port: int = 8080
     capture_timeout_s: float = 10
+    capture_backend: str = "ffmpeg"
     max_frame_age_s: float = 0
     rtsp_transport: str = "auto"
     decoder_buffering: str = "default"
@@ -81,6 +82,8 @@ class StreamConfig:
             r"[A-Za-z_][A-Za-z0-9_]*", self.database_url_env
         ):
             raise ConfigurationError("database_url_env must be an environment variable name.")
+        if self.capture_backend not in ("ffmpeg", "gstreamer"):
+            raise ConfigurationError("capture_backend must be 'ffmpeg' or 'gstreamer'.")
         if self.timestamp_source not in ("capture", "media"):
             raise ConfigurationError("timestamp_source must be 'capture' or 'media'.")
         if self.rtsp_transport not in ("auto", "tcp", "udp"):

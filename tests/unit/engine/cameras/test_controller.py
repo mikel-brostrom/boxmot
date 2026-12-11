@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from io import BytesIO
 from urllib.error import HTTPError
 
@@ -150,6 +151,41 @@ def test_registration_disabled_does_not_allocate_workloads(config, camera):
     client = FakeKubernetes()
     status = reconcile_camera(config, client, {**camera, "enabled": False})
     assert status["phase"] == "disabled" and client.writes == []
+
+
+def test_capture_backend_changes_worker_config_and_restart_checksum(config, camera):
+    """The saved camera choice overrides the administrator's shared profile."""
+    templates = list(yaml.safe_load_all(config.manifest_template))
+    stream = next(item for item in templates if item["kind"] == "ConfigMap")
+    stream["data"]["stream.yaml"] = yaml.safe_dump(
+        {"camera_id": "__BOXMOT_CAMERA_ID__", "capture_backend": "gstreamer"}
+    )
+    config = replace(config, manifest_template=yaml.safe_dump_all(templates))
+    default = render_camera(config, camera)
+    changed = render_camera(config, {**camera, "capture_backend": "gstreamer", "revision": 2})
+
+    def profile(objects):
+        return yaml.safe_load(next(item for item in objects if item["kind"] == "ConfigMap")["data"]["stream.yaml"])
+
+    def checksum(objects):
+        return next(item for item in objects if item["kind"] == "Deployment")["spec"]["template"]["metadata"][
+            "annotations"
+        ]["checksum/config"]
+
+    assert profile(default)["capture_backend"] == "ffmpeg"
+    assert profile(changed)["capture_backend"] == "gstreamer"
+    assert checksum(default) != checksum(changed)
+    client = FakeKubernetes()
+    reconcile_camera(config, client, camera)
+    client.converge()
+    assert (
+        reconcile_camera(config, client, {**camera, "capture_backend": "gstreamer", "revision": 2})["phase"]
+        == "starting"
+    )
+    assert client.writes[-1] == ("replace", ("Deployment", "test-door"))
+    for invalid in ("other", "GStreamer", None, [], True):
+        with pytest.raises(ValueError, match="capture backend"):
+            render_camera(config, {**camera, "capture_backend": invalid})
 
 
 def test_enable_restart_and_disable_converge_without_replacing_storage(config, camera):

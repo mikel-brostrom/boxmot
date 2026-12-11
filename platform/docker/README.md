@@ -25,6 +25,10 @@ docker build --target cli-gpu -f platform/docker/Dockerfile -t boxmot/boxmot:loc
 The Dockerfile uses the root manifest, lockfile and pinned uv version. Separate
 dependency, native-build and application layers preserve build cache reuse.
 CLI wheels include native tracker libraries; compilers stay in build stages.
+Both CLI images include FFmpeg and GStreamer camera capture, including the
+PyGObject bindings and base/good/bad/libav GStreamer plugins. Select the backend
+per camera in Cameras or with `config.capture_backend` in Helm values. This
+selection does not change the detector or tracker implementation.
 `.dockerignore` excludes host native binaries, model weights and local data.
 CPU release images are smoke-tested and retained as candidate artifacts. Release
 publication promotes those exact images without rebuilding; see the

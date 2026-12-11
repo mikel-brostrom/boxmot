@@ -114,7 +114,7 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
     """Replace exact identity/Secret-reference tokens without interpolating YAML.
 
     Human labels and locations never enter workload specs. Only the validated
-    camera ID, Secret reference and desired enable flag affect Kubernetes.
+    camera ID, Secret reference, capture backend and desired enable flag affect Kubernetes.
     """
     camera_id = camera["id"]
     if not isinstance(camera_id, str) or len(camera_id) > 20 or not _DNS.fullmatch(camera_id):
@@ -131,6 +131,9 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
         raise ValueError("Invalid camera Secret key.")
     if type(camera.get("enabled")) is not bool:
         raise ValueError("Invalid camera tracking state.")
+    capture_backend = camera.get("capture_backend", "ffmpeg")
+    if capture_backend not in ("ffmpeg", "gstreamer"):
+        raise ValueError("Invalid camera capture backend.")
     prefix = f"{config.resource_prefix}-{_ID}"
     replacements = {_ID: camera_id, _SECRET: secret["name"], _KEY: secret["key"]}
     for suffix in ("", "-config", "-outputs", "-models", "-out-gc"):
@@ -145,9 +148,11 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
 
     manifests = replace(config.templates())
     stream_config = next(item for item in manifests if item["kind"] == "ConfigMap")
-    stream_config["data"]["stream.yaml"] = yaml.safe_dump(
-        replace(yaml.safe_load(stream_config["data"]["stream.yaml"])), sort_keys=False
-    )
+    profile = replace(yaml.safe_load(stream_config["data"]["stream.yaml"]))
+    if not isinstance(profile, dict):
+        raise ValueError("Camera stream configuration must be a mapping.")
+    profile["capture_backend"] = capture_backend
+    stream_config["data"]["stream.yaml"] = yaml.safe_dump(profile, sort_keys=False)
     digest = hashlib.sha256(stream_config["data"]["stream.yaml"].encode()).hexdigest()
     deployment = next(item for item in manifests if item["kind"] == "Deployment")
     deployment["spec"]["replicas"] = int(camera["enabled"])

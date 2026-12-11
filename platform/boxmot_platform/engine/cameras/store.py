@@ -12,8 +12,8 @@ from boxmot_platform.attributes.database import connect, ensure_schema
 from boxmot_platform.engine.config.cameras import dns_label
 
 _LOCK_NAMESPACE = 1128352842
-_FIELDS = "id,name,location,source_secret,enabled,revision,status,created_at,updated_at"
-_SPEC_FIELDS = frozenset({"id", "name", "location", "source_secret", "enabled", "revision"})
+_FIELDS = "id,name,location,source_secret,capture_backend,enabled,revision,status,created_at,updated_at"
+_SPEC_FIELDS = frozenset({"id", "name", "location", "source_secret", "capture_backend", "enabled", "revision"})
 _RESERVED_CAMERA_IDS = frozenset(
     {"monitor", "postgres", "vllm", "maintenance", "association", "camera-registry", "media", "media-udp"}
 )
@@ -70,11 +70,15 @@ def _spec(body: dict[str, Any], current: dict[str, Any] | None = None) -> dict[s
     enabled = data.get("enabled", False)
     if type(enabled) is not bool:
         raise ValueError("Camera enabled must be a boolean.")
+    capture_backend = data.get("capture_backend", "ffmpeg")
+    if capture_backend not in ("ffmpeg", "gstreamer"):
+        raise ValueError("Camera capture_backend must be 'ffmpeg' or 'gstreamer'.")
     return {
         "id": data["id"],
         "name": _text(data.get("name"), "Camera name", 100),
         "location": _text(data.get("location", ""), "Camera location", 200, empty=True),
         "source_secret": source,
+        "capture_backend": capture_backend,
         "enabled": enabled,
     }
 
@@ -176,14 +180,16 @@ class RegistryStore:
         if count >= 64:
             raise RegistryConflict("This camera registry has reached its 64-camera limit.")
         row = db.execute(
-            "INSERT INTO boxmot_attributes.camera_registry(scope,id,name,location,source_secret,enabled,status) "
-            f"VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING {_FIELDS}",
+            "INSERT INTO boxmot_attributes.camera_registry"
+            "(scope,id,name,location,source_secret,capture_backend,enabled,status) "
+            f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING {_FIELDS}",
             (
                 self.scope,
                 spec["id"],
                 spec["name"],
                 spec["location"],
                 _json(spec["source_secret"]),
+                spec["capture_backend"],
                 spec["enabled"],
                 _json(self._pending()),
             ),
@@ -203,6 +209,8 @@ class RegistryStore:
         if revision != current["revision"]:
             raise RegistryConflict("Camera configuration changed; reload before saving.")
         spec = _spec(body, current)
+        if spec["capture_backend"] != current["capture_backend"] and current["enabled"]:
+            raise RegistryConflict("Stop tracking before changing this camera's capture backend.")
         if spec["source_secret"] != current["source_secret"]:
             groups = db.execute(
                 "SELECT active_version FROM boxmot_attributes.calibration_groups WHERE camera_ids @> %s FOR UPDATE",
@@ -211,13 +219,15 @@ class RegistryStore:
             if any(group["active_version"] is not None for group in groups):
                 raise RegistryConflict("Invalidate active calibration before changing this camera's source.")
         row = db.execute(
-            "UPDATE boxmot_attributes.camera_registry SET name=%s,location=%s,source_secret=%s,enabled=%s,"
+            "UPDATE boxmot_attributes.camera_registry SET name=%s,location=%s,source_secret=%s,"
+            "capture_backend=%s,enabled=%s,"
             "revision=revision+1,status=%s,updated_at=clock_timestamp() WHERE scope=%s AND id=%s "
             f"RETURNING {_FIELDS}",
             (
                 spec["name"],
                 spec["location"],
                 _json(spec["source_secret"]),
+                spec["capture_backend"],
                 spec["enabled"],
                 _json(self._pending()),
                 self.scope,

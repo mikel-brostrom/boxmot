@@ -32,6 +32,12 @@ test("camera registration and independent groups persist through the real gatewa
   await page.getByLabel("Location", { exact: true }).fill("Test floor");
   await page.getByLabel("Stream Secret name").fill("fixture-streams");
   await page.getByLabel("Stream Secret key").fill("CAMERA_URL");
+  await expect(page.getByLabel("Capture backend", { exact: true })).toHaveValue(
+    "ffmpeg",
+  );
+  await page
+    .getByLabel("Capture backend", { exact: true })
+    .selectOption("gstreamer");
   await page.getByRole("button", { name: "Save camera", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("tracking disabled");
   const publicCameras = await (await page.request.get("/api/cameras")).json();
@@ -41,6 +47,10 @@ test("camera registration and independent groups persist through the real gatewa
     enabled: false,
   });
   expect(publicCameras.cameras[0]).not.toHaveProperty("source_secret");
+  const registryCameras = await (
+    await page.request.get("/api/registry/cameras")
+  ).json();
+  expect(registryCameras.cameras[0].capture_backend).toBe("gstreamer");
   await page.getByLabel("Display name").fill("Saved registry check");
   await page
     .getByRole("button", { name: "Save camera settings", exact: true })
@@ -80,6 +90,9 @@ test("camera registration and independent groups persist through the real gatewa
     "Saved registry check",
   );
   await expect(page.getByLabel("Stream Secret key")).toHaveValue("CAMERA_URL");
+  await expect(page.getByLabel("Capture backend", { exact: true })).toHaveValue(
+    "gstreamer",
+  );
   await expect(
     page.getByRole("button", { name: "Enable tracking", exact: true }),
   ).toBeVisible();

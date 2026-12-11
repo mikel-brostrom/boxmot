@@ -71,6 +71,9 @@ WebRTC relay. Retained playback keeps its exact sampled frames and overlays.
 The optional [Cameras registry](../docs/integrations/kubernetes.md#register-cameras-in-the-platform)
 registers feeds and manages their Kubernetes workers. Independent cameras and
 groups need no calibration; stream credentials remain in Kubernetes Secrets.
+Select **FFmpeg** or **GStreamer** independently for each camera. The choice is
+saved in PostgreSQL; stop tracking before editing it. Both CLI images include
+the capture dependencies, and FFmpeg remains the default.
 The optional [Calibration workspace](../docs/integrations/kubernetes.md#camera-calibration)
 adds manual floor mapping, imported lens parameters, validation and version activation
 independently for each group of fixed cameras.
@@ -84,7 +87,7 @@ and occupancy rules create incidents with retained trigger evidence in **Inciden
 counts, queue dwell statistics and a time-weighted activity heatmap use the same
 observed tracks. The [incident overlay](deploy/helm/examples/incidents.yaml)
 sets independent per-camera age, count and byte limits; existing databases need
-the explicit schema version 7 upgrade.
+the explicit schema version 8 upgrade.
 
 <table>
   <thead>

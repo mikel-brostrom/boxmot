@@ -63,6 +63,11 @@ def camera_body(**updates):
         {"name": "a" * 101},
         {"location": "a" * 201},
         {"enabled": 1},
+        {"capture_backend": "opencv"},
+        {"capture_backend": "GStreamer"},
+        {"capture_backend": None},
+        {"capture_backend": True},
+        {"capture_backend": ["ffmpeg"]},
         {"source_secret": {"name": "secret-", "key": "SOURCE"}},
         {"source_secret": {"name": "secret", "key": "SOURCE", "value": "rtsp://private"}},
         {"source_secret": {"name": "secret", "key": "bad/key"}},
@@ -98,6 +103,7 @@ def test_registration_persists_disabled_and_restricts_scope(registry):
     payload = camera_body()
     camera = store.request("POST", "/api/registry/cameras", payload)["camera"]
     assert camera["enabled"] is False
+    assert camera["capture_backend"] == "ffmpeg"
     assert camera["revision"] == 1
     assert camera["status"]["observed_revision"] == 0
     assert camera["source_secret"] == payload["source_secret"]
@@ -109,6 +115,34 @@ def test_registration_persists_disabled_and_restricts_scope(registry):
     restarted = RegistryStore(store.database_url_env, store.scope)
     try:
         assert restarted.list() == [camera]
+    finally:
+        restarted.close()
+
+
+@pytest.mark.parametrize("backend", ["ffmpeg", "gstreamer"])
+def test_capture_backend_persists_and_only_changes_after_disabling(registry, backend):
+    """Saved decoder choices survive partial edits and cannot change while enabled."""
+    create, _ = registry
+    store = create()
+    camera = store.request("POST", "/api/registry/cameras", camera_body(capture_backend=backend))["camera"]
+    path = "/api/registry/cameras/" + camera["id"]
+    assert store.request("GET", path)["camera"]["capture_backend"] == backend
+    assert store.list()[0]["capture_backend"] == backend
+    renamed = store.request("POST", path, {"revision": 1, "name": "Renamed"})["camera"]
+    assert renamed["capture_backend"] == backend
+    active = store.request("POST", path, {"revision": 2, "enabled": True})["camera"]
+    other = "gstreamer" if backend == "ffmpeg" else "ffmpeg"
+    with pytest.raises(RegistryConflict, match="Stop tracking"):
+        store.request("POST", path, {"revision": 3, "enabled": False, "capture_backend": other})
+    assert store.request("GET", path)["camera"] == active
+    stopped = store.request("POST", path, {"revision": 3, "enabled": False})["camera"]
+    assert stopped["capture_backend"] == backend
+    updated = store.request("POST", path, {"revision": 4, "capture_backend": other})["camera"]
+    assert updated["capture_backend"] == other and updated["revision"] == 5
+    assert updated["status"]["phase"] == "pending"
+    restarted = RegistryStore(store.database_url_env, store.scope)
+    try:
+        assert restarted.request("GET", path)["camera"] == updated
     finally:
         restarted.close()
 
@@ -271,4 +305,68 @@ def test_schema_upgrade_preserves_existing_active_calibration(attribute_database
             == SCHEMA_VERSION
         )
         assert db.execute("SELECT count(*) AS n FROM boxmot_attributes.camera_registry").fetchone()["n"] == 0
+        raise Rollback
+
+
+def test_v7_upgrade_preserves_camera_and_incident_with_ffmpeg_default(attribute_database):
+    """The additive backend column retains old desired state and saved evidence."""
+    from boxmot_platform.attributes.database import (
+        _ASSOCIATION_UPGRADE_SQL,
+        _CALIBRATION_UPGRADE_SQL,
+        _CAMERA_REGISTRY_UPGRADE_SQL,
+        _EVIDENCE_UPGRADE_SQL,
+        _INCIDENTS_UPGRADE_SQL,
+        _SCHEMA_SQL,
+        _UPGRADE_SQL,
+        SCHEMA_VERSION,
+    )
+    from psycopg import Rollback, errors, sql
+
+    db = attribute_database
+    ensure_schema(db)
+    with db.transaction():
+        db.execute(
+            sql.SQL("ALTER SCHEMA boxmot_attributes RENAME TO {}").format(sql.Identifier("saved_" + uuid4().hex))
+        )
+        for definition in (
+            _SCHEMA_SQL,
+            _UPGRADE_SQL,
+            _EVIDENCE_UPGRADE_SQL,
+            _CALIBRATION_UPGRADE_SQL,
+            _ASSOCIATION_UPGRADE_SQL,
+            _CAMERA_REGISTRY_UPGRADE_SQL,
+            _INCIDENTS_UPGRADE_SQL,
+        ):
+            db.execute(definition, prepare=False)
+        db.execute(
+            "INSERT INTO boxmot_attributes.camera_registry(scope,id,name,source_secret,enabled,revision,status) "
+            "VALUES ('old','door','Door','{}',TRUE,12,'{\"phase\":\"ready\"}')"
+        )
+        db.execute(
+            "INSERT INTO boxmot_attributes.incidents(camera_id,id,payload,image,size) "
+            "VALUES ('door','saved','{}',%s,3)",
+            (b"jpg",),
+        )
+        before = db.execute("SELECT * FROM boxmot_attributes.camera_registry WHERE id='door'").fetchone()
+        with pytest.raises(ConfigurationError, match="upgrade"):
+            ensure_schema(db)
+        ensure_schema(db, upgrade=True)
+        ensure_schema(db, upgrade=True)
+        ensure_schema(db)
+        assert db.execute("SELECT * FROM boxmot_attributes.camera_registry WHERE id='door'").fetchone() == {
+            **before,
+            "capture_backend": "ffmpeg",
+        }
+        assert (
+            db.execute("SELECT image FROM boxmot_attributes.incidents WHERE id='saved'").fetchone()["image"] == b"jpg"
+        )
+        assert (
+            db.execute(
+                "SELECT obj_description(oid,'pg_namespace') AS version FROM pg_namespace "
+                "WHERE nspname='boxmot_attributes'"
+            ).fetchone()["version"]
+            == SCHEMA_VERSION
+        )
+        with pytest.raises(errors.CheckViolation), db.transaction():
+            db.execute("UPDATE boxmot_attributes.camera_registry SET capture_backend='other' WHERE id='door'")
         raise Rollback

@@ -194,7 +194,7 @@ environment until restarted; increment `secretRevision` in `environment.yaml`
 and run the Helm upgrade again. This is credential injection, not a database
 password-rotation procedure.
 
-An existing schema version 1–6 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
+An existing schema version 1–7 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
 before camera clients start. A new database initializes automatically. The
 PostgreSQL role must be able to create the `boxmot_attributes` schema and
 read/write its tables and sequences.
@@ -242,6 +242,33 @@ unwanted default camera entry to `null` when layering values. The chart owns
 Other supported stream settings belong in `config`. Detector/ReID profiles and
 tracker settings use the normal engine configuration resolution; custom paths
 must already exist in the selected image.
+
+Select capture independently for each camera with `config.capture_backend`:
+
+```yaml
+cameras:
+  camera-01:
+    sourceSecret: {name: boxmot-local, key: CAMERA_01_URL}
+    config:
+      capture_backend: ffmpeg
+  loading-bay:
+    sourceSecret: {name: loading-bay-camera, key: stream-url}
+    config:
+      capture_backend: gstreamer
+```
+
+FFmpeg is the default. GStreamer supports HTTP MJPEG and RTSP video through
+the installed decoders; both backends deliver BGR frames to the same tracking,
+attribute and incident pipeline. Each worker uses one backend at a time.
+Capture timeouts, reconnects and latest-frame buffering apply to both. The CLI
+Docker images include both backends; source installations need the
+[GStreamer dependencies](../getting-started/installation.md#gstreamer-capture).
+A missing GStreamer dependency causes an explicit startup error.
+
+Use the default `timestamp_source: capture` for MJPEG feeds without presentation
+timestamps. `timestamp_source: media` requires valid source timestamps and
+disconnects when they are missing. RTSP decoding can initially produce incomplete
+frames until the next keyframe arrives.
 
 Keep each camera at one replica with `Recreate`. Stable IDs identify PostgreSQL
 leases across releases and namespaces: two releases sharing a database and
@@ -445,11 +472,12 @@ and credentials are not in the chart.
 
 ## Upgrade the schema and install
 
-Schema version 7 adds camera zones, dwell rules, incident snapshots and
-acknowledgement records to the same PostgreSQL database. Version 6 introduced
-camera registration, controller ownership and independent group modes. The additive
+Schema version 8 adds the per-camera capture backend and preserves FFmpeg for
+existing cameras. Version 7 introduced camera zones, dwell rules, incident
+snapshots and acknowledgement records; version 6 introduced camera registration,
+controller ownership and independent group modes. The additive
 upgrade preserves runs, outcomes, sampled frames/crops, calibration and registry records.
-New databases initialize automatically; existing version 1, 2, 3, 4, 5 or 6 databases
+New databases initialize automatically; existing version 1–7 databases
 need an explicit additive upgrade before updated clients start, even when
 incidents, registration and association are disabled. Existing groups retain overlapping mode
 and their saved calibration. Helm never runs
@@ -488,10 +516,10 @@ helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   --set dashboard.calibration.enabled=false --set dashboard.incidents.enabled=false \
   --set dashboard.enabled=false \
   --set association.enabled=false \
-  --set migration.enabled=true --set-string migration.id=v7-001
+  --set migration.enabled=true --set-string migration.id=v8-001
 kubectl -n boxmot-helm wait --for=condition=complete \
-  job/boxmot-db-upgrade-v7-001 --timeout=900s
-kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v7-001 > schema-upgrade.log
+  job/boxmot-db-upgrade-v8-001 --timeout=900s
+kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v8-001 > schema-upgrade.log
 helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml \
   --set migration.enabled=false --wait --timeout 30m
@@ -517,7 +545,7 @@ new migration ID for each operation so immutable Job templates do not block it.
 
 Keep the previous chart, values and image digests for rollback. `helm rollback`
 restores Kubernetes configuration; it cannot reverse a database migration.
-Version 1–6 clients reject version 7 and need their matching database backup
+Version 1–7 clients reject version 8 and need their matching database backup
 restored before application rollback. Releases supporting the same schema can
 retain the database. Avoid automatic rollback during an explicit migration.
 
@@ -767,7 +795,7 @@ number waiting, while dwell alerts on an individual staying too long. Use the
 detector's vehicle class IDs for a loading or parking region. These rules
 measure observed presence in the drawn area.
 
-Upgrade existing databases to [schema version 7](#upgrade-the-schema-and-install)
+Upgrade existing databases to [schema version 8](#upgrade-the-schema-and-install)
 first. Layer the incident example onto your existing camera and image settings:
 
 ```bash
@@ -937,8 +965,9 @@ are independent of archive retention and sampled playback FPS:
 | `dashboard.live.width` | `640` | Maximum JPEG width; original tracking coordinates remain attached. |
 | `dashboard.live.max_age_s` | `2` | Expire old live images instead of presenting them as current. |
 | `cameraDefaults.config.max_frame_age_s` | `0` | Reject frames older than this decoder-receipt age before inference; zero disables rejection. |
+| `cameraDefaults.config.capture_backend` | `ffmpeg` | Select `ffmpeg` or `gstreamer` per camera. Registry cameras choose this in Cameras. |
 | `cameraDefaults.config.rtsp_transport` | `auto` | Select `auto`, `tcp` or `udp` for direct RTSP capture. |
-| `cameraDefaults.config.decoder_buffering` | `default` | Opt into `low_latency` FFmpeg demuxer buffering. |
+| `cameraDefaults.config.decoder_buffering` | `default` | Select `low_latency` for reduced FFmpeg demuxer buffering or GStreamer RTSP jitter buffering. |
 
 Per-camera `cameras.<id>.config.live` overrides the shared live profile. Registry
 cameras inherit `cameraDefaults`. Live JPEG sampling is bounded at 15 FPS and
@@ -1066,14 +1095,18 @@ The Cameras workspace and registry API are open when registration is enabled.
 Open the dashboard through its existing port-forward, then:
 
 1. Open **Cameras**.
-2. Register a stable ID, display name, location and stream Secret name/key. IDs are lowercase DNS labels of at most 20 characters; `monitor`, `postgres`, `vllm`, `maintenance`, `association` and `camera-registry` are reserved. The camera starts disabled.
+2. Register a stable ID, display name, location and stream Secret name/key. Select **FFmpeg** or **GStreamer** under **Capture backend**. IDs are lowercase DNS labels of at most 20 characters; `monitor`, `postgres`, `vllm`, `maintenance`, `association` and `camera-registry` are reserved. The camera starts disabled.
 3. Enable the camera. Check provisioning and connection status, then inspect the retained preview, original resolution and measured processed FPS. Allow time for scheduling and first-time model preparation. A ready Deployment alone does not establish a healthy feed.
 4. Create an **Independent** group for ordinary monitoring, or an **Overlapping** group for shared floor tracking. Enable calibration separately before measuring and activating an overlapping group.
 
 The registry supports up to 64 cameras with one shared administrator-configured
 processing profile. Disable a camera to stop processing; its registration,
 volumes and retained evidence remain, subject to normal retention. Deletion is
-not exposed. Concurrent edits use revisions: reload after a conflict. Invalidate
+not exposed. Each camera's capture backend is saved in PostgreSQL and overrides
+the shared profile. Stop tracking before changing the backend, save the edit,
+then start tracking to apply it. The registry API accepts
+`"capture_backend": "ffmpeg"` or `"capture_backend": "gstreamer"` in camera
+create/update payloads. Concurrent edits use revisions: reload after a conflict. Invalidate
 active calibration before changing a camera's source reference. Also invalidate
 it after moving the camera, changing optics, or replacing the feed behind the
 same Secret key; Secret contents are outside the registry's visibility.
@@ -1100,7 +1133,7 @@ tracking continues independently. The optional association service below consume
 active versions. Calibration does not synchronize camera clocks or estimate lens
 parameters from a ChArUco board.
 
-Upgrade existing databases to schema version 7 using the procedure above, and
+Upgrade existing databases to schema version 8 using the procedure above, and
 build an image containing the calibration UI and backend:
 
 ```bash

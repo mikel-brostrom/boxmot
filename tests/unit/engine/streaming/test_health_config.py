@@ -63,6 +63,8 @@ def test_long_stream_releases_profiler_samples_with_fixed_timing_window():
         {"camera_id": "cam", "max_frame_age_s": float("nan")},
         {"camera_id": "cam", "rtsp_transport": "http"},
         {"camera_id": "cam", "decoder_buffering": "unbounded"},
+        {"camera_id": "cam", "capture_backend": "auto"},
+        {"camera_id": "cam", "capture_backend": None},
         {"camera_id": "cam", "live": {"enabled": True, "fps": 0}},
         {"camera_id": "cam", "live": {"unknown": True}},
         {"camera_id": "cam", "media": "not-a-mapping"},
@@ -81,6 +83,7 @@ def test_config_uses_engine_defaults_and_cli_help(tmp_path):
     assert config.database_url_env == "BOXMOT_ATTRIBUTES_DATABASE_URL"
     assert config.max_pending_jobs == 1000 and config.max_crop_bytes == 256 * 1024 * 1024
     assert config.timestamp_source == "capture"
+    assert config.capture_backend == "ffmpeg"
     assert config.max_frame_age_s == 0
     assert config.rtsp_transport == "auto" and config.decoder_buffering == "default"
     assert not config.live.enabled and not config.media.enabled
@@ -100,6 +103,29 @@ def test_config_uses_engine_defaults_and_cli_help(tmp_path):
     assert CliRunner().invoke(stream, ["--help"]).exit_code == 0
     result = CliRunner().invoke(maintain_camera_outputs, ["--camera-id", "front-door"])
     assert result.exit_code == 2 and "Missing option '--output-dir'" in result.output
+
+
+def test_stream_config_selects_capture_backend_per_camera(tmp_path):
+    path = tmp_path / "camera.yaml"
+    path.write_text("camera_id: front-door\ncapture_backend: gstreamer\n")
+    assert load_stream_config(path).capture_backend == "gstreamer"
+    assert StreamConfig(camera_id="other-camera").capture_backend == "ffmpeg"
+
+
+def test_stream_cli_reports_missing_capture_dependencies(monkeypatch, tmp_path):
+    """The CLI must keep an actionable, sanitized preflight error visible."""
+    from boxmot_platform.engine.streaming import runtime
+
+    def unavailable(backend):
+        assert backend == "gstreamer"
+        raise ConfigurationError("Install boxmot-platform[gstreamer] and the native GStreamer plugins.")
+
+    monkeypatch.setattr(runtime, "validate_capture_backend", unavailable)
+    path = tmp_path / "camera.yaml"
+    path.write_text("camera_id: front-door\ncapture_backend: gstreamer\n")
+    result = CliRunner().invoke(stream, ["--config", str(path)])
+    assert result.exit_code == 1
+    assert "Install boxmot-platform[gstreamer]" in result.output
 
 
 def test_output_maintenance_does_not_run_global_database_cleanup(monkeypatch, tmp_path):

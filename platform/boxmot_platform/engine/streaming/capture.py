@@ -11,6 +11,18 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
+from boxmot.utils.config import ConfigurationError
+
+
+def validate_capture_backend(backend: str) -> None:
+    """Fail before camera ownership or model loading when a backend is unavailable."""
+    if backend not in ("ffmpeg", "gstreamer"):
+        raise ConfigurationError("capture_backend must be 'ffmpeg' or 'gstreamer'.")
+    if backend == "gstreamer":
+        from boxmot_platform.engine.streaming.gstreamer import validate_backend
+
+        validate_backend()
+
 
 class CaptureDisconnected(RuntimeError):
     """Capture failed or stopped producing fresh frames."""
@@ -169,8 +181,20 @@ class NetworkCapture:
         timestamp_source: str = "capture",
         rtsp_transport: str = "auto",
         decoder_buffering: str = "default",
-        target: Callable[..., None] = _capture,
+        backend: str = "ffmpeg",
+        target: Callable[..., None] | None = None,
     ) -> None:
+        if backend not in ("ffmpeg", "gstreamer"):
+            raise ConfigurationError("capture_backend must be 'ffmpeg' or 'gstreamer'.")
+        if target is None:
+            validate_capture_backend(backend)
+            if backend == "gstreamer":
+                from boxmot_platform.engine.streaming.gstreamer import capture, validate_source
+
+                validate_source(url, timeout_s, timestamp_source, rtsp_transport, decoder_buffering)
+                target = capture
+            else:
+                target = _capture
         context = mp.get_context("spawn")
         self._slot = FrameSlot(context, max_frame_bytes)
         self._stop = context.Event()

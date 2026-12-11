@@ -22,8 +22,8 @@ SPEC = importlib.util.spec_from_file_location("dependency_manifest", SCRIPT)
 dependency_manifest = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dependency_manifest)
 DOCKER_PROFILES = (
-    ("--extra", "cpu", "--extra", "yolo", "--extra", "trackeval", "--group", "platform"),
-    ("--extra", "cu130", "--extra", "yolo", "--extra", "trackeval", "--group", "platform"),
+    ("--extra", "cpu", "--extra", "yolo", "--extra", "trackeval", "--group", "platform", "--group", "gstreamer"),
+    ("--extra", "cu130", "--extra", "yolo", "--extra", "trackeval", "--group", "platform", "--group", "gstreamer"),
     ("--only-group", "service-runtime"),
     ("--extra", "cu130", "--group", "platform"),
 )
@@ -293,7 +293,7 @@ def test_docker_sync_does_not_fetch_unselected_url_dependencies(tmp_path: Path, 
         '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
         '[project.optional-dependencies]\n'
         + "".join(f'{extra} = []\n' for extra in extras)
-        + '[dependency-groups]\nplatform = []\nservice-runtime = []\n'
+        + '[dependency-groups]\nplatform = []\ngstreamer = []\nservice-runtime = []\n'
         + f'edgetam = ["edgetam @ {url}"]\n'
         + '[tool.uv]\nrequired-version = "==0.13.7"\nno-build-isolation-package = ["edgetam"]\n',
         encoding="utf-8",
@@ -301,10 +301,11 @@ def test_docker_sync_does_not_fetch_unselected_url_dependencies(tmp_path: Path, 
     lockfile.write_text(
         'version = 1\nrevision = 3\nrequires-python = ">=3.11"\n'
         '[[package]]\nname = "boxmot"\nversion = "24.0.0"\nsource = { editable = "." }\n'
-        '[package.dev-dependencies]\nedgetam = [{ name = "edgetam" }]\nplatform = []\nservice-runtime = []\n'
+        '[package.dev-dependencies]\nedgetam = [{ name = "edgetam" }]\n'
+        'platform = []\ngstreamer = []\nservice-runtime = []\n'
         '[package.metadata]\nrequires-dist = []\n'
         + f'provides-extras = {extras!r}\n'
-        + '[package.metadata.requires-dev]\nplatform = []\nservice-runtime = []\n'
+        + '[package.metadata.requires-dev]\nplatform = []\ngstreamer = []\nservice-runtime = []\n'
         + f'edgetam = [{{ name = "edgetam", url = "{url}" }}]\n'
         + '[[package]]\nname = "edgetam"\nversion = "1.0"\n'
         + f'source = {{ url = "{url}" }}\nsdist = {{ hash = "sha256:{"0" * 64}" }}\n'

@@ -11,6 +11,7 @@ from tests.ci.helm_contract import check_stream_configs
     "override,match",
     [
         ({"capture_timeout_s": -1}, "capture_timeout_s"),
+        ({"capture_backend": "other"}, "capture_backend"),
         ({"timestamp_source": "fps"}, "timestamp_source"),
         ({"tracking": {"show": True}}, "Unsupported streaming tracking options"),
         ({"typo_in_generated_config": True}, "Unknown stream configuration fields"),
@@ -50,12 +51,61 @@ def test_monitor_chart_has_private_gateway_and_reachable_unready_cameras():
     ]
     stream = yaml.safe_load(by_name(objects, "ConfigMap", "test-south-config")["data"]["stream.yaml"])
     assert stream["preview"]["enabled"] and stream["preview"]["max_frames"] == 1800
+    assert stream["capture_backend"] == "ffmpeg"
     assert stream["live"] == config["live"] == {"enabled": True, "fps": 5, "width": 640, "max_age_s": 2}
     render(
         {"dashboard": {"enabled": True}, "cameras": {"monitor": {"sourceSecret": {"name": "x", "key": "url"}}}},
         valid=False,
     )
     render({"dashboard": {"preview": {"fps": 100}}}, valid=False)
+
+
+def test_capture_backend_chart_supports_camera_overrides_and_registry_choices():
+    """Saved choices override the shared profile without changing other cameras."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+    from tests.ci.helm_contract import by_name, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render capture backend configuration.")
+    values = {
+        "cameraDefaults": {"config": {"capture_backend": "gstreamer"}},
+        "cameras": {
+            "camera-01": {"config": {"capture_backend": "ffmpeg"}},
+            "south": {"sourceSecret": {"name": "south", "key": "url"}},
+        },
+    }
+    objects = render(values)
+    north = yaml.safe_load(by_name(objects, "ConfigMap", "test-camera-01-config")["data"]["stream.yaml"])
+    south = yaml.safe_load(by_name(objects, "ConfigMap", "test-south-config")["data"]["stream.yaml"])
+    assert north["capture_backend"] == "ffmpeg" and south["capture_backend"] == "gstreamer"
+    registered = render(
+        {
+            "cameraDefaults": values["cameraDefaults"],
+            "cameras": {"camera-01": None},
+            "cameraRegistry": {"enabled": True},
+            "dashboard": {"enabled": True},
+        }
+    )
+    config = ControllerConfig(
+        **yaml.safe_load(by_name(registered, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"])
+    )
+    for backend in ("ffmpeg", "gstreamer"):
+        generated = render_camera(
+            config,
+            {
+                "id": "door",
+                "source_secret": {"name": "door-source", "key": "url"},
+                "enabled": True,
+                "revision": 1,
+                "capture_backend": backend,
+            },
+        )
+        check_stream_configs(generated)
+        profile = yaml.safe_load(by_name(generated, "ConfigMap", "test-door-config")["data"]["stream.yaml"])
+        assert profile["capture_backend"] == backend
 
 
 def test_live_media_chart_is_private_authenticated_and_applies_to_registry_workers():
@@ -174,6 +224,8 @@ def test_live_media_chart_is_private_authenticated_and_applies_to_registry_worke
         {"cameraDefaults": {"config": {"max_frame_age_s": -1}}},
         {"cameraDefaults": {"config": {"rtsp_transport": "multicast"}}},
         {"cameraDefaults": {"config": {"decoder_buffering": "fast"}}},
+        {"cameraDefaults": {"config": {"capture_backend": "other"}}},
+        {"cameras": {"camera-01": {"config": {"capture_backend": "other"}}}},
         {"cameras": {"media": {"sourceSecret": {"name": "camera", "key": "url"}}}},
         {"cameras": {"media-udp": {"sourceSecret": {"name": "camera", "key": "url"}}}},
     ],
@@ -268,8 +320,12 @@ def test_incident_chart_opens_workspace_and_preserves_camera_policy():
     assert monitor["incidents"] == {"enabled": True}
     stream = yaml.safe_load(by_name(objects, "ConfigMap", "test-camera-01-config")["data"]["stream.yaml"])
     policy = {
-        "enabled": True, "max_gap_s": 2, "retention_seconds": 604800,
-        "max_events": 25, "max_bytes": 134217728, "width": 1280,
+        "enabled": True,
+        "max_gap_s": 2,
+        "retention_seconds": 604800,
+        "max_events": 25,
+        "max_bytes": 134217728,
+        "width": 1280,
     }
     assert stream["incidents"] == policy
     assert stream["preview"]["enabled"] is True
@@ -284,7 +340,8 @@ def test_incident_chart_opens_workspace_and_preserves_camera_policy():
     assert recipients == []
     annotations = by_name(objects, "Deployment", "test-monitor")["spec"]["template"]["metadata"]["annotations"]
     changed = render(
-        {"dashboard": {"incidents": {"enabled": False}}}, files=profile,
+        {"dashboard": {"incidents": {"enabled": False}}},
+        files=profile,
     )
     changed_annotations = by_name(changed, "Deployment", "test-monitor")["spec"]["template"]["metadata"]["annotations"]
     assert annotations["checksum/incidents"] != changed_annotations["checksum/incidents"]
@@ -314,9 +371,16 @@ def test_incident_chart_opens_workspace_and_preserves_camera_policy():
         *[
             {"cameraDefaults": {"config": {"incidents": {field: value}}}}
             for field, value in [
-                ("max_gap_s", 0), ("max_gap_s", 61), ("retention_seconds", 0),
-                ("retention_seconds", 604801), ("max_events", 0), ("max_events", 100001),
-                ("max_bytes", 0), ("max_bytes", 1073741825), ("width", 63), ("width", 1921),
+                ("max_gap_s", 0),
+                ("max_gap_s", 61),
+                ("retention_seconds", 0),
+                ("retention_seconds", 604801),
+                ("max_events", 0),
+                ("max_events", 100001),
+                ("max_bytes", 0),
+                ("max_bytes", 1073741825),
+                ("width", 63),
+                ("width", 1921),
             ]
         ],
     ],
@@ -391,7 +455,10 @@ def test_association_chart_keeps_publishers_independent_of_preview_and_scopes_se
     assert worker["spec"]["replicas"] == 1
     container = pod_spec(worker)["containers"][0]
     assert container["command"] == [
-        "boxmot-platform", "associate", "--config", "/etc/platform/boxmot_platform/association.yaml"
+        "boxmot-platform",
+        "associate",
+        "--config",
+        "/etc/platform/boxmot_platform/association.yaml",
     ]
     assert container["env"] == [
         {

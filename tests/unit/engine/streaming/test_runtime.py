@@ -22,8 +22,9 @@ from boxmot.structures import Boxes, Tracks
 
 
 @pytest.mark.parametrize("association_enabled", [False, True])
+@pytest.mark.parametrize("capture_backend", ["ffmpeg", "gstreamer"])
 def test_reconnect_resets_session_and_sigterm_cancels_inference(
-    attribute_database, monkeypatch, tmp_path, association_enabled
+    attribute_database, monkeypatch, tmp_path, association_enabled, capture_backend
 ):
     backends, sessions, captures, health_states = [], [], [], []
     publications = []
@@ -89,6 +90,7 @@ def test_reconnect_resets_session_and_sigterm_cancels_inference(
     class Capture:
         def __init__(self, *_args, **_kwargs):
             assert _kwargs["timestamp_source"] == "capture"
+            assert _kwargs["backend"] == capture_backend
             self.index = -1
             self.closed = False
             captures.append(self)
@@ -114,6 +116,8 @@ def test_reconnect_resets_session_and_sigterm_cancels_inference(
         return SimpleNamespace(close=lambda: None)
 
     monkeypatch.setenv("BOXMOT_CAMERA_URL", "rtsp://private:secret@camera/stream")
+    validated = []
+    monkeypatch.setattr(runtime, "validate_capture_backend", validated.append)
     monkeypatch.setattr(runtime, "HealthServer", health_server)
     monkeypatch.setattr(runtime, "NetworkCapture", Capture)
     monkeypatch.setattr(runtime, "create_stream_attribute_enricher", enricher)
@@ -124,6 +128,7 @@ def test_reconnect_resets_session_and_sigterm_cancels_inference(
     runtime.run_stream(
         StreamConfig(
             camera_id="fixture-runtime",
+            capture_backend=capture_backend,
             attributes=config,
             output_dir=tmp_path,
             reconnect_max_s=0.01,
@@ -131,6 +136,7 @@ def test_reconnect_resets_session_and_sigterm_cancels_inference(
         )
     )
     assert time.monotonic() - started < 20
+    assert validated == [capture_backend]
     assert len(sessions) == pipeline.resets == len(captures) == 2
     assert sessions[0].run_id != sessions[1].run_id
     assert all(b.cancelled and b.closed for b in backends)
@@ -157,6 +163,19 @@ def test_reconnect_resets_session_and_sigterm_cancels_inference(
     assert health.attribute_events["cancelled"] == 2
     assert health.pending_batches == health.queued_crop_bytes == health.oldest_batch_age_s == 0
     attribute_database.execute("DELETE FROM boxmot_attributes.camera_leases WHERE camera_id='fixture-runtime'")
+
+
+def test_missing_capture_backend_fails_before_database_or_source_access(monkeypatch, tmp_path):
+    """An unavailable selected backend produces a useful error before starting work."""
+    def unavailable(backend):
+        assert backend == "gstreamer"
+        raise RuntimeError("GStreamer dependencies are unavailable")
+
+    monkeypatch.setattr(runtime, "validate_capture_backend", unavailable)
+    monkeypatch.delenv("BOXMOT_CAMERA_URL", raising=False)
+    monkeypatch.delenv("BOXMOT_ATTRIBUTES_DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError, match="GStreamer dependencies"):
+        runtime.run_stream(StreamConfig(camera_id="preflight", capture_backend="gstreamer", output_dir=tmp_path))
 
 
 @pytest.mark.parametrize("slow_conversion", [False, True])
