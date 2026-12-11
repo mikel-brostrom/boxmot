@@ -1,3 +1,4 @@
+import { openWorkspace } from "./navigation";
 import { test, expect } from "@playwright/test";
 
 test("selection, time-aware attributes, history and search share one identity", async ({
@@ -28,7 +29,7 @@ test("selection, time-aware attributes, history and search share one identity", 
   await expect(
     inspector.getByText("Attributes not yet observed", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await openWorkspace(page, "Search");
   await page
     .getByRole("textbox", { name: "Keywords or track ID" })
     .fill("blue");
@@ -69,6 +70,7 @@ test("offline camera, enlarged grid, keyboard selection and narrow viewport", as
   ).toBeVisible();
   await page.getByRole("button", { name: "Show grid north-gate" }).click();
   await expect(page.locator(".camera-card")).toHaveCount(4);
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
     path: "/tmp/boxmot-monitor-desktop.png",
     fullPage: true,
@@ -79,6 +81,7 @@ test("offline camera, enlarged grid, keyboard selection and narrow viewport", as
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
     path: "/tmp/boxmot-monitor-narrow.png",
     fullPage: true,
@@ -191,7 +194,7 @@ test("a stopped camera worker keeps its PostgreSQL history searchable and playab
   await expect(
     inspector.getByText("Attributes not yet observed", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await openWorkspace(page, "Search");
   await page
     .getByRole("textbox", { name: "Keywords or track ID" })
     .fill("blue");

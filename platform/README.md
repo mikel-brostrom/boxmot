@@ -62,7 +62,7 @@ for deployment instructions.
 For continuous network cameras, see the [Kubernetes deployment guide](../docs/integrations/kubernetes.md)
 and `boxmot-platform stream --config PATH`. CPU and GPU examples use shared model serving,
 PostgreSQL ownership leases, and durable JSON metadata with seven-day retention.
-Enable the optional [Monitor dashboard](../docs/integrations/kubernetes.md#monitor-and-investigate)
+Enable the optional [Monitor dashboard](../docs/integrations/kubernetes.md#dashboard-workflows)
 for selectable camera tracks, time-aware attributes, search, and bounded sampled-frame playback.
 Use named camera groups to monitor and investigate each area separately.
 The dashboard is open by default. Configure optional
@@ -86,7 +86,8 @@ Enable [cross-camera association](../docs/integrations/kubernetes.md#cross-camer
 to link camera-local person tracks through calibrated floor positions and a separate
 PostgreSQL-backed worker.
 Enable [incident rules and analytics](../docs/integrations/kubernetes.md#incident-rules-and-analytics)
-and use **Analytics** to apply methods independently to each camera. Region
+and use **Analysis** to create rules or reuse another camera's settings, with a
+separate drawing and independent edits for each camera. Region
 counting tracks occupancy without alerts; dwell, entry/exit, directional crossing
 and occupancy rules create incidents with retained trigger evidence in **Incidents**. Live region
 counts, queue dwell statistics and a time-weighted activity heatmap use the same

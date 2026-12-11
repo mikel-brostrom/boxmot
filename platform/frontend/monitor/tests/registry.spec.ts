@@ -1,3 +1,4 @@
+import { openConnectionSettings, openWorkspace } from "./navigation";
 import { openSession } from "./session";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
@@ -225,7 +226,7 @@ test("register, verify and group a camera without calibration", async ({
     await route.fallback();
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Cameras", exact: true }).click();
+  await openWorkspace(page, "Cameras");
   await expect(
     page.getByText("Checking camera management…", { exact: true }),
   ).toBeVisible();
@@ -287,6 +288,7 @@ test("register, verify and group a camera without calibration", async ({
   await page
     .getByLabel("Tracking mode for Ground floor")
     .selectOption("independent");
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
     path: "/tmp/boxmot-camera-registry-desktop.png",
     fullPage: true,
@@ -297,6 +299,7 @@ test("register, verify and group a camera without calibration", async ({
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
     path: "/tmp/boxmot-camera-registry-mobile.png",
     fullPage: true,
@@ -307,7 +310,7 @@ test("register, verify and group a camera without calibration", async ({
   await expect(page.getByRole("status")).toContainText(
     "Retained history remains available",
   );
-  await page.getByRole("button", { name: "Monitor", exact: true }).click();
+  await openWorkspace(page, "Live view");
   await page
     .getByRole("combobox", { name: "Camera group", exact: true })
     .selectOption("group:ground-floor");
@@ -333,7 +336,7 @@ test("capture backend is saved per camera and changes require stopped tracking",
   const state = await fixture(page);
   state.cameras.push(structuredClone(north));
   await page.goto("/");
-  await page.getByRole("button", { name: "Cameras", exact: true }).click();
+  await openWorkspace(page, "Cameras");
   await expectOpenCameraManagement(page);
   await page.getByLabel("Camera ID", { exact: true }).fill("south-gate");
   await page.getByLabel("Display name").fill("South entrance");
@@ -348,12 +351,17 @@ test("capture backend is saved per camera and changes require stopped tracking",
   await expect(workload.locator("dd")).toHaveText("GStreamer");
 
   await page.reload();
-  await page.getByRole("button", { name: "Cameras", exact: true }).click();
+  await openWorkspace(page, "Cameras");
   await expectOpenCameraManagement(page);
   const cameras = page.getByRole("region", { name: "Registered cameras" });
   await cameras.getByRole("button", { name: /North entrance/ }).click();
+  await openConnectionSettings(page);
   await expect(selector).toHaveValue("ffmpeg");
   await cameras.getByRole("button", { name: /South entrance/ }).click();
+  await expect(
+    page.getByText("Connection settings", { exact: true }),
+  ).toHaveCount(1);
+  await openConnectionSettings(page);
   await expect(selector).toHaveValue("gstreamer");
   await page
     .getByRole("button", { name: "Enable tracking", exact: true })
@@ -398,12 +406,13 @@ test("stale camera edits require reload and management stays open after navigati
     status: "calibrated",
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Cameras", exact: true }).click();
+  await openWorkspace(page, "Cameras");
   await expectOpenCameraManagement(page);
   await page
     .getByRole("region", { name: "Registered cameras" })
     .getByRole("button", { name: /North entrance/ })
     .click();
+  await openConnectionSettings(page);
   await page.getByLabel("Display name").fill("Edited entrance");
   state.cameras[0].revision = 2;
   state.cameras[0].location = "Updated by another user";
@@ -433,13 +442,14 @@ test("stale camera edits require reload and management stays open after navigati
   );
   expect(state.writes.at(-1)?.body.expected_active_version).toBe("version-1");
   expect(state.groups[0].mode).toBe("overlapping");
-  await page.getByRole("button", { name: "Monitor", exact: true }).click();
-  await page.getByRole("button", { name: "Cameras", exact: true }).click();
+  await openWorkspace(page, "Live view");
+  await openWorkspace(page, "Cameras");
   await expectOpenCameraManagement(page);
   await page
     .getByRole("region", { name: "Registered cameras" })
     .getByRole("button", { name: /Edited entrance/ })
     .click();
+  await openConnectionSettings(page);
   await expect(page.getByLabel("Stream Secret name")).toHaveValue(
     north.source_secret.name,
   );
@@ -460,7 +470,7 @@ test("Helm cameras remain inspectable without registry provisioning", async ({
     status: "uncalibrated",
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Cameras", exact: true }).click();
+  await openWorkspace(page, "Cameras");
   await expect(
     page.getByRole("heading", { name: "Cameras managed by your deployment" }),
   ).toBeVisible();

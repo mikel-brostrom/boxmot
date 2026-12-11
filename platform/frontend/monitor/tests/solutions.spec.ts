@@ -223,7 +223,8 @@ for (const type of [
     const state = await mockPlatform(page);
     await page.goto("/");
     await expect.poll(() => state.cameraPolls).toBeGreaterThan(1);
-    await page.getByRole("button", { name: "Analytics", exact: true }).click();
+    await page.getByRole("link", { name: "Analysis", exact: true }).click();
+    await page.getByRole("button", { name: "New rule", exact: true }).click();
     const names = {
       region_count: "Region counting",
       dwell: "Dwell",
@@ -284,9 +285,7 @@ for (const type of [
       type === "occupancy" ? 2 : undefined,
     );
     if (type !== "region_count") {
-      await page
-        .getByRole("button", { name: "Incidents", exact: true })
-        .click();
+      await page.getByRole("link", { name: "Incidents", exact: true }).click();
       const title = `${type === "dwell" ? "Dwell alert" : type === "region_entry" ? "Region entry" : type === "region_exit" ? "Region exit" : type === "line_crossing" ? "Line crossing" : "Occupancy alert"} — Test rule`;
       await page.locator(".incident-list button").click();
       const detail = page.getByRole("region", { name: "Selected incident" });
@@ -327,9 +326,7 @@ for (const type of [
       await notification
         .getByRole("button", { name: "Dismiss notification" })
         .click();
-      await page
-        .getByRole("button", { name: "Analytics", exact: true })
-        .click();
+      await page.getByRole("link", { name: "Analysis", exact: true }).click();
     } else {
       await expect(
         page.getByRole("checkbox", { name: "Play notification sound" }),
@@ -343,6 +340,7 @@ for (const type of [
     await expect(
       page.getByRole("radio", { name: names[type], exact: true }),
     ).toBeChecked();
+    await page.getByText("Advanced: object classes", { exact: true }).click();
     await page.getByLabel("Class IDs", { exact: true }).fill("0, 2");
     await page
       .getByRole("button", { name: "Save rule changes", exact: true })
@@ -362,9 +360,7 @@ for (const type of [
     expect(state.saved[2].enabled).toBe(false);
     if (type !== "region_count") {
       expect(state.events[0].zone.revision).toBe(1);
-      await page
-        .getByRole("button", { name: "Incidents", exact: true })
-        .click();
+      await page.getByRole("link", { name: "Incidents", exact: true }).click();
       await page.locator(".incident-list button").click();
       const detail = page.getByRole("region", { name: "Selected incident" });
       await detail
@@ -403,11 +399,9 @@ test("live region counts, directional totals and weighted heatmap distinguish ze
     condition_dwell_seconds: 12,
   }));
   await page.goto("/");
-  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  await page.getByRole("link", { name: "Analysis", exact: true }).click();
   const analytics = page.getByRole("region", { name: "Camera analytics" });
-  await expect(
-    analytics.getByText("Live observations", { exact: true }),
-  ).toBeVisible();
+  await expect(analytics.getByText("Live", { exact: true })).toBeVisible();
   const queue = analytics.getByRole("row", { name: /Queue area/ });
   const line = analytics.getByRole("row", { name: /Door line/ });
   await expect(queue.locator("td").nth(0)).toHaveText("3");
@@ -417,7 +411,7 @@ test("live region counts, directional totals and weighted heatmap distinguish ze
   await expect(line.locator("td").nth(0)).toHaveText("—");
   await expect(line).toContainText("6 / 2");
   await analytics
-    .getByText("Centroid activity · last 60 seconds", { exact: true })
+    .getByText("Activity heatmap · last 60 seconds", { exact: true })
     .click();
   const heatmap = analytics.getByRole("img", {
     name: "Centroid activity heatmap for North camera",
@@ -435,18 +429,16 @@ test("live region counts, directional totals and weighted heatmap distinguish ze
   await expect(queue).toContainText("Below threshold");
   await page.clock.runFor(16000);
   await expect(
-    analytics.getByText("Observations stale", { exact: true }),
+    analytics.getByText("Last known results", { exact: true }),
   ).toBeVisible();
   await expect(queue.locator("td").nth(0)).toHaveText("—");
-  await expect(
-    analytics.getByText(/Current occupancy is unknown, not zero/),
-  ).toBeVisible();
+  await expect(analytics.getByText(/Current counts are unknown/)).toBeVisible();
   await expect(analytics.getByText(/Heatmap is frozen/)).toBeVisible();
   state.ready = false;
   await page.clock.runFor(4100);
-  await expect(
-    analytics.getByText("Live counts unavailable", { exact: true }),
-  ).toBeVisible();
+  await expect(analytics.locator(".section-heading .tag")).toHaveText(
+    "Unavailable",
+  );
   await page.setViewportSize({ width: 760, height: 1000 });
   expect(
     await page.evaluate(
@@ -461,7 +453,8 @@ test("changing between region and line drawings clears incompatible geometry and
 }) => {
   const state = await mockPlatform(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  await page.getByRole("link", { name: "Analysis", exact: true }).click();
+  await page.getByRole("button", { name: "New rule", exact: true }).click();
   await page.getByText("Edit point coordinates", { exact: true }).click();
   await page
     .getByRole("button", { name: "Add point at centre", exact: true })

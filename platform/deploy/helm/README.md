@@ -202,7 +202,7 @@ Measure your workload before choosing production resources.
 Local dashboard browser tests require an isolated PostgreSQL database through
 `BOXMOT_TEST_POSTGRES_URL`. From `platform/frontend/monitor`, run
 `BOXMOT_MONITOR_TEST_PORT=8091 npm run test:browser` to avoid a dashboard already
-using port 8090. The [development instructions](../../../docs/integrations/kubernetes.md#monitor-and-investigate)
+using port 8090. The [development instructions](../../../docs/integrations/kubernetes.md#dashboard-workflows)
 include setup and the synthetic fixture's cleanup behavior.
 
 Cloud examples require operator-provisioned Secrets, storage, node pools,

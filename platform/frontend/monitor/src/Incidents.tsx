@@ -15,6 +15,7 @@ import {
   incidentVisitDescription,
   mergeIncidentProgress,
   parseClassIds,
+  reusableRuleSettings,
   validateIncidentGeometry,
   zoneChange,
   zonePoint,
@@ -68,6 +69,149 @@ async function request<T>(
       result.error || "The incident service could not complete this operation.",
     );
   return result as T;
+}
+
+/** Load source rules only while the user is choosing settings to reuse. */
+function ReuseRule({
+  cameras,
+  targetCameraId,
+  onChoose,
+  onCancel,
+}: {
+  cameras: Camera[];
+  targetCameraId: string;
+  onChoose: (rule: IncidentZone, sourceName: string) => void;
+  onCancel: () => void;
+}) {
+  const [sourceId, setSourceId] = useState(
+    cameras.find((camera) => camera.id !== targetCameraId)?.id ??
+      targetCameraId,
+  );
+  const [rules, setRules] = useState<IncidentZone[]>([]);
+  const [ruleId, setRuleId] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const panelRef = useRef<HTMLElement>(null);
+  const source = cameras.find((camera) => camera.id === sourceId);
+  useEffect(() => {
+    panelRef.current?.focus();
+    panelRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    setRules([]);
+    setRuleId("");
+    setLoading(true);
+    setError("");
+    void request<{ zones: IncidentZone[] }>(
+      `/api/incidents/zones?camera=${encodeURIComponent(sourceId)}`,
+      undefined,
+      controller.signal,
+    )
+      .then(({ zones }) => {
+        if (controller.signal.aborted) return;
+        setRules(zones);
+        setRuleId(zones[0]?.id ?? "");
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setError(message(error));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [sourceId, retry]);
+  const selected = rules.find((rule) => rule.id === ruleId);
+  return (
+    <section
+      ref={panelRef}
+      tabIndex={-1}
+      className="cal-panel analysis-reuse"
+      aria-label="Reuse rule settings"
+    >
+      <h2>Reuse an existing rule</h2>
+      <p className="cal-hint">
+        Copy its settings, then draw on this camera. Each copy can be changed
+        independently.
+      </p>
+      <div className="cal-fields">
+        <label>
+          Source camera
+          <select
+            value={sourceId}
+            onChange={(event) => {
+              setSourceId(event.target.value);
+              setRules([]);
+              setRuleId("");
+              setLoading(true);
+            }}
+          >
+            {cameras.map((camera) => (
+              <option key={camera.id} value={camera.id}>
+                {camera.name || camera.id}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Saved rule
+          <select
+            value={ruleId}
+            disabled={loading || !rules.length}
+            onChange={(event) => setRuleId(event.target.value)}
+          >
+            {!rules.length && (
+              <option value="">
+                {loading ? "Loading rules…" : "No rules available"}
+              </option>
+            )}
+            {rules.map((rule) => (
+              <option key={rule.id} value={rule.id}>
+                {rule.name} · {ruleTypes[rule.type ?? "dwell"]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {error && (
+        <p className="notice error" role="alert">
+          {error}
+        </p>
+      )}
+      {loading && <p role="status">Loading saved rules…</p>}
+      {!loading && !error && !rules.length && (
+        <p className="cal-hint">
+          This camera has no saved rules. Choose another camera or create a new
+          rule.
+        </p>
+      )}
+      {selected && <p className="cal-hint">{incidentCondition(selected)}</p>}
+      <div className="cal-actions">
+        <button
+          className="button primary"
+          disabled={loading || !selected || !source}
+          onClick={() => {
+            if (selected && source)
+              onChoose(selected, source.name || source.id);
+          }}
+        >
+          Use these settings
+        </button>
+        {error && (
+          <button
+            className="button"
+            onClick={() => setRetry((value) => value + 1)}
+          >
+            Retry loading rules
+          </button>
+        )}
+        <button className="button" onClick={onCancel}>
+          Cancel reuse
+        </button>
+      </div>
+    </section>
+  );
 }
 
 function ZoneEditor({
@@ -302,6 +446,7 @@ function IncidentEvidence({
 
 function CameraActivity({
   mode,
+  cameras,
   cameraId,
   cameraName,
   camera,
@@ -310,6 +455,7 @@ function CameraActivity({
   onEnableSound,
 }: IncidentActions & {
   mode: WorkspaceMode;
+  cameras: Camera[];
   cameraId: string;
   cameraName: string;
   camera: Camera;
@@ -338,6 +484,10 @@ function CameraActivity({
   const [soundEnabling, setSoundEnabling] = useState(false);
   const [points, setPoints] = useState<ZonePoint[]>([]);
   const [editing, setEditing] = useState<IncidentZone | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [reusing, setReusing] = useState(false);
+  const [reusedFrom, setReusedFrom] = useState("");
+  const [draftEnabled, setDraftEnabled] = useState(true);
   const [selectedId, setSelectedId] = useState("");
   const [detail, setDetail] = useState<IncidentEvent | null>(null);
   const [detailError, setDetailError] = useState("");
@@ -351,6 +501,12 @@ function CameraActivity({
     return () => actionController.current?.abort();
   }, []);
   const cameraQuery = `camera=${encodeURIComponent(cameraId)}`;
+  useEffect(() => {
+    if (editorOpen) {
+      editorRef.current?.focus();
+      editorRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+  }, [editorOpen]);
   const now = useIncidentClock(
     detail?.visit_status === "active" ||
       events.some((event) => event.visit_status === "active"),
@@ -494,6 +650,10 @@ function CameraActivity({
   }, [selectedId, cameraQuery, detailRefresh]);
 
   function resetDraft() {
+    setEditorOpen(false);
+    setReusing(false);
+    setReusedFrom("");
+    setDraftEnabled(true);
     setEditing(null);
     setName("");
     setSeconds("0");
@@ -504,6 +664,20 @@ function CameraActivity({
     setNotificationSound(false);
     setSoundFeedback("");
     setPoints([]);
+  }
+  function useRule(rule: IncidentZone, sourceName: string) {
+    const settings = reusableRuleSettings(rule);
+    resetDraft();
+    setName(settings.name);
+    setType(settings.type);
+    setSeconds(String(settings.dwell_seconds));
+    setClasses(settings.class_ids.join(", "));
+    setDirection(settings.direction ?? "both");
+    setCountThreshold(String(settings.count_threshold ?? 5));
+    setNotificationSound(settings.notification_sound);
+    setDraftEnabled(settings.enabled);
+    setReusedFrom(`${sourceName} · ${rule.name}`);
+    setEditorOpen(true);
   }
   async function enableSound() {
     setSoundEnabling(true);
@@ -557,403 +731,461 @@ function CameraActivity({
       )}
       {mode === "analytics" && (
         <>
-          <section
-            className="cal-panel analytics-rule-editor"
-            aria-label="Configure camera analytics"
-          >
-            <form
-              ref={editorRef}
-              tabIndex={-1}
-              onSubmit={(event) => {
-                event.preventDefault();
-                void perform(async () => {
-                  validateIncidentGeometry(points, type);
-                  const classIds = parseClassIds(classes);
-                  const timed = type === "dwell" || type === "occupancy";
-                  const dwellSeconds = timed ? Number(seconds) : 0;
-                  const count = Number(countThreshold);
-                  if (!name.trim()) throw new Error("Give this rule a name.");
-                  if (
-                    !Number.isFinite(dwellSeconds) ||
-                    dwellSeconds < (type === "dwell" ? 1 : 0) ||
-                    dwellSeconds > 86400
-                  )
-                    throw new Error(
-                      `Hold time must be between ${type === "dwell" ? 1 : 0} and 86400 seconds.`,
-                    );
-                  if (
-                    type === "occupancy" &&
-                    (!Number.isInteger(count) || count < 1 || count > 4096)
-                  )
-                    throw new Error(
-                      "Occupancy threshold must be between 1 and 4096 objects.",
-                    );
-                  const rule = {
-                    type,
-                    class_ids: classIds,
-                    dwell_seconds: dwellSeconds,
-                    ...(type === "line_crossing" ? { direction } : {}),
-                    ...(type === "occupancy" ? { count_threshold: count } : {}),
-                  };
-                  await request(
-                    "/api/incidents/zones",
-                    {
-                      camera_id: cameraId,
-                      name: name.trim(),
-                      polygon: points,
-                      ...rule,
-                      notification_sound:
-                        type === "region_count" ? false : notificationSound,
-                      enabled: editing?.enabled ?? true,
-                      ...(editing
-                        ? { id: editing.id, revision: editing.revision }
-                        : {}),
-                    },
-                    actionController.current?.signal,
-                  );
-                  if (actionController.current?.signal.aborted) return;
-                  const confirmation = {
-                    title: `Rule "${name.trim()}" ${editing ? "updated" : "created"}`,
-                    detail: `${cameraName} (${cameraId}) · ${incidentCondition(rule)}${editing?.enabled === false ? " This region is currently disabled." : ""}`,
-                  };
-                  if (onRegionSaved) onRegionSaved(confirmation);
-                  else
-                    setNotice(`${confirmation.title}. ${confirmation.detail}`);
+          <section className="cal-panel" aria-label="Saved analytics rules">
+            <div className="section-heading">
+              <div>
+                <h2>Rules for {cameraName}</h2>
+              </div>
+              <span className="tag">
+                {zones.filter((zone) => zone.enabled).length} enabled
+              </span>
+            </div>
+            <div className="cal-actions analysis-actions">
+              <button
+                className="button primary"
+                disabled={busy || editorOpen || reusing}
+                onClick={() => {
                   resetDraft();
-                });
-              }}
+                  setEditorOpen(true);
+                }}
+              >
+                New rule
+              </button>
+              <button
+                className="button"
+                disabled={busy || editorOpen || reusing}
+                onClick={() => {
+                  resetDraft();
+                  setReusing(true);
+                }}
+              >
+                Reuse rule
+              </button>
+            </div>
+            {!loaded && !pollError && <p role="status">Loading rules…</p>}
+            <div className="incident-zones">
+              {zones.map((zone) => (
+                <article key={zone.id}>
+                  <div>
+                    <strong>{zone.name}</strong>
+                    <p>
+                      {ruleTypes[zone.type ?? "dwell"]} ·{" "}
+                      {zone.enabled ? "Enabled" : "Disabled"}
+                    </p>
+                    <p>{incidentCondition(zone)}</p>
+                  </div>
+                  <div className="cal-actions">
+                    <button
+                      className="button"
+                      disabled={busy}
+                      onClick={() => {
+                        resetDraft();
+                        setEditing(zone);
+                        setEditorOpen(true);
+                        setDraftEnabled(zone.enabled);
+                        setName(zone.name);
+                        setSeconds(String(zone.dwell_seconds));
+                        setType(zone.type ?? "dwell");
+                        setDirection(zone.direction ?? "both");
+                        setCountThreshold(String(zone.count_threshold ?? 5));
+                        setClasses(zone.class_ids.join(", "));
+                        setNotificationSound(zone.notification_sound);
+                        setSoundFeedback("");
+                        setPoints(zone.polygon.map(([x, y]) => [x, y]));
+                        editorRef.current?.focus();
+                        editorRef.current?.scrollIntoView({
+                          block: "start",
+                          behavior: "smooth",
+                        });
+                      }}
+                    >
+                      Edit {zone.name}
+                    </button>
+                    <button
+                      className="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void perform(async () => {
+                          await request(
+                            "/api/incidents/zones",
+                            zoneChange(zone, !zone.enabled),
+                            actionController.current?.signal,
+                          );
+                          if (editing?.id === zone.id) resetDraft();
+                          setNotice(
+                            `${zone.name} ${zone.enabled ? "disabled" : "enabled"}.`,
+                          );
+                        })
+                      }
+                    >
+                      {zone.enabled ? "Disable" : "Enable"} {zone.name}
+                    </button>
+                    <button
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() =>
+                        void perform(async () => {
+                          await request(
+                            `/api/incidents/zones/${encodeURIComponent(zone.id)}/delete`,
+                            { camera_id: cameraId, revision: zone.revision },
+                            actionController.current?.signal,
+                          );
+                          if (editing?.id === zone.id) resetDraft();
+                          setNotice(
+                            `${zone.name} deleted. Existing incidents remain available.`,
+                          );
+                        })
+                      }
+                    >
+                      Delete {zone.name}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+            {loaded && !zones.length && (
+              <p className="cal-hint">
+                No rules yet. Create a rule or reuse settings from another
+                camera.
+              </p>
+            )}
+          </section>
+          {reusing && (
+            <ReuseRule
+              cameras={cameras}
+              targetCameraId={cameraId}
+              onChoose={useRule}
+              onCancel={() => setReusing(false)}
+            />
+          )}
+          {editorOpen && (
+            <section
+              className="cal-panel analytics-rule-editor"
+              aria-label="Configure camera analytics"
             >
-              <h3>{editing ? `Edit ${editing.name}` : "Choose a method"}</h3>
-              <fieldset className="analytics-methods">
-                <legend>Analytics method</legend>
-                {(Object.entries(ruleTypes) as [RuleType, string][]).map(
-                  ([value, label]) => (
-                    <label
-                      key={value}
-                      className={type === value ? "selected" : ""}
-                    >
-                      <input
-                        type="radio"
-                        name="analytics-method"
-                        value={value}
-                        aria-label={label}
-                        checked={type === value}
-                        disabled={busy}
-                        onChange={() => {
-                          if (
-                            (type === "line_crossing") !==
-                            (value === "line_crossing")
-                          )
-                            setPoints([]);
-                          setType(value);
-                          setSeconds(value === "dwell" ? "120" : "0");
-                          if (value === "region_count") {
-                            setNotificationSound(false);
-                            setSoundFeedback("");
-                          }
-                        }}
-                      />
-                      <span>
-                        <strong>{label}</strong>
-                        <small>{ruleDescriptions[value]}</small>
-                      </span>
-                    </label>
-                  ),
-                )}
-              </fieldset>
-              <h3>
-                Draw {type === "line_crossing" ? "a line" : "a region"} on{" "}
-                {cameraName}
-              </h3>
-              <p className="cal-hint">
-                This rule applies only to {cameraName} ({cameraId}).
-              </p>
-              <div className="cal-actions">
-                <button
-                  type="button"
-                  className="button"
-                  disabled={frameLoading}
-                  onClick={() => setFrameRefresh((value) => value + 1)}
-                >
-                  Refresh camera image
-                </button>
-                {frame && (
-                  <small className="cal-hint">
-                    {timeLabel(frame.captured_at_unix_s, true)}
-                  </small>
-                )}
-              </div>
-              {frameError && (
-                <p className="notice error" role="alert">
-                  {frameError}
-                </p>
-              )}
-              {frameLoading && <p role="status">Loading camera image…</p>}
-              {!frame && !frameLoading && !frameError && (
-                <p className="cal-hint">
-                  No retained image is available for this camera yet. Enable
-                  tracking in Cameras, then refresh the camera image to draw a
-                  rule.
-                </p>
-              )}
-              {frame && (
-                <ZoneEditor
-                  frame={frame}
-                  points={points}
-                  type={type}
-                  disabled={busy}
-                  onChange={setPoints}
-                />
-              )}
-              <label>
-                Rule name
-                <input
-                  required
-                  maxLength={100}
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  disabled={busy}
-                  placeholder="Loading area"
-                />
-              </label>
-              <div className="cal-fields">
-                {(type === "dwell" || type === "occupancy") && (
-                  <label>
-                    {type === "dwell"
-                      ? "Dwell time (seconds)"
-                      : "Hold time (seconds)"}
-                    <input
-                      type="number"
-                      required
-                      min={type === "dwell" ? "1" : "0"}
-                      max="86400"
-                      step="any"
-                      value={seconds}
-                      onChange={(event) => setSeconds(event.target.value)}
-                      disabled={busy}
-                    />
-                  </label>
-                )}
-                {type === "occupancy" && (
-                  <label>
-                    Occupancy threshold (objects)
-                    <input
-                      type="number"
-                      min="1"
-                      max="4096"
-                      step="1"
-                      required
-                      disabled={busy}
-                      value={countThreshold}
-                      onChange={(event) =>
-                        setCountThreshold(event.target.value)
-                      }
-                    />
-                  </label>
-                )}
-                {type === "line_crossing" && (
-                  <label>
-                    Crossing direction
-                    <select
-                      value={direction}
-                      disabled={busy}
-                      onChange={(event) =>
-                        setDirection(event.target.value as CrossingDirection)
-                      }
-                    >
-                      <option value="both">Either direction</option>
-                      <option value="a_to_b">A → B</option>
-                      <option value="b_to_a">B → A</option>
-                    </select>
-                  </label>
-                )}
-                <label>
-                  Class IDs
-                  <input
-                    required
-                    value={classes}
-                    onChange={(event) => setClasses(event.target.value)}
-                    disabled={busy}
-                    aria-describedby="incident-class-help"
-                  />
-                </label>
-              </div>
-              <p className="cal-hint" id="incident-class-help">
-                Class 0 is person for the default detector. Separate multiple
-                class IDs with commas.
-              </p>
-              {type !== "region_count" && (
-                <label className="incident-sound-option">
-                  <input
-                    type="checkbox"
-                    checked={notificationSound}
-                    disabled={busy || soundEnabling}
-                    onChange={(event) => {
-                      setNotificationSound(event.target.checked);
-                      setSoundFeedback("");
-                      if (event.target.checked) void enableSound();
-                    }}
-                  />
-                  Play notification sound
-                </label>
-              )}
-              <p className="cal-hint">
-                {type === "region_count"
-                  ? "Counting records observed activity without creating incident alerts or playing sound."
-                  : type === "dwell"
-                    ? "One alert per continuous visit."
-                    : type === "occupancy"
-                      ? "One alert while the count stays at or above the threshold. Use a queue region to monitor congestion."
-                      : type === "line_crossing"
-                        ? "An alert requires an observed crossing of the drawn segment. Tracking gaps do not count as crossings."
-                        : "An alert requires an observed transition across the boundary. An object first detected inside is not an entry."}{" "}
-                {type !== "region_count" &&
-                  "Sound plays in an open dashboard after audio is enabled in that browser."}
-              </p>
-              {type !== "region_count" && notificationSound && (
-                <button
-                  className="button"
-                  type="button"
-                  disabled={busy || soundEnabling}
-                  onClick={() => void enableSound()}
-                >
-                  {soundEnabling ? "Enabling sound…" : "Test sound"}
-                </button>
-              )}
-              {soundFeedback && (
-                <p className="cal-hint" role="status">
-                  {soundFeedback}
-                </p>
-              )}
-              <p className="analytics-save-target">
-                Save to <strong>{cameraName}</strong> · {cameraId}
-              </p>
-              <div className="cal-actions">
-                <button
-                  className="button primary"
-                  disabled={
-                    busy ||
-                    !frame ||
-                    points.length < (type === "line_crossing" ? 2 : 3)
-                  }
-                >
-                  {editing ? "Save rule changes" : "Save rule"}
-                </button>
-                {editing && (
+              <form
+                ref={editorRef}
+                tabIndex={-1}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void perform(async () => {
+                    validateIncidentGeometry(points, type);
+                    const classIds = parseClassIds(classes);
+                    const timed = type === "dwell" || type === "occupancy";
+                    const dwellSeconds = timed ? Number(seconds) : 0;
+                    const count = Number(countThreshold);
+                    if (!name.trim()) throw new Error("Give this rule a name.");
+                    if (
+                      !Number.isFinite(dwellSeconds) ||
+                      dwellSeconds < (type === "dwell" ? 1 : 0) ||
+                      dwellSeconds > 86400
+                    )
+                      throw new Error(
+                        `Hold time must be between ${type === "dwell" ? 1 : 0} and 86400 seconds.`,
+                      );
+                    if (
+                      type === "occupancy" &&
+                      (!Number.isInteger(count) || count < 1 || count > 4096)
+                    )
+                      throw new Error(
+                        "Occupancy threshold must be between 1 and 4096 objects.",
+                      );
+                    const rule = {
+                      type,
+                      class_ids: classIds,
+                      dwell_seconds: dwellSeconds,
+                      ...(type === "line_crossing" ? { direction } : {}),
+                      ...(type === "occupancy"
+                        ? { count_threshold: count }
+                        : {}),
+                    };
+                    await request(
+                      "/api/incidents/zones",
+                      {
+                        camera_id: cameraId,
+                        name: name.trim(),
+                        polygon: points,
+                        ...rule,
+                        notification_sound:
+                          type === "region_count" ? false : notificationSound,
+                        enabled: draftEnabled,
+                        ...(editing
+                          ? { id: editing.id, revision: editing.revision }
+                          : {}),
+                      },
+                      actionController.current?.signal,
+                    );
+                    if (actionController.current?.signal.aborted) return;
+                    const confirmation = {
+                      title: `Rule "${name.trim()}" ${editing ? "updated" : "created"}`,
+                      detail: `${cameraName} (${cameraId}) · ${incidentCondition(rule)}${!draftEnabled ? " This rule is disabled." : ""}`,
+                    };
+                    if (onRegionSaved) onRegionSaved(confirmation);
+                    else
+                      setNotice(
+                        `${confirmation.title}. ${confirmation.detail}`,
+                      );
+                    resetDraft();
+                  });
+                }}
+              >
+                <div className="analysis-editor-header">
+                  <h2>{editing ? `Edit ${editing.name}` : "New rule"}</h2>
                   <button
-                    className="button"
+                    className="text-button"
                     type="button"
                     disabled={busy}
                     onClick={resetDraft}
                   >
-                    Cancel editing
+                    Cancel
+                  </button>
+                </div>
+                {reusedFrom && (
+                  <p className="cal-notice" role="status">
+                    Settings copied from {reusedFrom}. Draw a new area on{" "}
+                    {cameraName}. Changes to this copy do not affect the
+                    original.
+                  </p>
+                )}
+                <h3 className="analysis-step">1. Choose what to measure</h3>
+                <fieldset className="analytics-methods">
+                  <legend>Analytics method</legend>
+                  {(Object.entries(ruleTypes) as [RuleType, string][]).map(
+                    ([value, label]) => (
+                      <label
+                        key={value}
+                        className={type === value ? "selected" : ""}
+                      >
+                        <input
+                          type="radio"
+                          name="analytics-method"
+                          value={value}
+                          aria-label={label}
+                          checked={type === value}
+                          disabled={busy}
+                          onChange={() => {
+                            if (
+                              (type === "line_crossing") !==
+                              (value === "line_crossing")
+                            )
+                              setPoints([]);
+                            setType(value);
+                            setSeconds(value === "dwell" ? "120" : "0");
+                            if (value === "region_count") {
+                              setNotificationSound(false);
+                              setSoundFeedback("");
+                            }
+                          }}
+                        />
+                        <span>
+                          <strong>{label}</strong>
+                          <small>{ruleDescriptions[value]}</small>
+                        </span>
+                      </label>
+                    ),
+                  )}
+                </fieldset>
+                <div className="cal-fields">
+                  {(type === "dwell" || type === "occupancy") && (
+                    <label>
+                      {type === "dwell"
+                        ? "Dwell time (seconds)"
+                        : "Hold time (seconds)"}
+                      <input
+                        type="number"
+                        required
+                        min={type === "dwell" ? "1" : "0"}
+                        max="86400"
+                        step="any"
+                        value={seconds}
+                        onChange={(event) => setSeconds(event.target.value)}
+                        disabled={busy}
+                      />
+                    </label>
+                  )}
+                  {type === "occupancy" && (
+                    <label>
+                      Occupancy threshold (objects)
+                      <input
+                        type="number"
+                        min="1"
+                        max="4096"
+                        step="1"
+                        required
+                        disabled={busy}
+                        value={countThreshold}
+                        onChange={(event) =>
+                          setCountThreshold(event.target.value)
+                        }
+                      />
+                    </label>
+                  )}
+                  {type === "line_crossing" && (
+                    <label>
+                      Crossing direction
+                      <select
+                        value={direction}
+                        disabled={busy}
+                        onChange={(event) =>
+                          setDirection(event.target.value as CrossingDirection)
+                        }
+                      >
+                        <option value="both">Either direction</option>
+                        <option value="a_to_b">A → B</option>
+                        <option value="b_to_a">B → A</option>
+                      </select>
+                    </label>
+                  )}
+                </div>
+                <p className="cal-hint">
+                  {classes.trim() === "0"
+                    ? "Track people."
+                    : `Track object classes ${classes}.`}
+                </p>
+                <details
+                  className="analysis-settings"
+                  open={classes.trim() !== "0" || undefined}
+                >
+                  <summary>Advanced: object classes</summary>
+                  <label>
+                    Class IDs
+                    <input
+                      required
+                      value={classes}
+                      onChange={(event) => setClasses(event.target.value)}
+                      disabled={busy}
+                      aria-describedby="incident-class-help"
+                    />
+                  </label>
+                  <p className="cal-hint" id="incident-class-help">
+                    0 means person with the default detector. For other objects,
+                    enter detector class IDs separated by commas.
+                  </p>
+                </details>
+                {type !== "region_count" && (
+                  <label className="incident-sound-option">
+                    <input
+                      type="checkbox"
+                      checked={notificationSound}
+                      disabled={busy || soundEnabling}
+                      onChange={(event) => {
+                        setNotificationSound(event.target.checked);
+                        setSoundFeedback("");
+                        if (event.target.checked) void enableSound();
+                      }}
+                    />
+                    Play notification sound
+                  </label>
+                )}
+                <p className="cal-hint">
+                  {type === "region_count"
+                    ? "Counting records observed activity without creating incident alerts or playing sound."
+                    : type === "dwell"
+                      ? "One alert per continuous visit."
+                      : type === "occupancy"
+                        ? "One alert while the count stays at or above the threshold. Use a queue region to monitor congestion."
+                        : type === "line_crossing"
+                          ? "An alert requires an observed crossing of the drawn segment. Tracking gaps do not count as crossings."
+                          : "An alert requires an observed transition across the boundary. An object first detected inside is not an entry."}{" "}
+                  {type !== "region_count" &&
+                    "Sound plays in an open dashboard after audio is enabled in that browser."}
+                </p>
+                {type !== "region_count" && notificationSound && (
+                  <button
+                    className="button"
+                    type="button"
+                    disabled={busy || soundEnabling}
+                    onClick={() => void enableSound()}
+                  >
+                    {soundEnabling ? "Enabling sound…" : "Test sound"}
                   </button>
                 )}
-              </div>
-            </form>
-          </section>
-          <div className="analytics-results-grid">
-            <section className="cal-panel" aria-label="Saved analytics rules">
-              <div className="section-heading">
-                <div>
-                  <span className="eyebrow">SAVED FOR THIS CAMERA</span>
-                  <h2>Configured rules</h2>
+                {soundFeedback && (
+                  <p className="cal-hint" role="status">
+                    {soundFeedback}
+                  </p>
+                )}
+                <h3 className="analysis-step">
+                  2. Draw {type === "line_crossing" ? "a line" : "a region"} on{" "}
+                  {cameraName}
+                </h3>
+                <div className="cal-actions">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={frameLoading}
+                    onClick={() => setFrameRefresh((value) => value + 1)}
+                  >
+                    Refresh camera image
+                  </button>
+                  {frame && (
+                    <small className="cal-hint">
+                      {timeLabel(frame.captured_at_unix_s, true)}
+                    </small>
+                  )}
                 </div>
-                <span className="tag">
-                  {zones.filter((zone) => zone.enabled).length} enabled
-                </span>
-              </div>
-              <p className="cal-hint">
-                Track region visits, crossings, occupancy and queues. Position
-                uses the centroid (centre) of each bounding box.
-              </p>
-              {!loaded && !pollError && <p role="status">Loading rules…</p>}
-              <div className="incident-zones">
-                {zones.map((zone) => (
-                  <article key={zone.id}>
-                    <div>
-                      <strong>{zone.name}</strong>
-                      <p>
-                        {ruleTypes[zone.type ?? "dwell"]} ·{" "}
-                        {zone.enabled ? "Enabled" : "Disabled"}
-                      </p>
-                      <p>{incidentCondition(zone)}</p>
-                    </div>
-                    <div className="cal-actions">
-                      <button
-                        className="button"
-                        disabled={busy}
-                        onClick={() => {
-                          setEditing(zone);
-                          setName(zone.name);
-                          setSeconds(String(zone.dwell_seconds));
-                          setType(zone.type ?? "dwell");
-                          setDirection(zone.direction ?? "both");
-                          setCountThreshold(String(zone.count_threshold ?? 5));
-                          setClasses(zone.class_ids.join(", "));
-                          setNotificationSound(zone.notification_sound);
-                          setSoundFeedback("");
-                          setPoints(zone.polygon.map(([x, y]) => [x, y]));
-                          editorRef.current?.focus();
-                          editorRef.current?.scrollIntoView({
-                            block: "start",
-                            behavior: "smooth",
-                          });
-                        }}
-                      >
-                        Edit {zone.name}
-                      </button>
-                      <button
-                        className="button"
-                        disabled={busy}
-                        onClick={() =>
-                          void perform(async () => {
-                            await request(
-                              "/api/incidents/zones",
-                              zoneChange(zone, !zone.enabled),
-                              actionController.current?.signal,
-                            );
-                            if (editing?.id === zone.id) resetDraft();
-                            setNotice(
-                              `${zone.name} ${zone.enabled ? "disabled" : "enabled"}.`,
-                            );
-                          })
-                        }
-                      >
-                        {zone.enabled ? "Disable" : "Enable"} {zone.name}
-                      </button>
-                      <button
-                        className="text-button"
-                        disabled={busy}
-                        onClick={() =>
-                          void perform(async () => {
-                            await request(
-                              `/api/incidents/zones/${encodeURIComponent(zone.id)}/delete`,
-                              { camera_id: cameraId, revision: zone.revision },
-                              actionController.current?.signal,
-                            );
-                            if (editing?.id === zone.id) resetDraft();
-                            setNotice(
-                              `${zone.name} deleted. Existing incidents remain available.`,
-                            );
-                          })
-                        }
-                      >
-                        Delete {zone.name}
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-              {loaded && !zones.length && (
-                <p className="cal-hint">
-                  No rules yet. Choose a method and draw on this camera to get
-                  started.
+                {frameError && (
+                  <p className="notice error" role="alert">
+                    {frameError}
+                  </p>
+                )}
+                {frameLoading && <p role="status">Loading camera image…</p>}
+                {!frame && !frameLoading && !frameError && (
+                  <p className="cal-hint">
+                    No retained image is available for this camera yet. Enable
+                    tracking in Cameras, then refresh the camera image to draw a
+                    rule.
+                  </p>
+                )}
+                {frame && (
+                  <ZoneEditor
+                    frame={frame}
+                    points={points}
+                    type={type}
+                    disabled={busy}
+                    onChange={setPoints}
+                  />
+                )}
+                <h3 className="analysis-step">3. Name and save</h3>
+                <label>
+                  Rule name
+                  <input
+                    required
+                    maxLength={100}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    disabled={busy}
+                    placeholder="Loading area"
+                  />
+                </label>
+                <label className="incident-sound-option">
+                  <input
+                    type="checkbox"
+                    checked={draftEnabled}
+                    disabled={busy}
+                    onChange={(event) => setDraftEnabled(event.target.checked)}
+                  />
+                  Enable this rule
+                </label>
+                <p className="analytics-save-target">
+                  Save to <strong>{cameraName}</strong>
                 </p>
-              )}
+                <div className="cal-actions">
+                  <button
+                    className="button primary"
+                    disabled={
+                      busy ||
+                      !frame ||
+                      points.length < (type === "line_crossing" ? 2 : 3)
+                    }
+                  >
+                    {editing ? "Save rule changes" : "Save rule"}
+                  </button>
+                </div>
+              </form>
             </section>
-            <Analytics camera={camera} frame={frame} zones={zones} />
-          </div>
+          )}
+          <Analytics camera={camera} frame={frame} zones={zones} />
         </>
       )}
       {mode === "incidents" && (
@@ -1168,10 +1400,10 @@ function ActivityWorkspace({
             aria-label="Selected camera"
           >
             <span className="eyebrow">
-              {mode === "analytics" ? "1. CHOOSE A CAMERA" : "REVIEW BY CAMERA"}
+              {mode === "analytics" ? "CAMERA" : "REVIEW BY CAMERA"}
             </span>
             <label>
-              {mode === "analytics" ? "Analytics camera" : "Incident camera"}
+              {mode === "analytics" ? "Analysis camera" : "Incident camera"}
               <select
                 value={cameraId}
                 disabled={!cameras.length}
@@ -1179,7 +1411,7 @@ function ActivityWorkspace({
               >
                 {cameras.map((camera) => (
                   <option value={camera.id} key={camera.id}>
-                    {camera.name || camera.id} · {camera.id} · {camera.status}
+                    {camera.name || camera.id} · {camera.status}
                   </option>
                 ))}
               </select>
@@ -1187,11 +1419,11 @@ function ActivityWorkspace({
             {selectedCamera && (
               <p className="cal-hint">
                 {mode === "analytics"
-                  ? "Configure rules independently for"
+                  ? "Create rules for"
                   : "Showing incidents from"}{" "}
-                <strong>{selectedCamera.name || cameraId}</strong> ({cameraId}).
+                <strong>{selectedCamera.name || cameraId}</strong>.
                 {mode === "analytics" &&
-                  " Other cameras keep their own rules and counts."}
+                  " Reuse settings from another camera, or start fresh."}
               </p>
             )}
             {mode === "incidents" && selectedCamera && configureAnalytics && (
@@ -1199,7 +1431,7 @@ function ActivityWorkspace({
                 className="button"
                 onClick={() => configureAnalytics(cameraId)}
               >
-                Configure analytics for {selectedCamera.name || cameraId}
+                Edit rules for {selectedCamera.name || cameraId}
               </button>
             )}
           </section>
@@ -1207,8 +1439,7 @@ function ActivityWorkspace({
             <section className="cal-panel">
               <h2>No cameras registered</h2>
               <p>
-                Register a camera in Cameras to configure analytics and review
-                incidents.
+                Add a camera in Cameras to create rules and review incidents.
               </p>
             </section>
           )}
@@ -1216,23 +1447,24 @@ function ActivityWorkspace({
             selectedCamera?.status !== "live" &&
             selectedCamera && (
               <p className="cal-notice" role="status">
-                This camera is {selectedCamera.status}. You can configure rules
-                using its retained image; live counts are unavailable until
-                tracking resumes.
+                This camera is {selectedCamera.status}. You can set up rules
+                with its last saved image. Live results resume when tracking
+                starts.
               </p>
             )}
           {selectedCamera?.health &&
             "incidents" in selectedCamera.health &&
             selectedCamera.health.incidents === null && (
               <p className="cal-notice" role="status">
-                Analytics processing is unavailable for this camera. Saved rules
-                take effect when processing is enabled.
+                Analysis is not running on this camera. Saved rules take effect
+                when processing starts.
               </p>
             )}
           {selectedCamera && (
             <CameraActivity
               key={`${mode}/${cameraId}`}
               mode={mode}
+              cameras={cameras}
               cameraId={cameraId}
               cameraName={selectedCamera.name || cameraId}
               camera={selectedCamera}

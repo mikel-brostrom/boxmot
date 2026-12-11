@@ -1,3 +1,4 @@
+import { openWorkspace } from "./navigation";
 import { test, expect } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
@@ -15,7 +16,7 @@ test("calibration captures original pixels, validates a bundle, activates and in
   page.on("pageerror", (error) => errors.push(error.message));
   const id = `fixture-cal-browser-${Date.now()}`;
   await page.goto("/");
-  await page.getByRole("button", { name: "Calibration", exact: true }).click();
+  await openWorkspace(page, "Calibration");
   await expect(page.locator(".inspector")).toHaveCount(0);
   await expect(page.locator(".summary-strip")).toHaveCount(0);
   await expect(page.getByLabel("Operator token")).toHaveCount(0);
@@ -242,8 +243,8 @@ test("calibration captures original pixels, validates a bundle, activates and in
     path: "/tmp/boxmot-calibration-desktop.png",
     fullPage: true,
   });
-  await page.getByRole("button", { name: "Monitor", exact: true }).click();
-  await page.getByRole("button", { name: "Calibration", exact: true }).click();
+  await openWorkspace(page, "Live view");
+  await openWorkspace(page, "Calibration");
   await expect(
     page.getByRole("combobox", { name: "Camera group", exact: true }),
   ).toBeVisible();
@@ -262,7 +263,7 @@ test("offline camera setup accepts a JPEG with explicit source resolution and le
   expect((await page.request.get("/api/calibration/groups")).status()).toBe(
     200,
   );
-  await page.getByRole("button", { name: "Calibration", exact: true }).click();
+  await openWorkspace(page, "Calibration");
   await expect(page.getByLabel("Operator token")).toHaveCount(0);
   await page
     .getByRole("combobox", { name: "Camera group", exact: true })
@@ -330,8 +331,8 @@ test("offline camera setup accepts a JPEG with explicit source resolution and le
   await expect(
     panel.getByText("Lens parameters checked", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Monitor", exact: true }).click();
-  await page.getByRole("button", { name: "Calibration", exact: true }).click();
+  await openWorkspace(page, "Live view");
+  await openWorkspace(page, "Calibration");
   await page
     .getByRole("combobox", { name: "Camera group", exact: true })
     .selectOption(id);

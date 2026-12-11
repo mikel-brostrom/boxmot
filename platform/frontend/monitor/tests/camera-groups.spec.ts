@@ -1,3 +1,4 @@
+import { openWorkspace } from "./navigation";
 import { expect, test } from "@playwright/test";
 
 const north = "group:fixture-cal-north";
@@ -38,7 +39,7 @@ test("named groups scope monitoring, investigation and the calibration shortcut"
   await expect(
     page.getByRole("region", { name: "north-gate", exact: true }),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await openWorkspace(page, "Search");
   await expect(picker).toHaveValue(loading);
   const cameraPicker = page.getByRole("combobox", {
     name: "Camera",
@@ -75,9 +76,10 @@ test("named groups scope monitoring, investigation and the calibration shortcut"
   await expect(
     page.getByRole("region", { name: "Calibrate loading-bay", exact: true }),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Monitor", exact: true }).click();
+  await openWorkspace(page, "Live view");
   await expect(picker).toHaveValue(north);
   await expect(page.locator(".camera-card")).toHaveCount(1);
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
     path: "/tmp/boxmot-camera-groups-desktop.png",
     fullPage: true,
@@ -88,6 +90,7 @@ test("named groups scope monitoring, investigation and the calibration shortcut"
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
     path: "/tmp/boxmot-camera-groups-mobile.png",
     fullPage: true,
@@ -129,9 +132,7 @@ test("a delayed search from the previous group cannot populate the new group", a
     ).toHaveCount(1);
     await picker.selectOption(north);
     await expect(page.locator(".camera-card")).toHaveCount(1);
-    await page
-      .getByRole("button", { name: "Investigate", exact: true })
-      .click();
+    await openWorkspace(page, "Search");
     await page
       .getByRole("textbox", { name: "Keywords or track ID" })
       .fill("blue");

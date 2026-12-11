@@ -1,3 +1,4 @@
+import { openWorkspace } from "./navigation";
 import { openSession } from "./session";
 import { expect, test } from "@playwright/test";
 import type { IncidentEvent, IncidentZone } from "../src/incidents";
@@ -157,12 +158,13 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
   await page
     .getByLabel("Camera group", { exact: true })
     .selectOption("group:north-only");
-  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  await page.getByRole("link", { name: "Analysis", exact: true }).click();
   await expect(
     page
-      .getByRole("combobox", { name: "Analytics camera", exact: true })
+      .getByRole("combobox", { name: "Analysis camera", exact: true })
       .locator("option"),
   ).toHaveCount(2);
+  await page.getByRole("button", { name: "New rule", exact: true }).click();
   await page.getByRole("radio", { name: "Dwell", exact: true }).check();
   await expect(page.locator(".inspector")).toHaveCount(0);
   await expect(
@@ -217,7 +219,7 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
     );
   }
   expect(zones[0].class_ids).toEqual([0]);
-  await page.getByRole("button", { name: "Incidents", exact: true }).click();
+  await page.getByRole("link", { name: "Incidents", exact: true }).click();
   await expect(
     page
       .getByRole("combobox", { name: "Incident camera", exact: true })
@@ -260,7 +262,7 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
   ).toBeVisible();
   await page.getByLabel("Show incidents").selectOption("all");
   await expect(page.locator(".incident-list button")).toHaveCount(1);
-  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  await page.getByRole("link", { name: "Analysis", exact: true }).click();
   await page
     .getByRole("button", { name: "Edit Loading area", exact: true })
     .click();
@@ -291,10 +293,10 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
     .click();
   await expect(
     page.getByText(
-      "No rules yet. Choose a method and draw on this camera to get started.",
+      "No rules yet. Create a rule or reuse settings from another camera.",
     ),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Incidents", exact: true }).click();
+  await page.getByRole("link", { name: "Incidents", exact: true }).click();
   await page.getByLabel("Show incidents").selectOption("all");
   await page.locator(".incident-list button").click();
   await expect(
@@ -311,15 +313,18 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
-  await page.getByRole("button", { name: "Monitor", exact: true }).click();
-  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  await openWorkspace(page, "Live view");
+  await openWorkspace(page, "Analysis");
   await expect(
     page.getByLabel("Incident operator token", { exact: true }),
   ).toHaveCount(0);
-  await expect(canvas).toBeVisible();
+  await expect(canvas).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "New rule", exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByText(
-      "No rules yet. Choose a method and draw on this camera to get started.",
+      "No rules yet. Create a rule or reuse settings from another camera.",
     ),
   ).toBeVisible();
   expect(errors).toEqual([]);
@@ -338,7 +343,7 @@ test("an unavailable incident feature shows its deployment state without token p
     }),
   );
   await page.goto("/");
-  await page.getByRole("button", { name: "Incidents", exact: true }).click();
+  await page.getByRole("link", { name: "Incidents", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Incident rules are not enabled" }),
   ).toBeVisible();

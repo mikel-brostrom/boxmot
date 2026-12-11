@@ -1,3 +1,4 @@
+import { openWorkspace } from "./navigation";
 import { openSession } from "./session";
 import { expect, test, type Page } from "@playwright/test";
 import type { IncidentEvent, IncidentZone } from "../src/incidents";
@@ -211,7 +212,7 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
   await nextPoll(page, state, "south-gate");
   await expect(alert).toHaveCount(1);
 
-  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await openWorkspace(page, "Search");
   await expect(alert).toBeVisible();
   await alert
     .getByRole("button", { name: "View incident", exact: true })
@@ -233,7 +234,7 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
   await expect.poll(() => state.acknowledged).toContain("new-south");
   await nextPoll(page, state, "south-gate");
   await expect(alert).toHaveCount(0);
-  await page.getByRole("button", { name: "Monitor", exact: true }).click();
+  await openWorkspace(page, "Live view");
   await nextPoll(page, state);
   await expect(notifications.getByRole("article")).toHaveCount(0);
 
@@ -290,7 +291,7 @@ test("alerts follow group scope and dismissing keeps the incident in the inbox",
   await nextPoll(page, state, "south-gate");
   await expect(alert).toHaveCount(0);
   expect(state.acknowledged).toEqual([]);
-  await page.getByRole("button", { name: "Incidents", exact: true }).click();
+  await openWorkspace(page, "Incidents");
   await expect(
     page
       .getByRole("combobox", { name: "Incident camera", exact: true })
@@ -633,7 +634,7 @@ test("stale and interrupted observations never manufacture a longer visit", asyn
   expect(state.errors).toEqual([]);
 });
 
-test("analytics receives all-camera notifications while Monitor retains its selected group", async ({
+test("analysis receives all-camera notifications while Live view retains its selected group", async ({
   page,
 }) => {
   await page.clock.install();
@@ -644,17 +645,18 @@ test("analytics receives all-camera notifications while Monitor retains its sele
     .getByLabel("Camera group", { exact: true })
     .selectOption("group:north-only");
   await nextPoll(page, state);
-  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  await openWorkspace(page, "Analysis");
+  await page.getByText("Workspace details", { exact: true }).click();
   await expect(
     page.getByText("Notifications: all cameras", { exact: true }),
   ).toBeVisible();
   await expect(
     page
-      .getByRole("combobox", { name: "Analytics camera", exact: true })
+      .getByRole("combobox", { name: "Analysis camera", exact: true })
       .locator("option"),
   ).toHaveCount(2);
   await page
-    .getByRole("combobox", { name: "Analytics camera", exact: true })
+    .getByRole("combobox", { name: "Analysis camera", exact: true })
     .selectOption("south-gate");
   await nextPoll(page, state, "south-gate");
   state.events.push(incident("south-from-analytics", "south-gate"));
@@ -677,7 +679,7 @@ test("analytics receives all-camera notifications while Monitor retains its sele
         exact: true,
       }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Monitor", exact: true }).click();
+  await openWorkspace(page, "Live view");
   await expect(page.getByLabel("Camera group", { exact: true })).toHaveValue(
     "group:north-only",
   );

@@ -7,11 +7,12 @@ import {
   incidentVisitDescription,
   mergeIncidentProgress,
   parseClassIds,
+  reusableRuleSettings,
   validateZonePolygon,
   zoneChange,
   zonePoint,
 } from "./incidents.ts";
-import type { IncidentEvent } from "./incidents.ts";
+import type { IncidentEvent, IncidentZone, RuleType } from "./incidents.ts";
 
 test("zone points stay normalized when the image is resized or page is scrolled", () => {
   assert.deepEqual(
@@ -296,11 +297,11 @@ test("all incident methods have distinct titles, conditions and captured summari
   );
   assert.equal(
     incidentCondition({ ...base.zone, type: "region_entry" }),
-    "Notify when an object (class 0) enters the region.",
+    "Notify when a person enters the region.",
   );
   assert.equal(
     incidentCondition({ ...base.zone, type: "region_exit" }),
-    "Notify when an object (class 0) leaves the region.",
+    "Notify when a person leaves the region.",
   );
   assert.equal(
     incidentCondition({
@@ -308,7 +309,7 @@ test("all incident methods have distinct titles, conditions and captured summari
       type: "line_crossing",
       direction: "b_to_a",
     }),
-    "Notify when an object (class 0) crosses B → A.",
+    "Notify when a person crosses B → A.",
   );
   const zone = {
     ...base.zone,
@@ -507,3 +508,53 @@ test("counting has its own rule label and condition, never an incident type", as
     "Count objects (classes 0, 2) inside the region, including entries and exits. No incident alerts.",
   );
 });
+
+for (const type of [
+  "region_count",
+  "line_crossing",
+  "occupancy",
+  "dwell",
+  "region_entry",
+  "region_exit",
+] as RuleType[]) {
+  test(`reusing ${type} copies settings without camera identity or geometry`, () => {
+    const source: IncidentZone = {
+      id: "source-rule",
+      camera_id: "north",
+      revision: 42,
+      name: "Entrance",
+      type,
+      polygon: [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+      ],
+      dwell_seconds: type === "dwell" ? 60 : type === "occupancy" ? 5 : 0,
+      class_ids: [0, 2],
+      notification_sound: type !== "region_count",
+      enabled: false,
+      ...(type === "line_crossing" ? { direction: "b_to_a" as const } : {}),
+      ...(type === "occupancy" ? { count_threshold: 12 } : {}),
+    };
+    const result = reusableRuleSettings(source);
+    assert.deepEqual(result, {
+      name: source.name,
+      type,
+      dwell_seconds: source.dwell_seconds,
+      class_ids: [0, 2],
+      notification_sound: type !== "region_count",
+      enabled: false,
+      ...(type === "line_crossing" ? { direction: "b_to_a" } : {}),
+      ...(type === "occupancy" ? { count_threshold: 12 } : {}),
+    });
+    for (const field of ["id", "camera_id", "revision", "polygon"])
+      assert.equal(field in result, false);
+    result.class_ids.push(7);
+    assert.deepEqual(source.class_ids, [0, 2]);
+    assert.deepEqual(source.polygon, [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+    ]);
+  });
+}

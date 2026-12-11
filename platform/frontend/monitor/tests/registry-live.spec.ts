@@ -1,3 +1,4 @@
+import { openConnectionSettings, openWorkspace } from "./navigation";
 import { expect, test } from "@playwright/test";
 
 test("camera registration and independent groups persist through the real gateway", async ({
@@ -10,7 +11,7 @@ test("camera registration and independent groups persist through the real gatewa
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   async function openCameras() {
-    await page.getByRole("button", { name: "Cameras", exact: true }).click();
+    await openWorkspace(page, "Cameras");
     await expect(
       page.getByRole("button", { name: "Register camera", exact: true }),
     ).toBeVisible();
@@ -51,6 +52,7 @@ test("camera registration and independent groups persist through the real gatewa
     await page.request.get("/api/registry/cameras")
   ).json();
   expect(registryCameras.cameras[0].capture_backend).toBe("gstreamer");
+  await openConnectionSettings(page);
   await page.getByLabel("Display name").fill("Saved registry check");
   await page
     .getByRole("button", { name: "Save camera settings", exact: true })
@@ -86,6 +88,7 @@ test("camera registration and independent groups persist through the real gatewa
     .getByRole("region", { name: "Registered cameras" })
     .getByRole("button", { name: /Saved registry check/ })
     .click();
+  await openConnectionSettings(page);
   await expect(page.getByLabel("Display name")).toHaveValue(
     "Saved registry check",
   );

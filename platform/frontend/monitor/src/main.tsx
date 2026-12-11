@@ -26,6 +26,12 @@ import { analysisSamples, lookupAnalysisCrops } from "./crops";
 import { Calibration } from "./Calibration";
 import { Cameras } from "./Cameras";
 import {
+  Navigation,
+  pages,
+  workspaceFromHash,
+  type WorkspaceName,
+} from "./Navigation";
+import {
   AnalyticsWorkspace,
   Incidents,
   type AnalyticsFocus,
@@ -420,16 +426,25 @@ function CameraView({
   );
 }
 
-type WorkspaceName =
-  | "monitor"
-  | "investigate"
-  | "cameras"
-  | "calibration"
-  | "incidents"
-  | "analytics";
-
 function App() {
-  const [workspace, setWorkspace] = useState<WorkspaceName>("monitor");
+  const [workspace, updateWorkspace] = useState<WorkspaceName>(() =>
+    workspaceFromHash(window.location.hash),
+  );
+  const setWorkspace = useCallback((next: WorkspaceName) => {
+    const hash = `#${pages[next].path}`;
+    if (window.location.hash !== hash) window.history.pushState(null, "", hash);
+    updateWorkspace(next);
+  }, []);
+  useEffect(() => {
+    const restore = () =>
+      updateWorkspace(workspaceFromHash(window.location.hash));
+    window.addEventListener("popstate", restore);
+    window.addEventListener("hashchange", restore);
+    return () => {
+      window.removeEventListener("popstate", restore);
+      window.removeEventListener("hashchange", restore);
+    };
+  }, []);
   const [scope, setScope] = useState("all");
   const [groups, setGroups] = useState<CameraGroup[]>([]);
   const [groupsLoaded, setGroupsLoaded] = useState(false);
@@ -548,7 +563,7 @@ function ObservationWorkspace({
   notificationStatus,
 }: {
   workspace: WorkspaceName;
-  setWorkspace: React.Dispatch<React.SetStateAction<WorkspaceName>>;
+  setWorkspace: (workspace: WorkspaceName) => void;
   scope: string;
   setScope: (scope: string) => void;
   groups: CameraGroup[];
@@ -969,140 +984,52 @@ function ObservationWorkspace({
 
   return (
     <div className="app-shell">
-      <aside className="rail">
-        <a href="/" className="brand" aria-label="BoxMOT Monitor">
-          <svg
-            viewBox="72 101 524 587"
-            width="32"
-            height="36"
-            aria-hidden="true"
-          >
-            <image href="/brand/boxmot-logo.png" width="1916" height="821" />
-          </svg>
-        </a>
-        <span className="rail-divider" />
-        <button
-          className={workspace === "monitor" ? "active" : ""}
-          onClick={() => setWorkspace("monitor")}
-        >
-          <Icon name="grid" />
-          <span>Monitor</span>
-        </button>
-        <button
-          className={workspace === "investigate" ? "active" : ""}
-          onClick={() => setWorkspace("investigate")}
-        >
-          <Icon name="search" />
-          <span>Investigate</span>
-        </button>
-        <button
-          className={workspace === "analytics" ? "active" : ""}
-          onClick={() => {
-            setWorkspace("analytics");
-            setPlaying(false);
-          }}
-        >
-          <Icon name="target" />
-          <span>Analytics</span>
-        </button>
-        <button
-          className={workspace === "incidents" ? "active" : ""}
-          onClick={() => {
-            setWorkspace("incidents");
-            setPlaying(false);
-          }}
-        >
-          <Icon name="clock" />
-          <span>Incidents</span>
-        </button>
-        <button
-          className={workspace === "cameras" ? "active" : ""}
-          onClick={() => {
-            setWorkspace("cameras");
-            setPlaying(false);
-          }}
-        >
-          <Icon name="camera" />
-          <span>Cameras</span>
-        </button>
-        <button
-          className={workspace === "calibration" ? "active" : ""}
-          onClick={() => {
-            setWorkspace("calibration");
-            setPlaying(false);
-          }}
-        >
-          <Icon name="target" />
-          <span>Calibration</span>
-        </button>
-        <div className="rail-bottom">
-          <span className="version">BM</span>
-          <span>BoxMOT</span>
-        </div>
-      </aside>
+      <Navigation
+        workspace={workspace}
+        navigate={(next) => {
+          setWorkspace(next);
+          setPlaying(false);
+          requestAnimationFrame(() =>
+            document.getElementById("page-title")?.focus(),
+          );
+        }}
+      />
       <div className="workspace">
         <header className="topbar">
-          <span className="product">CAMERA OPERATIONS</span>
           <div className="topbar-status">
             <span className={`connection ${error ? "warn" : ""}`} />
-            {error ? "Connection issue" : "Deployment connected"}
-            <span className="topbar-divider" />
-            <span>
-              Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}
-            </span>
+            {error ? "Connection issue" : loading ? "Connecting…" : "Connected"}
           </div>
-          <SessionControls />
+          <div className="topbar-tools">
+            <AlertSoundControls sound={sound} status={notificationStatus} />
+            <details className="workspace-details">
+              <summary>Workspace details</summary>
+              <div>
+                <p>
+                  Local time ·{" "}
+                  {Intl.DateTimeFormat().resolvedOptions().timeZone}
+                </p>
+                <p className="notification-scope">
+                  Notifications:{" "}
+                  {workspace === "monitor" || workspace === "investigate"
+                    ? scope === "all"
+                      ? "all cameras"
+                      : group?.name || "current camera group"
+                    : "all cameras"}
+                </p>
+                <p>Sound applies to rules with sound enabled.</p>
+              </div>
+            </details>
+            <SessionControls />
+          </div>
         </header>
-        <AlertSoundControls sound={sound} status={notificationStatus} />
-        <p className="notification-scope">
-          Notifications:{" "}
-          {workspace === "monitor" || workspace === "investigate"
-            ? scope === "all"
-              ? "all cameras"
-              : group?.name || "current camera group"
-            : "all cameras"}
-        </p>
         <div className="page-heading">
           <div>
-            <div className="eyebrow">OBSERVATION WORKSPACE</div>
-            <h1>
-              {workspace === "monitor"
-                ? "A clear view of every track."
-                : workspace === "analytics"
-                  ? "Choose a camera. Set up its analytics."
-                  : workspace === "incidents"
-                    ? "Act on the activity that matters."
-                    : workspace === "calibration"
-                      ? "Put cameras on common ground."
-                      : workspace === "cameras"
-                        ? "Every camera starts here."
-                        : "Follow the evidence."}
+            <h1 id="page-title" tabIndex={-1}>
+              {pages[workspace].label}
             </h1>
-            <p>
-              {workspace === "monitor"
-                ? "Select an object to connect its appearance, attributes, and history."
-                : workspace === "analytics"
-                  ? "Apply counting, line crossing, queues and alerts independently to each camera."
-                  : workspace === "incidents"
-                    ? "Review alerts, inspect retained evidence, and acknowledge incidents."
-                    : workspace === "calibration"
-                      ? "Measure, validate, and version the geometry of overlapping views."
-                      : workspace === "cameras"
-                        ? "Register feeds, check tracking, and organize cameras. Calibrate only when needed."
-                        : "Find what was observed, where it appeared, and when."}
-            </p>
+            <p>{pages[workspace].description}</p>
           </div>
-          <button
-            className="button live-button"
-            onClick={() => {
-              setAt(null);
-              setPlaying(false);
-              setWorkspace("monitor");
-            }}
-          >
-            <span className="connection" />
-            Live monitor
-          </button>
         </div>
         {error && (
           <div className="notice error" role="alert">
@@ -1259,7 +1186,9 @@ function ObservationWorkspace({
                 missingGroup={missingGroup}
               />
             </div>
-            <div className="work-area">
+            <div
+              className={`work-area ${selection ? "" : "without-inspector"}`}
+            >
               <main>
                 {workspace === "investigate" && (
                   <form className="search-panel" onSubmit={search}>
@@ -1607,340 +1536,323 @@ function ObservationWorkspace({
                   </div>
                 </section>
               </main>
-              <aside className="inspector">
-                <div className="inspector-heading">
-                  <span>
-                    <Icon name="target" />
-                    <strong>Object inspector</strong>
-                  </span>
-                  {selection && (
-                    <button
-                      className="icon-button"
-                      aria-label="Clear selected object"
-                      onClick={() => {
-                        selectionVersion.current++;
-                        setSelection(null);
-                        setPicked(null);
-                      }}
-                    >
-                      <Icon name="close" size={18} />
-                    </button>
-                  )}
-                </div>
-                {selectedFrame && selectedTrack && selection ? (
-                  <>
-                    <div className="inspector-crop">
-                      <Crop frame={selectedFrame} track={selectedTrack} />
-                      <span className="evidence-label">
-                        {selectedFrame.retained === false
-                          ? "Live observation · "
-                          : "Observation · "}
-                        {timeLabel(selectedFrame.captured_at_unix_s)}
-                      </span>
-                    </div>
-                    <div className="object-title">
-                      <div>
-                        <span className="eyebrow">CAMERA TRACK</span>
-                        <h2>
-                          {label(selectedTrack)}{" "}
-                          <span className="mono">
-                            T{selectedTrack.track_id}
-                          </span>
-                        </h2>
-                        <p>
-                          {selection.camera_id} · Session{" "}
-                          {selection.session_id.slice(0, 8)}
-                        </p>
-                      </div>
-                      <span className="tag">{selectedState}</span>
-                    </div>
-                    {selectedTrack.association && (
-                      <GlobalIdentity
-                        key={selectedTrack.association.global_id}
-                        assignment={selectedTrack.association}
-                        selection={selection}
-                        jump={jump}
-                        cameraIds={scope === "all" ? undefined : [...scopedIds]}
-                        groupId={group?.id}
-                      />
+              {selection && (
+                <aside className="inspector">
+                  <div className="inspector-heading">
+                    <span>
+                      <Icon name="target" />
+                      <strong>Object inspector</strong>
+                    </span>
+                    {selection && (
+                      <button
+                        className="icon-button"
+                        aria-label="Clear selected object"
+                        onClick={() => {
+                          selectionVersion.current++;
+                          setSelection(null);
+                          setPicked(null);
+                        }}
+                      >
+                        <Icon name="close" size={18} />
+                      </button>
                     )}
-                    <div
-                      className="inspector-tabs"
-                      role="tablist"
-                      aria-label="Object details"
-                    >
-                      {["attributes", "history", "diagnostics"].map((name) => (
-                        <button
-                          key={name}
-                          role="tab"
-                          aria-selected={tab === name}
-                          onClick={() => {
-                            setTab(name);
-                            if (name === "history")
-                              setHistoryRefresh((v) => v + 1);
-                          }}
-                        >
-                          {name}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="inspector-body">
-                      {tab === "attributes" && (
-                        <>
-                          <div className="section-heading">
-                            <h3>Observed attributes</h3>
-                            <span className="count">{keys.length}</span>
-                          </div>
-                          {keys.length ? (
-                            keys.map((key) => (
-                              <button
-                                className="attribute-row"
-                                key={key}
-                                onClick={() => {
-                                  setTab("history");
-                                  setHistoryRefresh((v) => v + 1);
-                                  if (attributeEvidence)
-                                    jump(attributeEvidence);
-                                }}
-                              >
-                                <span>{key.replaceAll("_", " ")}</span>
-                                <strong>
-                                  {formatValue(attrs?.values?.[key])}
-                                </strong>
-                              </button>
-                            ))
-                          ) : (
-                            <div className="attribute-empty">
-                              <Icon name="target" />
-                              <strong>
-                                {attrs?.status === "failed"
-                                  ? "Attribute analysis unavailable"
-                                  : "Attributes not yet observed"}
-                              </strong>
-                              <p>
-                                Unknown means no supported value was returned.
-                                It does not mean the attribute is absent.
-                              </p>
-                            </div>
-                          )}
-                          {attrs && (
-                            <div className="provenance">
-                              <span className="eyebrow">
-                                OBSERVATION SOURCE
-                              </span>
-                              <strong>{selection.camera_id}</strong>
-                              <span>{timeLabel(observedWall, true)}</span>
-                              <span>
-                                {attrs.samples.length} source frame
-                                {attrs.samples.length === 1 ? "" : "s"} ·{" "}
-                                {attrs.status}
-                              </span>
-                              {attributeEvidence ? (
-                                <button
-                                  className="text-button"
-                                  onClick={() => jump(attributeEvidence)}
-                                >
-                                  View supporting frame
-                                </button>
-                              ) : (
-                                <small>
-                                  {evidenceKey &&
-                                  (!checkedEvidence ||
-                                    checkedEvidence.status === "loading")
-                                    ? "Looking up the supporting frame…"
-                                    : checkedEvidence?.status === "error"
-                                      ? "Supporting frame could not be checked. Refresh track history to retry."
-                                      : "The full supporting frame was not retained. History shows available sampled frames."}
-                                </small>
-                              )}
-                              {analysisSamples(selectedFrame, attrs).length >
-                                0 && (
-                                <AnalysisCrops
-                                  key={JSON.stringify([
-                                    identityKey({
-                                      ...selectedFrame,
-                                      track_id: selectedTrack.track_id,
-                                    }),
-                                    selectedTrack.class_id,
-                                    attrs.model,
-                                    analysisSamples(selectedFrame, attrs),
-                                  ])}
-                                  frame={selectedFrame}
-                                  track={selectedTrack}
-                                  attribute={attrs}
-                                />
-                              )}
-                            </div>
-                          )}
-                          <div className="inspector-note">
-                            Attributes reflect observations up to this frame.
-                            They are not a permanent identity or a cross-camera
-                            match.
-                          </div>
-                          <button
-                            className="button full"
-                            onClick={() => {
-                              setWorkspace("investigate");
-                              setCameraFilter(selection.camera_id);
-                              setQuery(String(selection.track_id));
-                            }}
-                          >
-                            Investigate observations
-                          </button>
-                        </>
-                      )}
-                      {tab === "history" && (
-                        <>
-                          <div className="section-heading">
-                            <h3>Track history</h3>
-                            <span>{history.length} samples</span>
-                          </div>
-                          {historyError && <p role="alert">{historyError}</p>}
-                          {!history.length && !historyError && (
-                            <p className="muted">
-                              No retained samples for this track.
-                            </p>
-                          )}
-                          <div className="history-list">
-                            {history.map((row) => (
-                              <button
-                                key={row.frame_id}
-                                className={
-                                  row.frame_id === selectedFrame.id
-                                    ? "current"
-                                    : ""
-                                }
-                                onClick={() => jump(row)}
-                              >
-                                <span className="history-dot" />
-                                <span>
-                                  <strong>{timeLabel(row.seen)}</strong>
-                                  <small>
-                                    {row.camera_id} ·{" "}
-                                    {row.attributes?.status === "completed"
-                                      ? "Attributes available"
-                                      : "Tracking observation"}
-                                  </small>
-                                </span>
-                                <span className="mono">T{row.track_id}</span>
-                              </button>
-                            ))}
-                          </div>
-                        </>
-                      )}
-                      {tab === "diagnostics" && (
-                        <>
-                          <h3>Observation diagnostics</h3>
-                          <dl className="diagnostics">
-                            <dt>Detection score</dt>
-                            <dd>{selectedTrack.score.toFixed(3)}</dd>
-                            <dt>Attribute scores</dt>
-                            <dd>
-                              {scores.length
-                                ? scores
-                                    .map(
-                                      ([key, value]) =>
-                                        `${key.replaceAll("_", " ")}: ${formatValue(value)}`,
-                                    )
-                                    .join(" · ")
-                                : "Not supplied"}
-                            </dd>
-                            <dt>Cross-camera match</dt>
-                            <dd>
-                              {selectedTrack.association?.global_id ||
-                                "Not confirmed for this observation"}
-                            </dd>
-                            {selectedTrack.association && (
-                              <>
-                                <dt>Calibration group</dt>
-                                <dd>{selectedTrack.association.group_id}</dd>
-                                <dt>Calibration version</dt>
-                                <dd>
-                                  {
-                                    selectedTrack.association
-                                      .calibration_version
-                                  }
-                                </dd>
-                              </>
-                            )}
-                            <dt>Class ID</dt>
-                            <dd>{selectedTrack.class_id}</dd>
-                            <dt>Geometry</dt>
-                            <dd>{selectedTrack.geometry_mode.toUpperCase()}</dd>
-                            <dt>Frame index</dt>
-                            <dd>{selectedFrame.frame_index}</dd>
-                            <dt>Source time</dt>
-                            <dd>{selectedFrame.timestamp_s.toFixed(3)} s</dd>
-                            <dt>Time source</dt>
-                            <dd>{selectedFrame.timestamp_source}</dd>
-                            <dt>Attribute model</dt>
-                            <dd>{attrs?.model || "No result"}</dd>
-                            <dt>Result completed</dt>
-                            <dd>
-                              {attrs?.created_at
-                                ? new Date(attrs.created_at).toLocaleString()
-                                : "—"}
-                            </dd>
-                            <dt>Session</dt>
-                            <dd>{selection.session_id}</dd>
-                            <dt>Generation</dt>
-                            <dd>{selection.generation}</dd>
-                          </dl>
-                          <details>
-                            <summary>Raw observation</summary>
-                            <pre>
-                              {JSON.stringify(
-                                {
-                                  track: selectedTrack,
-                                  frame_id: selectedFrame.id,
-                                },
-                                null,
-                                2,
-                              )}
-                            </pre>
-                          </details>
-                        </>
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  <div className="inspector-empty">
-                    <div className="selection-art">
-                      <Icon name="target" size={52} />
-                    </div>
-                    <span className="eyebrow">EVERY TRACK HAS A STORY</span>
-                    <h2>Start with an object.</h2>
-                    <p>
-                      Select a bounding box, an object row, or a search result
-                      to inspect its attributes and supporting observations.
-                    </p>
-                    <div className="empty-steps">
-                      <span>
-                        <Icon name="target" />
-                        Select an object
-                      </span>
-                      <span>
-                        <Icon name="search" />
-                        Inspect the evidence
-                      </span>
-                      <span>
-                        <Icon name="clock" />
-                        Explore its history
-                      </span>
-                    </div>
                   </div>
-                )}
-              </aside>
+                  {selectedFrame && selectedTrack && selection ? (
+                    <>
+                      <div className="inspector-crop">
+                        <Crop frame={selectedFrame} track={selectedTrack} />
+                        <span className="evidence-label">
+                          {selectedFrame.retained === false
+                            ? "Live observation · "
+                            : "Observation · "}
+                          {timeLabel(selectedFrame.captured_at_unix_s)}
+                        </span>
+                      </div>
+                      <div className="object-title">
+                        <div>
+                          <span className="eyebrow">CAMERA TRACK</span>
+                          <h2>
+                            {label(selectedTrack)}{" "}
+                            <span className="mono">
+                              T{selectedTrack.track_id}
+                            </span>
+                          </h2>
+                          <p>
+                            {selection.camera_id} · Session{" "}
+                            {selection.session_id.slice(0, 8)}
+                          </p>
+                        </div>
+                        <span className="tag">{selectedState}</span>
+                      </div>
+                      {selectedTrack.association && (
+                        <GlobalIdentity
+                          key={selectedTrack.association.global_id}
+                          assignment={selectedTrack.association}
+                          selection={selection}
+                          jump={jump}
+                          cameraIds={
+                            scope === "all" ? undefined : [...scopedIds]
+                          }
+                          groupId={group?.id}
+                        />
+                      )}
+                      <div
+                        className="inspector-tabs"
+                        role="tablist"
+                        aria-label="Object details"
+                      >
+                        {["attributes", "history", "diagnostics"].map(
+                          (name) => (
+                            <button
+                              key={name}
+                              role="tab"
+                              aria-selected={tab === name}
+                              onClick={() => {
+                                setTab(name);
+                                if (name === "history")
+                                  setHistoryRefresh((v) => v + 1);
+                              }}
+                            >
+                              {name}
+                            </button>
+                          ),
+                        )}
+                      </div>
+                      <div className="inspector-body">
+                        {tab === "attributes" && (
+                          <>
+                            <div className="section-heading">
+                              <h3>Observed attributes</h3>
+                              <span className="count">{keys.length}</span>
+                            </div>
+                            {keys.length ? (
+                              keys.map((key) => (
+                                <button
+                                  className="attribute-row"
+                                  key={key}
+                                  onClick={() => {
+                                    setTab("history");
+                                    setHistoryRefresh((v) => v + 1);
+                                    if (attributeEvidence)
+                                      jump(attributeEvidence);
+                                  }}
+                                >
+                                  <span>{key.replaceAll("_", " ")}</span>
+                                  <strong>
+                                    {formatValue(attrs?.values?.[key])}
+                                  </strong>
+                                </button>
+                              ))
+                            ) : (
+                              <div className="attribute-empty">
+                                <Icon name="target" />
+                                <strong>
+                                  {attrs?.status === "failed"
+                                    ? "Attribute analysis unavailable"
+                                    : "Attributes not yet observed"}
+                                </strong>
+                                <p>
+                                  Unknown means no supported value was returned.
+                                  It does not mean the attribute is absent.
+                                </p>
+                              </div>
+                            )}
+                            {attrs && (
+                              <div className="provenance">
+                                <span className="eyebrow">
+                                  OBSERVATION SOURCE
+                                </span>
+                                <strong>{selection.camera_id}</strong>
+                                <span>{timeLabel(observedWall, true)}</span>
+                                <span>
+                                  {attrs.samples.length} source frame
+                                  {attrs.samples.length === 1 ? "" : "s"} ·{" "}
+                                  {attrs.status}
+                                </span>
+                                {attributeEvidence ? (
+                                  <button
+                                    className="text-button"
+                                    onClick={() => jump(attributeEvidence)}
+                                  >
+                                    View supporting frame
+                                  </button>
+                                ) : (
+                                  <small>
+                                    {evidenceKey &&
+                                    (!checkedEvidence ||
+                                      checkedEvidence.status === "loading")
+                                      ? "Looking up the supporting frame…"
+                                      : checkedEvidence?.status === "error"
+                                        ? "Supporting frame could not be checked. Refresh track history to retry."
+                                        : "The full supporting frame was not retained. History shows available sampled frames."}
+                                  </small>
+                                )}
+                                {analysisSamples(selectedFrame, attrs).length >
+                                  0 && (
+                                  <AnalysisCrops
+                                    key={JSON.stringify([
+                                      identityKey({
+                                        ...selectedFrame,
+                                        track_id: selectedTrack.track_id,
+                                      }),
+                                      selectedTrack.class_id,
+                                      attrs.model,
+                                      analysisSamples(selectedFrame, attrs),
+                                    ])}
+                                    frame={selectedFrame}
+                                    track={selectedTrack}
+                                    attribute={attrs}
+                                  />
+                                )}
+                              </div>
+                            )}
+                            <div className="inspector-note">
+                              Attributes reflect observations up to this frame.
+                              They are not a permanent identity or a
+                              cross-camera match.
+                            </div>
+                            <button
+                              className="button full"
+                              onClick={() => {
+                                setWorkspace("investigate");
+                                setCameraFilter(selection.camera_id);
+                                setQuery(String(selection.track_id));
+                              }}
+                            >
+                              Search this object
+                            </button>
+                          </>
+                        )}
+                        {tab === "history" && (
+                          <>
+                            <div className="section-heading">
+                              <h3>Track history</h3>
+                              <span>{history.length} samples</span>
+                            </div>
+                            {historyError && <p role="alert">{historyError}</p>}
+                            {!history.length && !historyError && (
+                              <p className="muted">
+                                No retained samples for this track.
+                              </p>
+                            )}
+                            <div className="history-list">
+                              {history.map((row) => (
+                                <button
+                                  key={row.frame_id}
+                                  className={
+                                    row.frame_id === selectedFrame.id
+                                      ? "current"
+                                      : ""
+                                  }
+                                  onClick={() => jump(row)}
+                                >
+                                  <span className="history-dot" />
+                                  <span>
+                                    <strong>{timeLabel(row.seen)}</strong>
+                                    <small>
+                                      {row.camera_id} ·{" "}
+                                      {row.attributes?.status === "completed"
+                                        ? "Attributes available"
+                                        : "Tracking observation"}
+                                    </small>
+                                  </span>
+                                  <span className="mono">T{row.track_id}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                        {tab === "diagnostics" && (
+                          <>
+                            <h3>Observation diagnostics</h3>
+                            <dl className="diagnostics">
+                              <dt>Detection score</dt>
+                              <dd>{selectedTrack.score.toFixed(3)}</dd>
+                              <dt>Attribute scores</dt>
+                              <dd>
+                                {scores.length
+                                  ? scores
+                                      .map(
+                                        ([key, value]) =>
+                                          `${key.replaceAll("_", " ")}: ${formatValue(value)}`,
+                                      )
+                                      .join(" · ")
+                                  : "Not supplied"}
+                              </dd>
+                              <dt>Cross-camera match</dt>
+                              <dd>
+                                {selectedTrack.association?.global_id ||
+                                  "Not confirmed for this observation"}
+                              </dd>
+                              {selectedTrack.association && (
+                                <>
+                                  <dt>Calibration group</dt>
+                                  <dd>{selectedTrack.association.group_id}</dd>
+                                  <dt>Calibration version</dt>
+                                  <dd>
+                                    {
+                                      selectedTrack.association
+                                        .calibration_version
+                                    }
+                                  </dd>
+                                </>
+                              )}
+                              <dt>Class ID</dt>
+                              <dd>{selectedTrack.class_id}</dd>
+                              <dt>Geometry</dt>
+                              <dd>
+                                {selectedTrack.geometry_mode.toUpperCase()}
+                              </dd>
+                              <dt>Frame index</dt>
+                              <dd>{selectedFrame.frame_index}</dd>
+                              <dt>Source time</dt>
+                              <dd>{selectedFrame.timestamp_s.toFixed(3)} s</dd>
+                              <dt>Time source</dt>
+                              <dd>{selectedFrame.timestamp_source}</dd>
+                              <dt>Attribute model</dt>
+                              <dd>{attrs?.model || "No result"}</dd>
+                              <dt>Result completed</dt>
+                              <dd>
+                                {attrs?.created_at
+                                  ? new Date(attrs.created_at).toLocaleString()
+                                  : "—"}
+                              </dd>
+                              <dt>Session</dt>
+                              <dd>{selection.session_id}</dd>
+                              <dt>Generation</dt>
+                              <dd>{selection.generation}</dd>
+                            </dl>
+                            <details>
+                              <summary>Raw observation</summary>
+                              <pre>
+                                {JSON.stringify(
+                                  {
+                                    track: selectedTrack,
+                                    frame_id: selectedFrame.id,
+                                  },
+                                  null,
+                                  2,
+                                )}
+                              </pre>
+                            </details>
+                          </>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="inspector-empty">
+                      <h2>Loading object details…</h2>
+                      <p>
+                        Select another object if its recorded frame is
+                        unavailable.
+                      </p>
+                    </div>
+                  )}
+                </aside>
+              )}
             </div>
           </>
         )}
-        <footer className="page-footer">
-          <span>BOXMOT / OBSERVATION CONSOLE</span>
-          <span>
-            Sampled imagery · Bounded retention · Global links require
-            calibrated camera groups
-          </span>
-        </footer>
       </div>
     </div>
   );

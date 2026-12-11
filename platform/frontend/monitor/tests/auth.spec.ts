@@ -1,3 +1,4 @@
+import { openWorkspace } from "./navigation";
 import { expect, test, type Page } from "@playwright/test";
 import { openSession } from "./session";
 
@@ -29,7 +30,7 @@ test("open deployments load normally without sign-in controls", async ({
   const requests = await mockWorkspace(page);
   await page.goto("/");
   await expect(
-    page.getByRole("button", { name: "Monitor", exact: true }),
+    page.getByRole("link", { name: "Live view", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("link", { name: "Sign in", exact: true }),
@@ -52,7 +53,7 @@ test("anonymous sessions never load camera or evidence APIs", async ({
   const signIn = page.getByRole("link", { name: "Sign in", exact: true });
   await expect(signIn).toHaveAttribute("href", "/auth/login");
   await expect(
-    page.getByRole("button", { name: "Monitor", exact: true }),
+    page.getByRole("link", { name: "Live view", exact: true }),
   ).toHaveCount(0);
   await page.waitForTimeout(500);
   expect(requests).toEqual([]);
@@ -130,7 +131,7 @@ test("expired sessions remove the workspace and stop polling", async ({
     { timeout: 8000 },
   );
   await expect(
-    page.getByRole("button", { name: "Monitor", exact: true }),
+    page.getByRole("link", { name: "Live view", exact: true }),
   ).toHaveCount(0);
   const before = requests.length;
   const cameraBefore = cameraRequests;
@@ -191,7 +192,7 @@ test("signed-in camera changes carry the session CSRF token", async ({
     return route.fulfill({ json: { cameras } });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Cameras", exact: true }).click();
+  await openWorkspace(page, "Cameras");
   await page
     .getByRole("button", { name: "Register camera", exact: true })
     .click();

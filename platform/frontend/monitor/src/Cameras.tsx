@@ -135,8 +135,9 @@ function FeedCheck({ camera }: { camera: Camera }) {
         </div>
       </dl>
       <p className="muted">
-        Enable tracking to check this feed from the deployment. FPS is measured
-        between status updates; allow two updates after startup.
+        {camera.health?.ready
+          ? "Tracking is receiving frames."
+          : "Enable tracking and check the connection to receive frames."}
       </p>
       {frame ? (
         <figure>
@@ -331,14 +332,6 @@ export function Cameras({
 
   return (
     <main className="calibration-workspace cameras-workspace">
-      <div className="cal-intro">
-        <span className="tag">CALIBRATION OPTIONAL</span>
-        <p>
-          Independent tracking, attributes and history work without calibration.
-          Group cameras for organization; choose overlapping tracking only when
-          they share a floor and need shared identities.
-        </p>
-      </div>
       {error && (
         <div className="notice error" role="alert">
           {error}
@@ -408,168 +401,175 @@ export function Cameras({
         </section>
         <div className="camera-management-detail">
           {managed && (
-            <form
-              className="cal-panel"
-              aria-label="Camera settings"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void perform(async () => {
-                  const result = await request<{ camera: RegisteredCamera }>(
-                    editing
-                      ? `/api/registry/cameras/${encodeURIComponent(editing.id)}`
-                      : "/api/registry/cameras",
-                    {
-                      ...draft,
-                      enabled: editing?.enabled || false,
-                      ...(editing ? { revision: editing.revision } : {}),
-                    },
-                  );
-                  keep(result.camera);
-                  setNotice(
-                    editing
-                      ? "Camera settings saved."
-                      : "Camera registered with tracking disabled. Enable tracking to verify the feed.",
-                  );
-                });
-              }}
+            <details
+              key={`connection:${selectedId || "new-camera"}`}
+              className="cal-panel camera-settings"
+              open={!editing}
             >
-              <h2>{editing ? "Camera settings" : "Register a camera"}</h2>
-              <p>
-                Use a stable camera ID. Feed credentials remain in a Kubernetes
-                Secret; enter its reference below.
-              </p>
-              <div className="cal-fields">
-                <label>
-                  Camera ID
-                  <input
-                    value={draft.id}
-                    disabled={busy || Boolean(editing)}
-                    pattern="[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?"
-                    maxLength={20}
-                    required
-                    onChange={(event) =>
-                      setDraft({ ...draft, id: event.target.value })
-                    }
-                    placeholder="north-gate"
-                  />
-                </label>
-                <label>
-                  Display name
-                  <input
-                    value={draft.name}
-                    disabled={busy}
-                    required
-                    maxLength={100}
-                    onChange={(event) =>
-                      setDraft({ ...draft, name: event.target.value })
-                    }
-                    placeholder="North entrance"
-                  />
-                </label>
-              </div>
-              <label>
-                Location
-                <input
-                  value={draft.location}
-                  disabled={busy}
-                  maxLength={200}
-                  onChange={(event) =>
-                    setDraft({ ...draft, location: event.target.value })
-                  }
-                  placeholder="Ground floor"
-                />
-              </label>
-              <div className="cal-fields">
-                <label>
-                  Stream Secret name
-                  <input
-                    value={draft.source_secret.name}
-                    disabled={busy}
-                    required
-                    maxLength={253}
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(event) =>
-                      setDraft({
+              <summary>
+                {editing ? "Connection settings" : "Register a camera"}
+              </summary>
+              <form
+                aria-label="Camera settings"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void perform(async () => {
+                    const result = await request<{ camera: RegisteredCamera }>(
+                      editing
+                        ? `/api/registry/cameras/${encodeURIComponent(editing.id)}`
+                        : "/api/registry/cameras",
+                      {
                         ...draft,
-                        source_secret: {
-                          ...draft.source_secret,
-                          name: event.target.value,
-                        },
-                      })
-                    }
-                    placeholder="camera-streams"
-                  />
-                </label>
-                <label>
-                  Stream Secret key
-                  <input
-                    value={draft.source_secret.key}
-                    disabled={busy}
-                    required
-                    maxLength={253}
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        source_secret: {
-                          ...draft.source_secret,
-                          key: event.target.value,
-                        },
-                      })
-                    }
-                    placeholder="NORTH_GATE_URL"
-                  />
-                </label>
-              </div>
-              <p className="muted">
-                The Secret must already exist in the deployment namespace.
-                Cameras use the deployment’s tracking profile. Calibration is
-                not required for local tracking.
-              </p>
-              <label>
-                Capture backend
-                <select
-                  aria-label="Capture backend"
-                  value={draft.capture_backend}
-                  disabled={busy || Boolean(editing?.enabled)}
-                  aria-describedby={
-                    editing?.enabled ? "capture-backend-help" : undefined
-                  }
-                  onChange={(event) =>
-                    setDraft({
-                      ...draft,
-                      capture_backend: event.target
-                        .value as CameraDraft["capture_backend"],
-                    })
-                  }
-                >
-                  <option value="ffmpeg">FFmpeg</option>
-                  <option value="gstreamer">GStreamer</option>
-                </select>
-              </label>
-              {editing?.enabled && (
-                <p className="muted" id="capture-backend-help">
-                  Stop tracking to change the capture backend.
+                        enabled: editing?.enabled || false,
+                        ...(editing ? { revision: editing.revision } : {}),
+                      },
+                    );
+                    keep(result.camera);
+                    setNotice(
+                      editing
+                        ? "Camera settings saved."
+                        : "Camera registered with tracking disabled. Enable tracking to verify the feed.",
+                    );
+                  });
+                }}
+              >
+                <p>
+                  Give the camera a name and choose its stream connection.
+                  Credentials stay in the referenced Kubernetes Secret.
                 </p>
-              )}
-              <div className="cal-actions">
-                <button className="button primary" disabled={busy}>
-                  {editing ? "Save camera settings" : "Save camera"}
-                </button>
-                {record && (
-                  <button
-                    className="button"
-                    type="button"
+                <div className="cal-fields">
+                  <label>
+                    Camera ID
+                    <input
+                      value={draft.id}
+                      disabled={busy || Boolean(editing)}
+                      pattern="[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?"
+                      maxLength={20}
+                      required
+                      onChange={(event) =>
+                        setDraft({ ...draft, id: event.target.value })
+                      }
+                      placeholder="north-gate"
+                    />
+                  </label>
+                  <label>
+                    Display name
+                    <input
+                      value={draft.name}
+                      disabled={busy}
+                      required
+                      maxLength={100}
+                      onChange={(event) =>
+                        setDraft({ ...draft, name: event.target.value })
+                      }
+                      placeholder="North entrance"
+                    />
+                  </label>
+                </div>
+                <label>
+                  Location
+                  <input
+                    value={draft.location}
                     disabled={busy}
-                    onClick={() => void perform(() => reloadCamera(record.id))}
+                    maxLength={200}
+                    onChange={(event) =>
+                      setDraft({ ...draft, location: event.target.value })
+                    }
+                    placeholder="Ground floor"
+                  />
+                </label>
+                <div className="cal-fields">
+                  <label>
+                    Stream Secret name
+                    <input
+                      value={draft.source_secret.name}
+                      disabled={busy}
+                      required
+                      maxLength={253}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) =>
+                        setDraft({
+                          ...draft,
+                          source_secret: {
+                            ...draft.source_secret,
+                            name: event.target.value,
+                          },
+                        })
+                      }
+                      placeholder="camera-streams"
+                    />
+                  </label>
+                  <label>
+                    Stream Secret key
+                    <input
+                      value={draft.source_secret.key}
+                      disabled={busy}
+                      required
+                      maxLength={253}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) =>
+                        setDraft({
+                          ...draft,
+                          source_secret: {
+                            ...draft.source_secret,
+                            key: event.target.value,
+                          },
+                        })
+                      }
+                      placeholder="NORTH_GATE_URL"
+                    />
+                  </label>
+                </div>
+                <p className="muted">
+                  The Secret must already exist in the deployment namespace.
+                </p>
+                <label>
+                  Capture backend
+                  <select
+                    aria-label="Capture backend"
+                    value={draft.capture_backend}
+                    disabled={busy || Boolean(editing?.enabled)}
+                    aria-describedby={
+                      editing?.enabled ? "capture-backend-help" : undefined
+                    }
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        capture_backend: event.target
+                          .value as CameraDraft["capture_backend"],
+                      })
+                    }
                   >
-                    Reload camera settings
-                  </button>
+                    <option value="ffmpeg">FFmpeg</option>
+                    <option value="gstreamer">GStreamer</option>
+                  </select>
+                </label>
+                {editing?.enabled && (
+                  <p className="muted" id="capture-backend-help">
+                    Stop tracking to change the capture backend.
+                  </p>
                 )}
-              </div>
-            </form>
+                <div className="cal-actions">
+                  <button className="button primary" disabled={busy}>
+                    {editing ? "Save camera settings" : "Save camera"}
+                  </button>
+                  {record && (
+                    <button
+                      className="button"
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void perform(() => reloadCamera(record.id))
+                      }
+                    >
+                      Reload camera settings
+                    </button>
+                  )}
+                </div>
+              </form>
+            </details>
           )}
           {managed && record && (
             <section className="cal-panel" aria-label="Camera workload">
@@ -604,17 +604,16 @@ export function Cameras({
           {(record || selected) && (
             <section className="cal-panel" aria-label="Camera analytics setup">
               <h3>
-                Analytics for {record?.name || selected?.name || selectedId}
+                Analysis for {record?.name || selected?.name || selectedId}
               </h3>
               <p>
-                Apply counting, line crossing, occupancy and alert rules to this
-                camera.
+                Add counting or alerts, or reuse a rule from another camera.
               </p>
               <button
                 className="button"
                 onClick={() => configureAnalytics(selectedId)}
               >
-                Configure analytics
+                Set up analysis
               </button>
             </section>
           )}
@@ -632,10 +631,17 @@ export function Cameras({
       <section className="cal-panel" aria-label="Camera groups">
         <h2>Camera groups</h2>
         <p>
-          Independent groups organize views without calibration. Overlapping
-          groups can share identities after calibration. Non-overlapping
-          identity handoffs are not supported yet.
+          Organize cameras for the live view and search. Groups do not share
+          analysis rules; reuse settings from Analysis.
         </p>
+        <details>
+          <summary>When to use overlapping tracking</summary>
+          <p>
+            Choose overlapping tracking only when cameras share a floor area and
+            should link object identities. This requires calibration. Otherwise,
+            leave independent tracking selected.
+          </p>
+        </details>
         {visibleGroups.length ? (
           <div className="camera-group-list">
             {visibleGroups.map((group) => (

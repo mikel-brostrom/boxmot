@@ -339,8 +339,10 @@ for model setup, custom schemas, and integration into your own tracking loop.
 The separate [BoxMOT Platform](platform/README.md) provides continuous camera
 workers, the browser monitor, cross-camera association, durable attribute
 storage, incident rules, and an HTTP tracking service. Choose a camera in
-**Analytics** to apply region counting, directional line crossing, dwell,
-entry/exit or occupancy rules. Count-only regions create no alerts. Review
+**Analysis** to apply region counting, directional line crossing, dwell,
+entry/exit or occupancy rules. Reuse an existing rule's settings on another
+camera, then draw that camera's region or line. Each copy can be edited independently.
+Count-only regions create no alerts. Review
 retained evidence alongside live counts, queue dwell statistics and activity
 heatmaps; see [incident rules and analytics](docs/integrations/kubernetes.md#incident-rules-and-analytics).
 Its Python package, frontend,

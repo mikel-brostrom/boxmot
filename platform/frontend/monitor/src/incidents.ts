@@ -269,6 +269,24 @@ export function zoneChange(zone: IncidentZone, enabled: boolean) {
   };
 }
 
+/** Copy reusable settings without camera identity, revision or image geometry. */
+export function reusableRuleSettings(zone: IncidentZone) {
+  const type = zone.type ?? "dwell";
+  return {
+    name: zone.name,
+    type,
+    dwell_seconds: zone.dwell_seconds,
+    class_ids: [...zone.class_ids],
+    enabled: zone.enabled,
+    notification_sound:
+      type === "region_count" ? false : zone.notification_sound,
+    ...(type === "line_crossing"
+      ? { direction: zone.direction ?? "both" }
+      : {}),
+    ...(type === "occupancy" ? { count_threshold: zone.count_threshold } : {}),
+  };
+}
+
 /** Label the captured event rather than the current editable rule. */
 export function incidentTitle(event: IncidentEvent): string {
   const title =
@@ -300,13 +318,16 @@ export function incidentCondition(
   if (kind === "dwell")
     return dwellCondition(zone.class_ids, zone.dwell_seconds);
   const classes = `class${zone.class_ids.length === 1 ? "" : "es"} ${zone.class_ids.join(", ")}`;
+  const people = zone.class_ids.length === 1 && zone.class_ids[0] === 0;
+  const objects = people ? "people" : `objects (${classes})`;
+  const subject = people ? "a person" : `an object (${classes})`;
   if (kind === "region_count")
-    return `Count objects (${classes}) inside the region, including entries and exits. No incident alerts.`;
+    return `Count ${objects} inside the region, including entries and exits. No incident alerts.`;
   if (kind === "occupancy")
-    return `Notify when at least ${zone.count_threshold} objects (${classes}) occupy the region${zone.dwell_seconds ? ` for ${zone.dwell_seconds} second${zone.dwell_seconds === 1 ? "" : "s"}` : ""}.`;
+    return `Notify when at least ${zone.count_threshold} ${objects} occupy the region${zone.dwell_seconds ? ` for ${zone.dwell_seconds} second${zone.dwell_seconds === 1 ? "" : "s"}` : ""}.`;
   if (kind === "line_crossing")
-    return `Notify when an object (${classes}) crosses ${directionLabel(zone.direction)}.`;
-  return `Notify when an object (${classes}) ${kind === "region_entry" ? "enters" : "leaves"} the region.`;
+    return `Notify when ${subject} crosses ${directionLabel(zone.direction)}.`;
+  return `Notify when ${subject} ${kind === "region_entry" ? "enters" : "leaves"} the region.`;
 }
 
 /** Validate a finite line segment independently of polygon area validation. */

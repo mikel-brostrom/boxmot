@@ -623,11 +623,27 @@ committed results. A twenty-second watchdog bounds application shutdown; pod
 termination grace is thirty seconds. If cleanup cannot finish, unacknowledged
 events remain in PostgreSQL for the next owner or maintenance.
 
-## Monitor and Investigate
+## Dashboard workflows
 
 The optional React/TypeScript dashboard runs inside the Helm deployment.
-**Monitor** shows a camera grid, selectable tracking boxes, an object list and
-one shared inspector. **Investigate** searches retained observations by camera,
+
+The left navigation separates daily work from configuration:
+
+| Group | Page | Use it to |
+| --- | --- | --- |
+| Daily use | Live view | Watch cameras and inspect tracked objects. |
+| Daily use | Incidents | Review alerts, inspect evidence and acknowledge incidents. |
+| Daily use | Search | Find retained observations by time, camera or attributes. |
+| Setup | Cameras | Connect feeds, start tracking and organize camera groups. |
+| Setup | Analysis | Create counting and alert rules, or reuse another camera's settings. |
+| Advanced | Calibration | Align overlapping cameras for shared object identities. |
+
+Start in **Cameras**, enable tracking, then choose **Set up analysis** for that
+camera. Use **Live view** for monitoring and **Incidents** for review. Calibration
+is optional for camera-local analysis.
+
+**Live view** shows a camera grid, selectable tracking boxes, an object list and
+one shared inspector. **Search** searches retained observations by camera,
 time, class ID, keywords, or an attribute key/value. Both retain the selected
 camera/session/generation/track identity. Equal track IDs across cameras or
 sessions do not identify the same object. Optional [cross-camera association](#cross-camera-association)
@@ -636,8 +652,8 @@ inspector; the selected local identity remains explicit.
 
 Use **Camera group** to choose **All cameras**, a named group or **Ungrouped
 cameras** when available. Groups are the same saved camera sets used by the
-[Calibration workspace](#camera-calibration). The choice carries between Monitor
-and Investigate until you reload, limiting cameras, object history, search and
+[Calibration workspace](#camera-calibration). The choice carries between Live view
+and Search until you reload, limiting cameras, object history, search and
 linked sightings to that scope. Changing groups clears the selected object and
 search results so each area can be checked separately.
 
@@ -871,7 +887,7 @@ Plain HTTP is accepted only for loopback origins such as `localhost`,
 
 ## Incident rules and analytics
 
-Use **Analytics** to choose a camera, apply a counting or alert method, draw its
+Use **Analysis** to choose a camera, apply a counting or alert method, draw its
 region or line, and review live activity. Use **Incidents** to inspect and
 acknowledge retained trigger evidence. Each camera keeps its own rules and
 counts. Rules run in its worker using existing observed tracks; they require no
@@ -922,21 +938,21 @@ workspace separately from worker evaluation. Disabling the workspace alone
 does not stop enabled camera rules. The enabled workspace and incident APIs
 are available directly without a token.
 
-1. Open **Analytics** and choose a camera to load its retained frame and rules.
+1. Open **Analysis** and choose a camera to load its retained frame and rules.
    This camera selector includes every camera in the deployment, independently
-   of Monitor's viewing group. You can also use **Configure analytics** from a
+   of the live view's camera group. You can also use **Set up analysis** from a
    selected camera in **Cameras**.
-2. Select **Region counting**, **Line crossing**, or another method. Draw a
+2. Choose **New rule**, then **Region counting**, **Line crossing**, or another method. Draw a
    polygon, or two endpoints for a counting line.
-   Give the rule a name and select detector class IDs, such as `0` for people
-   with the default detector. Set its duration, count threshold or direction as
+   Give the rule a name. People are selected by default; use the advanced object
+   class settings for other detector class IDs. Set its duration, count threshold or direction as
    appropriate. Alert-producing methods can optionally play a notification sound.
 3. Choose **Save rule** to apply it to the selected camera. A confirmation
    describes the saved rule and camera. Switch cameras to configure another
    view; each has independent drawings, settings and live results.
    Geometry uses normalized image coordinates, so a change in display
    resolution does not move it.
-4. Review counts and activity in **Analytics**. Region counting has no duration
+4. Review counts and activity in **Analysis**. Region counting has no duration
    threshold and creates no incidents. For alert-producing methods, open
    **Incidents**, choose the camera, and select its inbox entry to inspect the retained snapshot,
    rule and trigger metadata. Occupancy evidence describes the aggregate count
@@ -944,13 +960,22 @@ are available directly without a token.
 5. Choose **Acknowledge incident**. Acknowledgement records
    review state; it does not extend retention.
 
+To reuse analysis, select the destination camera and choose **Reuse rule**.
+Choose a source camera and one of its saved rules. The method, object
+classes, duration, count threshold, direction and sound settings become a new
+draft. Draw the region or line on the destination camera, then save. Camera
+viewpoints differ, so the source drawing is not copied. The saved rule is
+independent: changing it does not change the source or any other camera. Repeat
+for additional rules; each camera can keep a different combination. Existing
+rules on the destination remain unchanged.
+
 Disabled or offline cameras can have saved rules. Drawing requires a retained
 camera frame; enable tracking in **Cameras** to capture one if none is available.
 Saved rules run when camera tracking and incident processing are enabled. Missing
 live measurements are shown as unavailable, rather than zero.
 
 The inbox initially shows unacknowledged incidents and refreshes every five
-seconds. Existing rules can be edited, disabled or deleted in **Analytics**. Use **Edit point
+seconds. Existing rules can be edited, disabled or deleted in **Analysis**. Use **Edit point
 coordinates** to enter region vertices or line endpoints with the keyboard.
 
 For dwell and occupancy incidents, the observed condition duration continues
@@ -965,8 +990,8 @@ New incidents also appear as notification cards while another monitor workspace
 is open. Each card identifies the rule, trigger, camera and time, and shows its
 retained evidence. Cards offer **View incident** and **Acknowledge** actions.
 Opening a card selects its camera and retained evidence in **Incidents**.
-Notifications follow the selected camera group in **Monitor** and **Investigate**.
-In **Analytics**, **Incidents**, **Cameras** and **Calibration**, notifications
+Notifications follow the selected camera group in **Live view** and **Search**.
+In **Analysis**, **Incidents**, **Cameras** and **Calibration**, notifications
 cover all cameras and the dashboard labels that scope. Initial loading does not replay
 the existing inbox as alerts; polling and workspace navigation do not repeat
 an already displayed alert. Dismissing a card leaves the incident unacknowledged
@@ -1035,7 +1060,7 @@ the corresponding `incidents` policy in each stream YAML. Set
 
 ## Live viewing and capture latency
 
-The **Monitor** grid updates cameras independently. Live tracking images and their
+The **Live view** grid updates cameras independently. Live tracking images and their
 exact overlays come from a bounded in-memory worker buffer, through the monitor
 gateway; live refreshes do not write to or read images from PostgreSQL. A slow
 camera cannot hold back other tiles. Offscreen tiles and hidden browser tabs

@@ -32,29 +32,31 @@ export function Analytics({
     >
       <div className="section-heading">
         <div>
-          <span className="eyebrow">OBSERVED ACTIVITY</span>
-          <h2>Counts and activity</h2>
+          <h2>Live results</h2>
         </div>
         <span className="tag">
           {current
-            ? "Live observations"
+            ? "Live"
             : status === "stale"
-              ? "Observations stale"
+              ? "Last known results"
               : status === "waiting"
-                ? "Waiting for observations"
-                : "Live counts unavailable"}
+                ? "Waiting for tracking"
+                : "Unavailable"}
         </span>
       </div>
-      <p className="cal-hint">
-        Counts and crossings cover the current tracking interval and reset after
-        an interruption. Region membership uses each bounding box centroid.
-        Counts include the classes selected in each rule.
-      </p>
+      <details className="analytics-explanation">
+        <summary>How counts work</summary>
+        <p className="cal-hint">
+          Counts reset when tracking restarts. An object is inside a region when
+          the centre of its bounding box is inside. Each rule counts only its
+          selected object classes.
+        </p>
+      </details>
       {!current && (
         <p className="cal-notice" role="status">
           {status === "waiting"
-            ? "Waiting for a tracked frame. No occupancy is known yet."
-            : "Fresh tracking is unavailable. Current occupancy is unknown, not zero."}
+            ? "Waiting for tracking to start."
+            : "Tracking is unavailable. Current counts are unknown."}
           {data?.captured_at_unix_s != null &&
             ` Last observed ${timeLabel(data.captured_at_unix_s, true)}.`}
         </p>
@@ -62,8 +64,8 @@ export function Analytics({
       {data && (
         <>
           <p className="cal-hint">
-            Tracking interval started {timeLabel(data.started_at_unix_s, true)}{" "}
-            · updated {timeLabel(data.captured_at_unix_s, true)}
+            Since {timeLabel(data.started_at_unix_s, true)} · updated{" "}
+            {timeLabel(data.captured_at_unix_s, true)}
           </p>
           <div className="analytics-table-scroll">
             <table className="analytics-table">
@@ -90,9 +92,7 @@ export function Analytics({
                     <tr key={`${rule.id}/${rule.revision}`}>
                       <th scope="row">
                         {zone?.name ?? rule.id}
-                        <small>
-                          {ruleTypes[rule.type]} · revision {rule.revision}
-                        </small>
+                        <small>{ruleTypes[rule.type]}</small>
                       </th>
                       <td>
                         {available && rule.count !== null ? rule.count : "—"}
@@ -129,18 +129,15 @@ export function Analytics({
             </table>
           </div>
           {!data.rules.length && (
-            <p className="cal-hint">
-              Save a rule to see region counts or directional crossings.
-            </p>
+            <p className="cal-hint">Save a rule to see its counts here.</p>
           )}
           <details className="analytics-heatmap">
             <summary>
-              Centroid activity · last {data.heatmap.window_seconds} seconds
+              Activity heatmap · last {data.heatmap.window_seconds} seconds
             </summary>
             <p className="cal-hint">
-              All tracked classes. Brighter cells mean more observed
-              object-seconds, not more unique people. Activity uses one-second
-              buckets.
+              Brighter areas show where objects spent more time. Includes all
+              tracked classes; this does not count unique visitors.
             </p>
             <svg
               viewBox={`0 0 ${data.heatmap.width} ${data.heatmap.height}`}
