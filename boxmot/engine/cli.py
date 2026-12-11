@@ -220,9 +220,9 @@ class CommandFirstGroup(click.Group):
 def boxmot(ctx: click.Context, dashboard: bool) -> None:
     """Pluggable object tracking for detection, segmentation, and pose models."""
 
-    from boxmot.engine.ui.logging import configure_engine_logging
+    from boxmot.engine.ui.logging import engine_logging
 
-    configure_engine_logging()
+    ctx.with_resource(engine_logging())
     if dashboard:
         from boxmot.engine.ui.dashboard import dashboard_mode
 

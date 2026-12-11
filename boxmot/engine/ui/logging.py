@@ -21,9 +21,7 @@ class _ProcessFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         """Return whether this process and thread own terminal output."""
         is_main_process = mp.current_process().name == "MainProcess"
-        return is_main_process and (
-            not self._main_thread_only or threading.current_thread() is threading.main_thread()
-        )
+        return is_main_process and (not self._main_thread_only or threading.current_thread() is threading.main_thread())
 
 
 class _DashboardLogFilter(logging.Filter):
@@ -73,6 +71,21 @@ def configure_engine_logging(
 
 
 @contextmanager
+def engine_logging() -> Iterator[logging.Logger]:
+    """Use engine logging for a command, then restore the caller's settings."""
+    logger = logging.getLogger("boxmot")
+    previous_handlers = list(logger.handlers)
+    previous_level = logger.level
+    previous_propagate = logger.propagate
+    try:
+        yield configure_engine_logging()
+    finally:
+        logger.handlers[:] = previous_handlers
+        logger.setLevel(previous_level)
+        logger.propagate = previous_propagate
+
+
+@contextmanager
 def suppress_boxmot_logs(enabled: bool, *, level: str = "WARNING") -> Iterator[None]:
     """Temporarily raise the BoxMOT logger level for quiet engine operations."""
 
@@ -89,4 +102,4 @@ def suppress_boxmot_logs(enabled: bool, *, level: str = "WARNING") -> Iterator[N
         boxmot_logger.setLevel(previous_level)
 
 
-__all__ = ("configure_engine_logging", "suppress_boxmot_logs")
+__all__ = ("configure_engine_logging", "engine_logging", "suppress_boxmot_logs")
