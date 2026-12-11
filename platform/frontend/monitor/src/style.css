@@ -179,8 +179,10 @@ small {
   font-weight: 650;
 }
 .nav-advanced {
+  margin-top: 0;
   padding-top: 8px;
   border-top: 1px solid #365148;
+  color: inherit;
 }
 .nav-advanced > summary {
   padding: 12px;
