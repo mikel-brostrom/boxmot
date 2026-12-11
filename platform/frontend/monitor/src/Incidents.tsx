@@ -947,9 +947,9 @@ function CameraActivity({
                     original.
                   </p>
                 )}
-                <h3 className="analysis-step">1. Choose what to measure</h3>
+                <h3 className="analysis-step">1. Choose a rule type</h3>
                 <fieldset className="analytics-methods">
-                  <legend>Analytics method</legend>
+                  <legend>Rule type</legend>
                   {(Object.entries(ruleTypes) as [RuleType, string][]).map(
                     ([value, label]) => (
                       <label
@@ -1382,11 +1382,11 @@ function ActivityWorkspace({
             Retry incident status
           </button>
         ) : (
-          <p role="status">Checking incident rules…</p>
+          <p role="status">Checking rules…</p>
         ))}
       {enabled === false && (
         <section className="cal-panel">
-          <h2>Incident rules are not enabled</h2>
+          <h2>Counting and alerts are not enabled</h2>
           <p>
             Enable incidents for this deployment to draw rules and review
             retained event evidence.
@@ -1403,7 +1403,7 @@ function ActivityWorkspace({
               {mode === "analytics" ? "CAMERA" : "REVIEW BY CAMERA"}
             </span>
             <label>
-              {mode === "analytics" ? "Analysis camera" : "Incident camera"}
+              {mode === "analytics" ? "Camera" : "Incident camera"}
               <select
                 value={cameraId}
                 disabled={!cameras.length}
@@ -1456,7 +1456,7 @@ function ActivityWorkspace({
             "incidents" in selectedCamera.health &&
             selectedCamera.health.incidents === null && (
               <p className="cal-notice" role="status">
-                Analysis is not running on this camera. Saved rules take effect
+                Rules are not running on this camera. Saved rules take effect
                 when processing starts.
               </p>
             )}

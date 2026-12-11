@@ -86,7 +86,7 @@ Enable [cross-camera association](../docs/integrations/kubernetes.md#cross-camer
 to link camera-local person tracks through calibrated floor positions and a separate
 PostgreSQL-backed worker.
 Enable [incident rules and analytics](../docs/integrations/kubernetes.md#incident-rules-and-analytics)
-and use **Analysis** to create rules or reuse another camera's settings, with a
+and use **Rules** to create rules or reuse another camera's settings, with a
 separate drawing and independent edits for each camera. Region
 counting tracks occupancy without alerts; dwell, entry/exit, directional crossing
 and occupancy rules create incidents with retained trigger evidence in **Incidents**. Live region

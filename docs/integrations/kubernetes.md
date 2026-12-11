@@ -635,12 +635,12 @@ The left navigation separates daily work from configuration:
 | Daily use | Incidents | Review alerts, inspect evidence and acknowledge incidents. |
 | Daily use | Search | Find retained observations by time, camera or attributes. |
 | Setup | Cameras | Connect feeds, start tracking and organize camera groups. |
-| Setup | Analysis | Create counting and alert rules, or reuse another camera's settings. |
+| Setup | Rules | Create counting and alert rules, or reuse another camera's settings. |
 | Advanced | Calibration | Align overlapping cameras for shared object identities. |
 
-Start in **Cameras**, enable tracking, then choose **Set up analysis** for that
+Start in **Cameras**, enable tracking, then choose **Set up rules** for that
 camera. Use **Live view** for monitoring and **Incidents** for review. Calibration
-is optional for camera-local analysis.
+is optional for rules that run on a single camera.
 
 **Live view** shows a camera grid, selectable tracking boxes, an object list and
 one shared inspector. **Search** searches retained observations by camera,
@@ -887,7 +887,7 @@ Plain HTTP is accepted only for loopback origins such as `localhost`,
 
 ## Incident rules and analytics
 
-Use **Analysis** to choose a camera, apply a counting or alert method, draw its
+Use **Rules** to choose a camera, configure a counting or alert rule, draw its
 region or line, and review live activity. Use **Incidents** to inspect and
 acknowledge retained trigger evidence. Each camera keeps its own rules and
 counts. Rules run in its worker using existing observed tracks; they require no
@@ -938,30 +938,30 @@ workspace separately from worker evaluation. Disabling the workspace alone
 does not stop enabled camera rules. The enabled workspace and incident APIs
 are available directly without a token.
 
-1. Open **Analysis** and choose a camera to load its retained frame and rules.
+1. Open **Rules** and choose a camera to load its retained frame and rules.
    This camera selector includes every camera in the deployment, independently
-   of the live view's camera group. You can also use **Set up analysis** from a
+   of the live view's camera group. You can also use **Set up rules** from a
    selected camera in **Cameras**.
-2. Choose **New rule**, then **Region counting**, **Line crossing**, or another method. Draw a
+2. Choose **New rule**, then **Region counting**, **Line crossing**, or another rule type. Draw a
    polygon, or two endpoints for a counting line.
    Give the rule a name. People are selected by default; use the advanced object
    class settings for other detector class IDs. Set its duration, count threshold or direction as
-   appropriate. Alert-producing methods can optionally play a notification sound.
+   appropriate. Alert rules can optionally play a notification sound.
 3. Choose **Save rule** to apply it to the selected camera. A confirmation
    describes the saved rule and camera. Switch cameras to configure another
    view; each has independent drawings, settings and live results.
    Geometry uses normalized image coordinates, so a change in display
    resolution does not move it.
-4. Review counts and activity in **Analysis**. Region counting has no duration
-   threshold and creates no incidents. For alert-producing methods, open
+4. Review counts and activity in **Rules**. Region counting has no duration
+   threshold and creates no incidents. For alert rules, open
    **Incidents**, choose the camera, and select its inbox entry to inspect the retained snapshot,
    rule and trigger metadata. Occupancy evidence describes the aggregate count
    and highlights up to 32 contributing tracks.
 5. Choose **Acknowledge incident**. Acknowledgement records
    review state; it does not extend retention.
 
-To reuse analysis, select the destination camera and choose **Reuse rule**.
-Choose a source camera and one of its saved rules. The method, object
+To reuse a rule, select the destination camera and choose **Reuse rule**.
+Choose a source camera and one of its saved rules. The rule type, object
 classes, duration, count threshold, direction and sound settings become a new
 draft. Draw the region or line on the destination camera, then save. Camera
 viewpoints differ, so the source drawing is not copied. The saved rule is
@@ -975,7 +975,7 @@ Saved rules run when camera tracking and incident processing are enabled. Missin
 live measurements are shown as unavailable, rather than zero.
 
 The inbox initially shows unacknowledged incidents and refreshes every five
-seconds. Existing rules can be edited, disabled or deleted in **Analysis**. Use **Edit point
+seconds. Existing rules can be edited, disabled or deleted in **Rules**. Use **Edit point
 coordinates** to enter region vertices or line endpoints with the keyboard.
 
 For dwell and occupancy incidents, the observed condition duration continues
@@ -991,7 +991,7 @@ is open. Each card identifies the rule, trigger, camera and time, and shows its
 retained evidence. Cards offer **View incident** and **Acknowledge** actions.
 Opening a card selects its camera and retained evidence in **Incidents**.
 Notifications follow the selected camera group in **Live view** and **Search**.
-In **Analysis**, **Incidents**, **Cameras** and **Calibration**, notifications
+In **Rules**, **Incidents**, **Cameras** and **Calibration**, notifications
 cover all cameras and the dashboard labels that scope. Initial loading does not replay
 the existing inbox as alerts; polling and workspace navigation do not repeat
 an already displayed alert. Dismissing a card leaves the incident unacknowledged

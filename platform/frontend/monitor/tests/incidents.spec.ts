@@ -158,10 +158,10 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
   await page
     .getByLabel("Camera group", { exact: true })
     .selectOption("group:north-only");
-  await page.getByRole("link", { name: "Analysis", exact: true }).click();
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
   await expect(
     page
-      .getByRole("combobox", { name: "Analysis camera", exact: true })
+      .getByRole("combobox", { name: "Camera", exact: true })
       .locator("option"),
   ).toHaveCount(2);
   await page.getByRole("button", { name: "New rule", exact: true }).click();
@@ -262,7 +262,7 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
   ).toBeVisible();
   await page.getByLabel("Show incidents").selectOption("all");
   await expect(page.locator(".incident-list button")).toHaveCount(1);
-  await page.getByRole("link", { name: "Analysis", exact: true }).click();
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
   await page
     .getByRole("button", { name: "Edit Loading area", exact: true })
     .click();
@@ -314,7 +314,7 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
     ),
   ).toBe(true);
   await openWorkspace(page, "Live view");
-  await openWorkspace(page, "Analysis");
+  await openWorkspace(page, "Rules");
   await expect(
     page.getByLabel("Incident operator token", { exact: true }),
   ).toHaveCount(0);
@@ -345,7 +345,7 @@ test("an unavailable incident feature shows its deployment state without token p
   await page.goto("/");
   await page.getByRole("link", { name: "Incidents", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Incident rules are not enabled" }),
+    page.getByRole("heading", { name: "Counting and alerts are not enabled" }),
   ).toBeVisible();
   await expect(
     page.getByLabel("Incident operator token", { exact: true }),

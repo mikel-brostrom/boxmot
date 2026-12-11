@@ -194,10 +194,10 @@ test("different cameras retain independent counting and line rules, geometry, cl
   await page
     .getByLabel("Camera group", { exact: true })
     .selectOption("group:north-only");
-  await page.getByRole("link", { name: "Analysis", exact: true }).click();
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: "New rule", exact: true }).click();
   const camera = page.getByRole("combobox", {
-    name: "Analysis camera",
+    name: "Camera",
     exact: true,
   });
   await expect(camera.locator("option")).toHaveCount(2);
@@ -302,10 +302,10 @@ test("initial live camera and Cameras shortcut remain explicit when another came
 }) => {
   const state = await mockCameras(page);
   await page.goto("/");
-  await page.getByRole("link", { name: "Analysis", exact: true }).click();
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: "New rule", exact: true }).click();
   await expect(
-    page.getByRole("combobox", { name: "Analysis camera", exact: true }),
+    page.getByRole("combobox", { name: "Camera", exact: true }),
   ).toHaveValue("north");
   await page.getByRole("link", { name: "Cameras", exact: true }).click();
   await page
@@ -313,10 +313,10 @@ test("initial live camera and Cameras shortcut remain explicit when another came
     .getByRole("button", { name: /South parking/ })
     .click();
   await page
-    .getByRole("button", { name: "Set up analysis", exact: true })
+    .getByRole("button", { name: "Set up rules", exact: true })
     .click();
   await expect(
-    page.getByRole("combobox", { name: "Analysis camera", exact: true }),
+    page.getByRole("combobox", { name: "Camera", exact: true }),
   ).toHaveValue("south");
   await expect(page.getByText(/This camera is offline/)).toBeVisible();
   await expect(page.getByText(/Current counts are unknown/)).toBeVisible();
@@ -348,7 +348,7 @@ test("switching cameras discards drafts and ignores a late previous-camera respo
     },
   ];
   await page.goto("/");
-  await page.getByRole("link", { name: "Analysis", exact: true }).click();
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: "New rule", exact: true }).click();
   await expect.poll(() => state.pendingNorth).toBe(true);
   await page
@@ -356,7 +356,7 @@ test("switching cameras discards drafts and ignores a late previous-camera respo
     .fill("Unsaved north draft");
   await draw(page, "north", square);
   await page
-    .getByRole("combobox", { name: "Analysis camera", exact: true })
+    .getByRole("combobox", { name: "Camera", exact: true })
     .selectOption("south");
   await expect(page.getByLabel("Rule name", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "New rule", exact: true }).click();
@@ -375,7 +375,7 @@ test("switching cameras discards drafts and ignores a late previous-camera respo
     name: "South only",
   });
   await page
-    .getByRole("combobox", { name: "Analysis camera", exact: true })
+    .getByRole("combobox", { name: "Camera", exact: true })
     .selectOption("north");
   await expect(
     page.getByRole("button", { name: "Edit North saved", exact: true }),
@@ -392,7 +392,7 @@ test("changing an alert draft to counting removes sound and duration, and no ima
   const state = await mockCameras(page);
   state.images.south = false;
   await page.goto("/");
-  await page.getByRole("link", { name: "Analysis", exact: true }).click();
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: "New rule", exact: true }).click();
   await page.getByRole("radio", { name: "Dwell", exact: true }).check();
   await page
@@ -418,7 +418,7 @@ test("changing an alert draft to counting removes sound and duration, and no ima
   expect(state.saved[0].direction).toBeUndefined();
   expect(state.saved[0].count_threshold).toBeUndefined();
   await page
-    .getByRole("combobox", { name: "Analysis camera", exact: true })
+    .getByRole("combobox", { name: "Camera", exact: true })
     .selectOption("south");
   await page.getByRole("button", { name: "New rule", exact: true }).click();
   await expect(
@@ -475,7 +475,7 @@ for (const type of [
     state.zones = [structuredClone(source), structuredClone(existing)];
     await page.goto("/#analysis");
     await page
-      .getByRole("combobox", { name: "Analysis camera", exact: true })
+      .getByRole("combobox", { name: "Camera", exact: true })
       .selectOption("south");
     await expect(
       page.getByRole("button", {
@@ -609,7 +609,7 @@ test("reuse source errors can be retried and cancelled without saving anything",
   ];
   await page.goto("/#analysis");
   await page
-    .getByRole("combobox", { name: "Analysis camera", exact: true })
+    .getByRole("combobox", { name: "Camera", exact: true })
     .selectOption("south");
   state.failNorthRules = true;
   await page.getByRole("button", { name: "Reuse rule", exact: true }).click();
@@ -663,7 +663,7 @@ test("switching reuse source or target ignores late responses and never saves a 
   ];
   await page.goto("/#analysis");
   const target = page.getByRole("combobox", {
-    name: "Analysis camera",
+    name: "Camera",
     exact: true,
   });
   await target.selectOption("south");
@@ -722,7 +722,7 @@ test("analysis overview, reuse and drawing stay usable on mobile", async ({
   ];
   await page.goto("/#analysis");
   const target = page.getByRole("combobox", {
-    name: "Analysis camera",
+    name: "Camera",
     exact: true,
   });
   await expect(

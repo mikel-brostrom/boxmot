@@ -602,9 +602,9 @@ export function Cameras({
             </section>
           )}
           {(record || selected) && (
-            <section className="cal-panel" aria-label="Camera analytics setup">
+            <section className="cal-panel" aria-label="Camera rules">
               <h3>
-                Analysis for {record?.name || selected?.name || selectedId}
+                Rules for {record?.name || selected?.name || selectedId}
               </h3>
               <p>
                 Add counting or alerts, or reuse a rule from another camera.
@@ -613,7 +613,7 @@ export function Cameras({
                 className="button"
                 onClick={() => configureAnalytics(selectedId)}
               >
-                Set up analysis
+                Set up rules
               </button>
             </section>
           )}
@@ -632,7 +632,7 @@ export function Cameras({
         <h2>Camera groups</h2>
         <p>
           Organize cameras for the live view and search. Groups do not share
-          analysis rules; reuse settings from Analysis.
+          rules; reuse settings from Rules.
         </p>
         <details>
           <summary>When to use overlapping tracking</summary>

@@ -223,7 +223,7 @@ for (const type of [
     const state = await mockPlatform(page);
     await page.goto("/");
     await expect.poll(() => state.cameraPolls).toBeGreaterThan(1);
-    await page.getByRole("link", { name: "Analysis", exact: true }).click();
+    await page.getByRole("link", { name: "Rules", exact: true }).click();
     await page.getByRole("button", { name: "New rule", exact: true }).click();
     const names = {
       region_count: "Region counting",
@@ -326,7 +326,7 @@ for (const type of [
       await notification
         .getByRole("button", { name: "Dismiss notification" })
         .click();
-      await page.getByRole("link", { name: "Analysis", exact: true }).click();
+      await page.getByRole("link", { name: "Rules", exact: true }).click();
     } else {
       await expect(
         page.getByRole("checkbox", { name: "Play notification sound" }),
@@ -399,7 +399,7 @@ test("live region counts, directional totals and weighted heatmap distinguish ze
     condition_dwell_seconds: 12,
   }));
   await page.goto("/");
-  await page.getByRole("link", { name: "Analysis", exact: true }).click();
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
   const analytics = page.getByRole("region", { name: "Camera analytics" });
   await expect(analytics.getByText("Live", { exact: true })).toBeVisible();
   const queue = analytics.getByRole("row", { name: /Queue area/ });
@@ -453,7 +453,7 @@ test("changing between region and line drawings clears incompatible geometry and
 }) => {
   const state = await mockPlatform(page);
   await page.goto("/");
-  await page.getByRole("link", { name: "Analysis", exact: true }).click();
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
   await page.getByRole("button", { name: "New rule", exact: true }).click();
   await page.getByText("Edit point coordinates", { exact: true }).click();
   await page

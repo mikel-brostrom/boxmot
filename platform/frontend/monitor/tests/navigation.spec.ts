@@ -22,7 +22,7 @@ test("navigation separates daily work, setup and advanced tools", async ({
   ).toHaveText(["Live view", "Incidents", "Search"]);
   await expect(
     nav.getByRole("group", { name: "Setup" }).getByRole("link"),
-  ).toHaveText(["Cameras", "Analysis"]);
+  ).toHaveText(["Cameras", "Rules"]);
   await expect(nav.getByRole("link", { name: "Live view" })).toHaveAttribute(
     "aria-current",
     "page",
@@ -33,9 +33,9 @@ test("navigation separates daily work, setup and advanced tools", async ({
   await expect(page.getByRole("button", { name: "Live monitor" })).toHaveCount(
     0,
   );
-  await nav.getByRole("link", { name: "Analysis" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Analysis");
-  await expect(nav.locator('[aria-current="page"]')).toHaveText("Analysis");
+  await nav.getByRole("link", { name: "Rules" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Rules");
+  await expect(nav.locator('[aria-current="page"]')).toHaveText("Rules");
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
 });
 
@@ -96,9 +96,9 @@ test("mobile menu opens, closes on Escape and follows the selected workflow", as
   await expect(nav).toBeHidden();
   await expect(menu).toBeFocused();
   await page.keyboard.press("Enter");
-  await nav.getByRole("link", { name: "Analysis" }).click();
+  await nav.getByRole("link", { name: "Rules" }).click();
   await expect(nav).toBeHidden();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Analysis");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Rules");
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
   expect(
     await page.evaluate(

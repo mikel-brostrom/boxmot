@@ -645,18 +645,18 @@ test("analysis receives all-camera notifications while Live view retains its sel
     .getByLabel("Camera group", { exact: true })
     .selectOption("group:north-only");
   await nextPoll(page, state);
-  await openWorkspace(page, "Analysis");
+  await openWorkspace(page, "Rules");
   await page.getByText("Workspace details", { exact: true }).click();
   await expect(
     page.getByText("Notifications: all cameras", { exact: true }),
   ).toBeVisible();
   await expect(
     page
-      .getByRole("combobox", { name: "Analysis camera", exact: true })
+      .getByRole("combobox", { name: "Camera", exact: true })
       .locator("option"),
   ).toHaveCount(2);
   await page
-    .getByRole("combobox", { name: "Analysis camera", exact: true })
+    .getByRole("combobox", { name: "Camera", exact: true })
     .selectOption("south-gate");
   await nextPoll(page, state, "south-gate");
   state.events.push(incident("south-from-analytics", "south-gate"));

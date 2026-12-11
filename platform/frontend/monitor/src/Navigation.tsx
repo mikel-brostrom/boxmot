@@ -25,9 +25,9 @@ export const pages = {
   },
   analytics: {
     path: "analysis",
-    label: "Analysis",
+    label: "Rules",
     description:
-      "Choose a camera, then create a rule or reuse one from another camera.",
+      "Set up counting and alerts for each camera, or reuse an existing rule.",
   },
   calibration: {
     path: "calibration",
