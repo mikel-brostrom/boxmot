@@ -109,16 +109,13 @@ small {
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
   margin: 0 12px 36px;
-  color: #f5faf7;
-  font-size: 1.15rem;
-  font-weight: 650;
   text-decoration: none;
 }
 .brand-logo {
   display: block;
   flex-shrink: 0;
+  max-width: 100%;
 }
 .brand .brand-logo {
   filter: brightness(0) invert(1);
@@ -2150,14 +2147,7 @@ td {
 .auth-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 1.2rem;
-  font-weight: 700;
-  color: var(--accent);
   margin-bottom: 1.5rem;
-}
-.auth-brand span {
-  color: #243630;
 }
 .auth-card h1 {
   font-size: clamp(1.8rem, 4vw, 2.4rem);
