@@ -2254,6 +2254,7 @@ td {
   display: none;
 }
 .workspace-details {
+  margin: 0;
   position: relative;
   font-size: 0.8rem;
   color: var(--muted);
