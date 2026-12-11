@@ -242,7 +242,7 @@ def test_restart_recovers_persisted_validating_job(setup):
 
 
 def test_multiple_workers_do_not_estimate_one_job_twice(setup, monkeypatch):
-    from boxmot.engine.calibration import site_store
+    from boxmot_platform.engine.calibration import site_store
 
     create, _ = setup
     entered, release = threading.Event(), threading.Event()
@@ -341,7 +341,7 @@ def test_persisted_job_queue_refuses_overflow(setup):
 
 
 def test_jpeg_header_bound_rejects_before_pixel_decode(setup, monkeypatch):
-    from boxmot.engine.calibration import site_store
+    from boxmot_platform.engine.calibration import site_store
 
     create, _ = setup
     store, group = create()
