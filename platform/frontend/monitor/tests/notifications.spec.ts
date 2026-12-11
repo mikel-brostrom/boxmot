@@ -218,26 +218,27 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
     exact: true,
   });
   await expect(alert).toBeVisible();
+  await expect(alert).toContainText("Dwell alert — Loading area");
   await expect(alert).toContainText("South camera");
   await expect(alert).toContainText(/Person.*42/);
   await expect(alert).toContainText(/2m\s*0?5s/);
-  const thumbnail = alert.getByRole("img", {
-    name: "Alert evidence for Loading area, track 42",
-    exact: true,
-  });
-  await expect(thumbnail).toBeVisible();
-  await expect(thumbnail.locator(".incident-zone-overlay")).toHaveCount(1);
-  await expect(thumbnail.locator(".incident-track-overlay")).toHaveCount(1);
-  await page.screenshot({
+  await expect(alert.getByRole("img")).toHaveCount(0);
+  await expect(
+    alert.getByRole("button", { name: "Mark as reviewed", exact: true }),
+  ).toHaveCount(0);
+  expect(state.evidence).toEqual([]);
+  await notifications.screenshot({
     path: "/tmp/boxmot-notification-desktop.png",
-    fullPage: true,
   });
   await nextPoll(page, state, "south-gate");
   await expect(alert).toHaveCount(1);
 
   await openWorkspace(page, "Search");
   await expect(alert).toBeVisible();
+  expect(state.evidence).toEqual([]);
   await alert.getByRole("button", { name: "View alert", exact: true }).click();
+  await expect(alert).toHaveCount(0);
+  expect(state.acknowledged).toEqual([]);
   await expect(
     page.getByRole("combobox", { name: "Camera", exact: true }),
   ).toHaveValue("south-gate");
@@ -284,20 +285,99 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
   await expect(alertsLink).toHaveAccessibleDescription(
     "2 alerts need review across all cameras.",
   );
-  const beforeToastReview = state.summaryPolls;
-  await north
+  await expect(
+    north.getByRole("button", { name: "Mark as reviewed", exact: true }),
+  ).toHaveCount(0);
+  await north.getByRole("button", { name: "View alert", exact: true }).click();
+  await expect(north).toHaveCount(0);
+  expect(state.acknowledged).toEqual(["new-south"]);
+  await expect(
+    selected.getByRole("heading", {
+      name: "Dwell alert — Entrance",
+      exact: true,
+    }),
+  ).toBeVisible();
+  const beforeNorthReview = state.summaryPolls;
+  await selected
     .getByRole("button", { name: "Mark as reviewed", exact: true })
     .click();
   await expect.poll(() => state.acknowledged).toContain("new-north");
   await expect
     .poll(() => state.summaryPolls)
-    .toBeGreaterThan(beforeToastReview);
+    .toBeGreaterThan(beforeNorthReview);
   await expect(alertsLink).toHaveAccessibleDescription(
     "1 alerts need review across all cameras.",
   );
   await expect(north).toHaveCount(0);
   await nextPoll(page, state);
   await expect(notifications.getByRole("article")).toHaveCount(0);
+  expect(state.errors).toEqual([]);
+});
+
+test("occupancy notifications keep evidence in Alerts and opening does not review them", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const state = await mockIncidents(page);
+  await page.goto("/");
+  await expect.poll(() => state.polls["south-gate"]).toBeGreaterThan(0);
+  const base = incident("queue", "south-gate");
+  const event: IncidentEvent = {
+    ...base,
+    type: "occupancy",
+    zone: { ...base.zone, type: "occupancy", count_threshold: 3 },
+    track_id: null,
+    class_id: null,
+    track: null,
+    tracks: Array.from({ length: 4 }, (_, index) => ({
+      ...base.track!,
+      track_id: 42 + index,
+    })),
+    count: 4,
+    count_threshold: 3,
+  };
+  state.events.push(event);
+  await nextPoll(page, state, "south-gate");
+  const alert = page
+    .getByRole("region", { name: "Alert notifications", exact: true })
+    .getByRole("article", {
+      name: "Occupancy alert — Loading area",
+      exact: true,
+    });
+  await expect(alert).toContainText("Occupancy alert — Loading area");
+  await expect(alert).toContainText("South camera");
+  await expect(alert).toContainText(
+    "4 objects in the region at alert · threshold 3.",
+  );
+  await expect(alert.getByRole("img")).toHaveCount(0);
+  await expect(
+    alert.getByRole("button", { name: "Mark as reviewed", exact: true }),
+  ).toHaveCount(0);
+  await nextPoll(page, state, "south-gate");
+  expect(state.evidence).toEqual([]);
+  await alert.getByRole("button", { name: "View alert", exact: true }).click();
+  await expect(alert).toHaveCount(0);
+  await expect(
+    page.getByRole("combobox", { name: "Camera", exact: true }),
+  ).toHaveValue("south-gate");
+  const selected = page.getByRole("region", {
+    name: "Selected alert",
+    exact: true,
+  });
+  const evidence = selected.getByRole("img", {
+    name: "Alert evidence for Loading area, 4 objects",
+    exact: true,
+  });
+  await expect(evidence).toBeVisible();
+  await expect(evidence.locator(".incident-track-overlay")).toHaveCount(4);
+  expect(state.evidence).toContain("queue");
+  expect(state.acknowledged).toEqual([]);
+  await expect(
+    page.getByRole("link", { name: "Alerts", exact: true }),
+  ).toHaveAccessibleDescription("1 alerts need review across all cameras.");
+  await openWorkspace(page, "Live view");
+  await nextPoll(page, state, "south-gate");
+  await expect(alert).toHaveCount(0);
   expect(state.errors).toEqual([]);
 });
 
@@ -560,16 +640,21 @@ test("a burst of alerts stays bounded and links to the full inbox", async ({
     name: "Alert notifications",
     exact: true,
   });
-  await expect(notifications.getByRole("article")).toHaveCount(5);
+  await expect(notifications.getByRole("article")).toHaveCount(3);
   const more = notifications.getByRole("button", {
-    name: "More alerts are available in the alert inbox",
+    name: "More alerts in Alerts",
     exact: true,
   });
   await expect(more).toBeVisible();
-  await page.setViewportSize({ width: 760, height: 1000 });
-  await page.screenshot({
+  await page.setViewportSize({ width: 390, height: 844 });
+  const bounds = (await notifications.boundingBox())!;
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+  expect(bounds.height).toBeLessThan(844 / 2);
+  await expect(notifications.getByRole("img")).toHaveCount(0);
+  expect(state.evidence).toEqual([]);
+  await notifications.screenshot({
     path: "/tmp/boxmot-notification-mobile.png",
-    fullPage: true,
   });
   expect(
     await page.evaluate(
@@ -632,6 +717,8 @@ test("observed duration advances on the same alert and continues after acknowled
     await page.evaluate(() => (window as any).notificationSoundTest.played),
   ).toBe(played);
   await alert.getByRole("button", { name: "View alert", exact: true }).click();
+  await expect(alert).toHaveCount(0);
+  expect(state.acknowledged).toEqual([]);
   const detail = page.getByRole("region", {
     name: "Selected alert",
     exact: true,

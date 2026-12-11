@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { apiFetch } from "./auth.ts";
 import type { Camera } from "./domain";
-import { timeLabel } from "./domain";
-import { IncidentOverlay } from "./IncidentOverlay";
 import { camerasInScope, groupScopeKey } from "./groups";
 import type { CameraGroup } from "./groups";
 import { useIncidentClock } from "./incidentClock";
@@ -74,11 +72,7 @@ export function useAlertSummary(enabled: boolean, refresh: number) {
   }, [enabled, refresh]);
   return { summary, unavailable };
 }
-async function request<T>(
-  path: string,
-  signal?: AbortSignal,
-  body?: unknown,
-): Promise<T> {
+async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
@@ -88,13 +82,6 @@ async function request<T>(
     const response = await apiFetch(path, {
       signal: controller.signal,
       cache: "no-store",
-      ...(body === undefined
-        ? {}
-        : {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-          }),
     });
     if (!response.ok)
       throw new Error("The alert service is unavailable. Please try again.");
@@ -175,79 +162,31 @@ export function useAlertSound() {
   return { enabled, message, enable, disable, play };
 }
 
-function AlertEvidence({ event }: { event: IncidentEvent }) {
-  const [detail, setDetail] = useState<IncidentEvent | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
-    request<{ event: IncidentEvent }>(
-      `/api/incidents/events/${encodeURIComponent(event.id)}?camera=${encodeURIComponent(event.camera_id)}`,
-      controller.signal,
-    )
-      .then((value) => {
-        if (active) {
-          setDetail(value.event);
-          setFailed(!value.event.image);
-        }
-      })
-      .catch(() => {
-        if (active) setFailed(true);
-      })
-      .finally(() => clearTimeout(timeout));
-    return () => {
-      active = false;
-      controller.abort();
-      clearTimeout(timeout);
-    };
-  }, [event.id, event.camera_id]);
-  if (!detail?.image)
-    return (
-      <small>
-        {failed
-          ? "Evidence unavailable. Open the alert to retry."
-          : "Loading retained evidence…"}
-      </small>
-    );
-  return (
-    <svg
-      className="notification-evidence"
-      viewBox={`0 0 ${detail.width} ${detail.height}`}
-      role="img"
-      aria-label={
-        event.type === "occupancy"
-          ? `Alert evidence for ${event.zone_name}, ${event.count} objects`
-          : `Alert evidence for ${event.zone_name}, track ${event.track_id}`
-      }
-    >
-      <image href={detail.image} width={detail.width} height={detail.height} />
-      <IncidentOverlay event={detail} />
-    </svg>
-  );
-}
-
-function AlertCard({
+/** Keep live notices compact; evidence and review belong in the Alerts workspace. */
+function AlertNotification({
   alert,
   now,
   view,
   remove,
-  onReviewed,
 }: {
   alert: IncidentAlert;
   now: number;
   view: () => void;
   remove: () => void;
-  onReviewed: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const { event, cameraName } = alert;
+  const message = `${incidentTitle(event)} · ${cameraName} · ${incidentVisitDescription(event, now)}`;
   return (
     <article
       className="incident-notification"
       aria-label={incidentTitle(event)}
     >
+      <p className="notification-message" title={message}>
+        {message}
+      </p>
+      <button className="text-button" onClick={view}>
+        View alert
+      </button>
       <button
         className="notification-dismiss"
         aria-label="Dismiss notification"
@@ -255,45 +194,6 @@ function AlertCard({
       >
         ×
       </button>
-      <strong>{incidentTitle(event)}</strong>
-      <p>{incidentVisitDescription(event, now)}</p>
-      <small>
-        {cameraName} · {timeLabel(event.captured_at_unix_s)}
-      </small>
-      <AlertEvidence event={event} />
-      <div className="notification-actions">
-        <button className="button primary" onClick={view}>
-          View alert
-        </button>
-        <button
-          className="button"
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            setError("");
-            try {
-              await request(
-                `/api/incidents/events/${encodeURIComponent(event.id)}/ack`,
-                undefined,
-                { camera_id: event.camera_id },
-              );
-              onReviewed();
-              remove();
-            } catch {
-              setError("Could not mark as reviewed. Please try again.");
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? "Reviewing…" : "Mark as reviewed"}
-        </button>
-      </div>
-      {error && (
-        <p role="alert" className="notification-error">
-          {error}
-        </p>
-      )}
     </article>
   );
 }
@@ -306,7 +206,6 @@ export function Notifications({
   view,
   confirmation,
   onStatus,
-  onReviewed,
 }: {
   scope: string;
   groups: CameraGroup[];
@@ -315,7 +214,6 @@ export function Notifications({
   view: (event?: IncidentEvent) => void;
   confirmation: RegionConfirmation | null;
   onStatus: (status: NotificationStatus) => void;
-  onReviewed: () => void;
 }) {
   const deliveries = useRef(new IncidentDeliveries());
   const latestGroups = useRef(groups);
@@ -452,12 +350,14 @@ export function Notifications({
           </div>
         )}
         {alerts.items.map((alert) => (
-          <AlertCard
+          <AlertNotification
             key={notificationKey(alert.event)}
             alert={alert}
             now={now}
-            onReviewed={onReviewed}
-            view={() => view(alert.event)}
+            view={() => {
+              view(alert.event);
+              dispatch({ type: "remove", key: notificationKey(alert.event) });
+            }}
             remove={() =>
               dispatch({ type: "remove", key: notificationKey(alert.event) })
             }
@@ -471,7 +371,7 @@ export function Notifications({
               dispatch({ type: "clearMore" });
             }}
           >
-            More alerts are available in the alert inbox
+            More alerts in Alerts
           </button>
         )}
       </section>

@@ -998,17 +998,19 @@ transition. The retained image and original trigger metadata remain immutable.
 Older alerts without continued observations show their duration **at alert**;
 the dashboard does not estimate an unrecorded stay from the current clock.
 
-New alerts also appear as notification cards while another monitor workspace
-is open. Each card identifies the rule, trigger, camera and time, and shows its
-retained evidence. Cards offer **View alert** and **Mark as reviewed** actions.
-Opening a card selects its camera and retained evidence in **Alerts**.
+New alerts also appear as compact text notifications while another monitor
+workspace is open. Each notification identifies the rule, camera and observed
+condition. **View alert** clears the notification and opens its camera and exact
+event in **Alerts**, where retained evidence, full details and **Mark as reviewed**
+are available. Evidence loads when you open the alert.
 Notifications follow the selected camera group in **Live view** and **Search**.
 In **Rules**, **Alerts**, **Cameras** and **Calibration**, notifications
 cover all cameras and the dashboard labels that scope. Initial loading does not replay
 the existing inbox as alerts; polling and workspace navigation do not repeat
-an already displayed alert. Dismissing a card leaves the alert needing review
-in the inbox. Up to five cards are shown; a link opens the inbox when more
-alerts arrive.
+an already displayed alert. Opening or dismissing a notification leaves the alert
+needing review in the inbox. Notifications remain until opened, dismissed or
+reviewed, subject to camera scope and the display limit. Up to three are shown;
+**More alerts in Alerts** opens the inbox when more alerts arrive.
 
 Sound is optional per region and off by default. Select **Enable alert sound**
 to allow chimes in the current browser page, then enable sound on the regions

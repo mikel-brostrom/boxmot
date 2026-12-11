@@ -29,7 +29,7 @@ test("initial history is silent; new visits deliver once, acknowledged visits st
   );
 });
 
-test("displayed visits refresh without redelivery, duplicate cards or changed trigger evidence", () => {
+test("displayed visits refresh without redelivery, duplicate notifications or changed trigger evidence", () => {
   const deliveries = new IncidentDeliveries();
   deliveries.receive("north", []);
   const original = {
@@ -91,6 +91,37 @@ test("displayed visits refresh without redelivery, duplicate cards or changed tr
     ],
   });
   assert.equal(acknowledged.items.length, 0);
+});
+
+test("bursts retain three notifications and keep overflow available after dismissal", () => {
+  const alerts = Array.from({ length: 5 }, (_, index) => ({
+    event: { ...event(`visit-${index}`), camera_id: "north" },
+    cameraName: "North camera",
+  }));
+  const state = alertsReducer(
+    { items: [], more: false },
+    { type: "receive", fresh: alerts, latest: alerts },
+  );
+  assert.deepEqual(
+    state.items.map(({ event }) => event.id),
+    ["visit-2", "visit-3", "visit-4"],
+  );
+  assert.equal(state.more, true);
+  const dismissed = alertsReducer(state, {
+    type: "remove",
+    key: "north/visit-4",
+  });
+  const refreshed = alertsReducer(dismissed, {
+    type: "receive",
+    fresh: [],
+    latest: alerts,
+  });
+  assert.deepEqual(
+    refreshed.items.map(({ event }) => event.id),
+    ["visit-2", "visit-3"],
+  );
+  assert.equal(refreshed.more, true);
+  assert.equal(alertsReducer(refreshed, { type: "clearMore" }).more, false);
 });
 
 test("camera scope changes retain included history and silently baseline newly included cameras", () => {

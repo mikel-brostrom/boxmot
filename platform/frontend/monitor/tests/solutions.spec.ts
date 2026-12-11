@@ -329,9 +329,17 @@ for (const type of [
         exact: true,
       });
       await expect(notification).toBeVisible();
-      await expect(notification.locator(".incident-track-overlay")).toHaveCount(
-        type === "occupancy" ? 32 : 1,
-      );
+      await expect(notification).toContainText(title);
+      await expect(notification.getByRole("img")).toHaveCount(0);
+      await expect(
+        notification.getByRole("button", { name: "View alert", exact: true }),
+      ).toBeVisible();
+      await expect(
+        notification.getByRole("button", {
+          name: "Mark as reviewed",
+          exact: true,
+        }),
+      ).toHaveCount(0);
       await notification
         .getByRole("button", { name: "Dismiss notification" })
         .click();

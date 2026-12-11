@@ -3,11 +3,11 @@
   right: 24px;
   bottom: 24px;
   z-index: 120;
-  width: min(390px, calc(100vw - 32px));
-  max-height: 80vh;
+  width: min(560px, calc(100vw - 32px));
+  max-height: 50vh;
   overflow-y: auto;
   display: grid;
-  gap: 12px;
+  gap: 8px;
   pointer-events: none;
 }
 .notifications > * {
@@ -16,30 +16,44 @@
 .incident-notification,
 .region-confirmation {
   position: relative;
-  padding: 18px;
   border: 1px solid #d6e2de;
-  border-radius: 12px;
+  border-radius: 8px;
   background: #fff;
   box-shadow: 0 8px 32px #142c2429;
 }
 .incident-notification {
-  border-left: 4px solid #bd7d1b;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 28px;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-left: 3px solid #bd7d1b;
 }
-.incident-notification strong,
+.notification-message {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.incident-notification .text-button {
+  min-height: 32px;
+  white-space: nowrap;
+}
+.incident-notification .notification-dismiss {
+  position: static;
+}
 .region-confirmation strong {
   display: block;
   padding-right: 22px;
   color: #192e27;
 }
-.incident-notification p,
 .region-confirmation p {
   margin: 8px 0;
   font-size: 13px;
-}
-.incident-notification small {
-  display: block;
-  color: #586a63;
-  font-size: 12px;
 }
 .notification-dismiss {
   position: absolute;
@@ -57,24 +71,9 @@
 .notification-dismiss:hover {
   background: #edf3ef;
 }
-.notification-evidence {
-  display: block;
-  width: 100%;
-  max-height: 150px;
-  margin-top: 12px;
-  border-radius: 6px;
-  background: #17241f;
-}
-.notification-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
-}
-.notification-error {
-  color: #9c322b;
-}
 .region-confirmation {
+  padding: 18px;
+  border-radius: 12px;
   border-left: 4px solid #3c8767;
 }
 .notification-sound-controls {
@@ -95,6 +94,5 @@
   .notifications {
     bottom: 12px;
     right: 12px;
-    max-height: 65vh;
   }
 }

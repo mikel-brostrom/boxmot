@@ -540,7 +540,6 @@ function App() {
         sound={sound}
         confirmation={confirmation}
         onStatus={setNotificationStatus}
-        onReviewed={refreshAlerts}
         view={(event) => {
           setFocusIncident(
             event

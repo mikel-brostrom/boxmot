@@ -13,7 +13,7 @@ export type AlertAction =
 export const notificationKey = (event: IncidentEvent) =>
   `${event.camera_id}/${event.id}`;
 
-/** Refresh displayed visits while only newly delivered visits create cards. */
+/** Refresh displayed visits while only newly delivered visits create notices. */
 export function alertsReducer(
   state: AlertState,
   action: AlertAction,
@@ -56,7 +56,7 @@ export function alertsReducer(
       (alert) => !existing.has(notificationKey(alert.event)),
     ),
   ];
-  return { items: items.slice(-5), more: state.more || items.length > 5 };
+  return { items: items.slice(-3), more: state.more || items.length > 3 };
 }
 
 /** Remember deliveries across page navigation; a camera's first poll is silent. */
