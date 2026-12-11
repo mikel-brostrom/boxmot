@@ -1,10 +1,17 @@
 # Continuous cameras on Kubernetes
 
-`boxmot stream` runs one network camera with embedded attribute extraction,
-shared model serving, and PostgreSQL. The Helm chart in `deploy/helm/boxmot`
-generates one worker and output-maintenance job per camera, with optional vLLM
-and local PostgreSQL. It saves JSON metadata only. The finite `boxmot track`
-workflow remains available for files and previews.
+`boxmot-platform stream` runs one network camera with embedded attribute extraction,
+shared model serving, and PostgreSQL. The Helm chart in `platform/deploy/helm/boxmot`
+generates one worker and output-maintenance job per camera, with optional vLLM,
+local PostgreSQL and a dashboard. Workers export JSON metadata; the optional
+dashboard archive also retains sampled images and successful analysis crops.
+The finite `boxmot track` workflow remains available for files and previews.
+
+These services are part of the AGPL-3.0-or-later online platform. The PyPI
+wheel and source distribution contain the Apache-2.0 library and local CLI;
+deploy the platform images built from this repository, or use an
+[editable source checkout](../getting-started/installation.md#online-platform).
+Use `--group platform` to install the separate platform package from this workspace.
 
 Helm is the supported deployment path for Minikube, AKS and EKS. Compose and
 Kustomize manifests have been retired. Existing installations keep their data;
@@ -25,7 +32,7 @@ inside this same container.
 1. The network camera supplies frames to the detector and tracker, which produce boxes and track IDs. The worker writes frame metadata directly to `tracks-*.jsonl` on its output volume.
 2. The worker samples eligible tracks, encodes crops, and persists bounded attribute jobs in PostgreSQL. Sampling and these database writes occur on the tracking path.
 3. The background attribute worker claims jobs and sends crops with a prompt/schema to shared vLLM. It validates and persists the returned attributes; vLLM does not connect to PostgreSQL. Attribute requests have their own cadence, independent of tracking FPS.
-4. The exporter reads durable outcome events from PostgreSQL, writes and synchronizes `attributes-*.jsonl`, then acknowledges the events. Consumers deduplicate replayed results by `event_id`. Temporary crop bytes are removed on completion or cancellation.
+4. Successful attribute results and their retained input crops commit atomically in PostgreSQL when the dashboard archive is enabled. Retention limits can evict crops immediately; database failures roll back the result, crop retention and removal of queued work together. The exporter synchronizes `attributes-*.jsonl` before acknowledging durable result events. Consumers deduplicate replayed results by `event_id`.
 5. Scheduled maintenance pods clean database history and camera output files. Output maintenance can export abandoned outcomes while holding camera ownership. Completed outcomes survive restarts; abandoned inference jobs are cancelled with explicit events.
 
 With **N active cameras**, bundled vLLM, and bundled PostgreSQL, there are
@@ -38,7 +45,7 @@ are separate Kubernetes resources, not additional pods.
 ## Requirements
 
 - Kubernetes, `kubectl`, Helm with OCI registry support, and a registry accessible to the nodes.
-- PostgreSQL 16 or newer, reachable from camera and maintenance pods. Use the optional bundled database for local validation, and an externally managed database for production.
+- PostgreSQL 16 or newer, reachable from camera, monitor and maintenance pods. Use the optional bundled database for local validation, and an externally managed database for production.
 - RWX output storage with durable file and directory `fsync` and atomic rename; RWO model caches. The single-node Minikube example uses RWO outputs.
 - Network routes from pods to cameras and the model server, plus model-repository access during preparation.
 - Images from this implementation, pinned by digest. Older BoxMOT images may not contain `stream`.
@@ -55,7 +62,7 @@ Build the camera image from the code you intend to deploy. Replace the registry
 and candidate tag, then record the resulting digest:
 
 ```bash
-docker buildx build -f docker/Dockerfile --target cli-cpu \
+docker buildx build -f platform/docker/Dockerfile --target cli-cpu \
   -t registry.example.com/boxmot:stream-candidate --push .
 docker buildx imagetools inspect registry.example.com/boxmot:stream-candidate
 ```
@@ -136,15 +143,15 @@ memory and disk for the cluster, downloaded weights and retained metadata.
 ```bash
 minikube start -p boxmot-helm --cpus 8 --memory 10240
 kubectl create namespace boxmot-helm
-cp deploy/helm/examples/minikube.yaml environment.yaml
+cp platform/deploy/helm/examples/minikube.yaml environment.yaml
 ```
 
 The Minikube example reads its credentials from one Secret, `boxmot-local`.
-Create an ignored local `.env` from the root `.env.example`, preserving an
+Create an ignored local `.env` from the `platform/.env.example`, preserving an
 existing file:
 
 ```bash
-cp -n .env.example .env
+cp -n platform/.env.example .env
 chmod 600 .env
 ```
 
@@ -162,15 +169,22 @@ itself; this command imports it into the Secret. Each container receives only
 the keys it needs. In production, use a secret manager to supply the referenced
 Kubernetes Secrets.
 
+Keep retention limits in Helm values, not `.env`: they are non-secret policy,
+and the workers and maintenance Jobs must receive the same settings. The
+`platform/deploy/helm/examples/retention.yaml` overlay documents time and byte budgets
+for frames, completed analysis crops, exported JSONL and database results.
+Pass it with `-f` when installing or upgrading; importing the Secret alone does
+not apply retention changes.
+
 ```bash
 kubectl -n boxmot-helm create secret generic boxmot-local \
   --from-env-file=.env --dry-run=client -o yaml | \
   kubectl -n boxmot-helm apply --server-side --field-manager=boxmot-local-env -f -
-helm lint deploy/helm/boxmot -f environment.yaml -f release-images.yaml
-helm template boxmot deploy/helm/boxmot --namespace boxmot-helm \
+helm lint platform/deploy/helm/boxmot -f environment.yaml -f release-images.yaml
+helm template boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml > /tmp/boxmot-helm.yaml
 kubectl -n boxmot-helm apply --dry-run=server -f /tmp/boxmot-helm.yaml
-helm upgrade --install boxmot deploy/helm/boxmot --namespace boxmot-helm \
+helm upgrade --install boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml --wait --timeout 30m
 kubectl -n boxmot-helm rollout status deployment/boxmot-camera-01 --timeout=1800s
 ```
@@ -180,7 +194,7 @@ environment until restarted; increment `secretRevision` in `environment.yaml`
 and run the Helm upgrade again. This is credential injection, not a database
 password-rotation procedure.
 
-An existing schema version 1 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
+An existing schema version 1–6 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
 before camera clients start. A new database initializes automatically. The
 PostgreSQL role must be able to create the `boxmot_attributes` schema and
 read/write its tables and sequences.
@@ -191,6 +205,10 @@ the cluster before using it here. The CPU integration harness supplies its own
 bundled fixture camera for repeatable validation.
 
 ## Configure cameras and dependencies
+
+Choose one camera owner: the Helm `cameras` map below, or the optional
+[camera registry](#register-cameras-in-the-platform). The chart rejects combining
+both modes.
 
 Camera map keys are stable IDs, using lowercase DNS labels of at most 20
 characters. Release names or `fullnameOverride` must be DNS labels of at most
@@ -331,7 +349,15 @@ Camera, vLLM, PostgreSQL and maintenance each accept independent `resources`,
 mounted. Create or reference accounts and add provider annotations/labels as
 needed; cloud identity associations and permissions are provisioned separately.
 
-Start an AKS or EKS environment from `deploy/helm/examples/aks.yaml` or
+Size PostgreSQL for image writes and dashboard reads as well as attribute jobs.
+A local synthetic pressure run with eight cameras at five sampled frames per
+second each exhausted a 256 MiB PostgreSQL container limit (`OOMKilled`). The
+Minikube example now requests 256 MiB and permits 512 MiB. The
+[validation record](https://github.com/mikel-brostrom/boxmot/blob/master/platform/deploy/kubernetes/VALIDATION.md)
+records the follow-up with a 512 MiB limit. These fixture results do not establish
+production capacity; measure your image sizes, retention and query workload.
+
+Start an AKS or EKS environment from `platform/deploy/helm/examples/aks.yaml` or
 `eks.yaml`, replacing the referenced storage and Secrets with provisioned
 resources. Those examples use an external PostgreSQL URL and existing RWX
 output claims. Set up node pools, CSI drivers, managed database backups, TLS,
@@ -347,7 +373,7 @@ Remote cameras need a reachable private route or an appropriately secured
 publisher; a laptop's device path cannot be mounted into a cloud node.
 
 GPU serving and GPU tracking are independent. Add
-`deploy/helm/examples/gpu-vllm.yaml` after your environment values and supply a
+`platform/deploy/helm/examples/gpu-vllm.yaml` after your environment values and supply a
 compatible CUDA `vllm.image` digest to keep camera tracking on CPU while vLLM
 requests one GPU. For GPU tracking, use a `cli-gpu` BoxMOT image, set the camera's
 `config.tracking.device: "0"`, and add `nvidia.com/gpu: 1` to that camera's
@@ -419,11 +445,18 @@ and credentials are not in the chart.
 
 ## Upgrade the schema and install
 
-Schema version 2 preserves version 1 runs, crops and outcomes. New databases
-initialize automatically; an existing version 1 database requires an explicit
-upgrade. Helm never runs migrations as an install/upgrade hook.
+Schema version 7 adds camera zones, dwell rules, incident snapshots and
+acknowledgement records to the same PostgreSQL database. Version 6 introduced
+camera registration, controller ownership and independent group modes. The additive
+upgrade preserves runs, outcomes, sampled frames/crops, calibration and registry records.
+New databases initialize automatically; existing version 1, 2, 3, 4, 5 or 6 databases
+need an explicit additive upgrade before updated clients start, even when
+incidents, registration and association are disabled. Existing groups retain overlapping mode
+and their saved calibration. Helm never runs
+migrations as an install/upgrade hook. The SQL upgrade does not import prior
+filesystem preview archives.
 
-1. Stop every attribute client using this database, including finite `track` jobs and other releases. Suspend camera Deployments and maintenance schedules first. Suspending a CronJob does not stop a Job already running; wait for those Jobs and camera pods to finish.
+1. Stop every database client, including finite `track` jobs, the dashboard, association service and other releases. Suspend camera Deployments and maintenance schedules first. Suspending a CronJob does not stop a Job already running; wait for those Jobs and camera pods to finish.
 2. Back up PostgreSQL using your managed database's backup procedure or `pg_dump`. Verify the backup is restorable before proceeding.
 3. Enable the one-off migration with a unique operation ID and wait for completion.
 4. Archive its logs, disable migration, and restore the camera/maintenance settings.
@@ -433,9 +466,12 @@ for every phase. Explicitly suspend any additional camera with a per-camera
 `suspend: false` override as well:
 
 ```bash
-helm upgrade --install boxmot deploy/helm/boxmot --namespace boxmot-helm \
+helm upgrade --install boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml \
-  --set cameraDefaults.suspend=true --set maintenance.suspend=true
+  --set cameraDefaults.suspend=true --set maintenance.suspend=true \
+  --set dashboard.calibration.enabled=false --set dashboard.incidents.enabled=false \
+  --set dashboard.enabled=false \
+  --set association.enabled=false
 kubectl -n boxmot-helm get pods,jobs
 ```
 
@@ -446,28 +482,42 @@ outside the cluster and protect them as application data:
 umask 077
 kubectl -n boxmot-helm exec deployment/boxmot-postgres -- \
   pg_dump -U boxmot -d boxmot --format=custom > boxmot-before-upgrade.dump
-helm upgrade boxmot deploy/helm/boxmot --namespace boxmot-helm \
+helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml \
   --set cameraDefaults.suspend=true --set maintenance.suspend=true \
-  --set migration.enabled=true --set-string migration.id=v2-001
+  --set dashboard.calibration.enabled=false --set dashboard.incidents.enabled=false \
+  --set dashboard.enabled=false \
+  --set association.enabled=false \
+  --set migration.enabled=true --set-string migration.id=v7-001
 kubectl -n boxmot-helm wait --for=condition=complete \
-  job/boxmot-db-upgrade-v2-001 --timeout=900s
-kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v2-001 > schema-upgrade.log
-helm upgrade boxmot deploy/helm/boxmot --namespace boxmot-helm \
+  job/boxmot-db-upgrade-v7-001 --timeout=900s
+kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v7-001 > schema-upgrade.log
+helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml \
   --set migration.enabled=false --wait --timeout 30m
 ```
 
 The chart rejects migration mode if any configured camera or maintenance
-schedule is not suspended. This validates desired configuration; it cannot
-prove other clients have stopped. The Job runs `boxmot stream-db upgrade`, which
+schedule is not suspended, or the dashboard or association service is enabled.
+For registry-managed cameras, first disable every registered camera and wait for
+its pods to stop. Set `maintenance.suspend=true` while the controller is still
+running, and verify that it has suspended every generated output CronJob and
+that previous Jobs have finished. Then set `cameraRegistry.suspend=true` and
+disable the dashboard, calibration, incidents and association services before enabling the
+migration Job. Keep `cameraDefaults.suspend=false` in registry mode; desired
+camera state lives in the registry. Resume the controller before re-enabling
+individual cameras after the upgrade.
+Include your normal calibration, incidents and association overlays again when restoring
+the deployment. This validates desired
+configuration; it cannot prove other clients have stopped. The Job runs
+`boxmot-platform stream-db upgrade`, which
 is idempotent, with a fifteen-minute deadline. SQL statements allow ten minutes
 and lock acquisition thirty seconds. Plan larger histories explicitly; use a
 new migration ID for each operation so immutable Job templates do not block it.
 
 Keep the previous chart, values and image digests for rollback. `helm rollback`
 restores Kubernetes configuration; it cannot reverse a database migration.
-Version 1 clients reject version 2 and need their matching database backup
+Version 1–6 clients reject version 7 and need their matching database backup
 restored before application rollback. Releases supporting the same schema can
 retain the database. Avoid automatic rollback during an explicit migration.
 
@@ -477,7 +527,7 @@ The repository no longer ships Compose or Kustomize manifests, launchers or CI
 jobs. Dockerfiles remain for building the images Helm runs and for standalone
 finite tracking jobs. Removing source files does not stop any existing
 containers or delete Docker volumes, Kubernetes resources or database records.
-The historical [Kubernetes validation record](https://github.com/mikel-brostrom/boxmot/blob/master/deploy/kubernetes/VALIDATION.md)
+The historical [Kubernetes validation record](https://github.com/mikel-brostrom/boxmot/blob/master/platform/deploy/kubernetes/VALIDATION.md)
 remains available as evidence for its recorded revision.
 
 1. Record the old source revision, camera IDs, image/model identities, database URL Secret, output/model locations and retention policy. Preserve the old manifests outside the new checkout for recovery.
@@ -540,6 +590,752 @@ committed results. A twenty-second watchdog bounds application shutdown; pod
 termination grace is thirty seconds. If cleanup cannot finish, unacknowledged
 events remain in PostgreSQL for the next owner or maintenance.
 
+## Monitor and Investigate
+
+The optional React/TypeScript dashboard runs inside the Helm deployment.
+**Monitor** shows a camera grid, selectable tracking boxes, an object list and
+one shared inspector. **Investigate** searches retained observations by camera,
+time, class ID, keywords, or an attribute key/value. Both retain the selected
+camera/session/generation/track identity. Equal track IDs across cameras or
+sessions do not identify the same object. Optional [cross-camera association](#cross-camera-association)
+adds a separate global ID and links to retained camera-track sightings in the
+inspector; the selected local identity remains explicit.
+
+Use **Camera group** to choose **All cameras**, a named group or **Ungrouped
+cameras** when available. Groups are the same saved camera sets used by the
+[Calibration workspace](#camera-calibration). The choice carries between Monitor
+and Investigate until you reload, limiting cameras, object history, search and
+linked sightings to that scope. Changing groups clears the selected object and
+search results so each area can be checked separately.
+
+The group badge shows **Calibrated**, **Not calibrated** or **Invalidated**.
+When calibration editing is enabled, choose **Calibrate group** to open that
+group's workspace directly. Selecting a viewing
+group does not start or stop camera workers or activate a calibration.
+Saved groups remain available when calibration editing
+is disabled; a group appears only when all its cameras are configured in this
+dashboard. **Ungrouped cameras** contains configured cameras outside those visible
+groups.
+
+Build and publish an updated `cli-cpu` or `cli-gpu` image using
+`platform/docker/Dockerfile` as described above. Its Node build stage adds the UI
+to the platform image alongside the source checkout. Keep your existing
+environment values, Secret references,
+and immutable image digest, and add the monitor overlay to the upgrade:
+
+```bash
+helm upgrade --install boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
+  -f platform/deploy/helm/examples/minikube.yaml \
+  -f platform/deploy/helm/examples/monitor.yaml \
+  --set-string image="$CAMERA_IMAGE"
+kubectl --namespace boxmot-helm port-forward service/boxmot-monitor 8090:80
+```
+
+Open `http://localhost:8090`. Substitute your environment's existing values file
+for `minikube.yaml`. The chart exposes a ClusterIP service, without an Ingress or
+public load balancer. The gateway receives the database URL through the existing
+database Secret and reads evidence directly from PostgreSQL using read-only
+connections. It receives no camera source credentials and contacts only the
+configured camera services' health and transient live-frame endpoints. Database URLs are never sent to
+the browser. All enabled workspaces and their read/write APIs are open without
+operator tokens, including camera registration, calibration and incidents.
+If you have additional ingress policies, permit
+monitor-to-camera
+TCP 8080 traffic and monitor-to-PostgreSQL TCP 5432 traffic. Camera services
+retain unready endpoints for health reporting. Retained images, crops, attributes,
+search and playback remain accessible when a camera worker is stopped; only live
+health and live tracking imagery depend on that worker. A database outage returns a controlled unavailable
+response without exposing connection details.
+
+Enabling `dashboard.enabled` enables sampled previews for each camera. Per-camera
+`config.preview` overrides `dashboard.preview`, including `enabled: false`.
+The default archive records at most **one processed frame per second**, keeping
+up to **1,800 frames**, **one hour**, or **128 MiB of image/metadata payloads**,
+whichever limit is reached first. At 1 FPS, the default frame count allows about
+30 minutes; the retention overlay raises it to 3,600 for a one-hour target.
+JPEG encoding and storage use a bounded background queue; overload drops preview
+work instead of waiting in the tracker.
+Inspect `/api/cameras` for archive drops/failures and camera health.
+
+Samples contain the exact image, original geometry and timestamp from the same
+tracking update. The shared timeline chooses the latest retained sample at or
+before the requested wall time for each camera; it does not interpolate across
+gaps. Capture receipt time is not sensor exposure time, so cross-camera playback
+can have source/network skew. This is **sampled image playback**, not full-rate
+video or audio recording. Preview sampling may reduce tracking throughput;
+measure the deployed FPS again after enabling it.
+
+Attributes appear only at or after the latest source timestamp in their batch.
+The inspector separates observation time from result completion time, keeps
+unknown values distinct from `false`, and exposes model/provenance in Diagnostics.
+An exact supporting source image is available only when that frame was sampled
+and remains retained. **View analysis crops** independently retrieves the exact
+JPEG input crops retained after a successful analysis, including when the full
+source frame was never sampled or has expired. Crop storage defaults to one day
+from its retention timestamp and 128 MiB per camera; either limit can remove
+evidence sooner. The retention timestamp is recorded in the same PostgreSQL
+transaction as the successful result and exact input JPEGs. Image evidence uses
+`boxmot_attributes.frames` and `boxmot_attributes.retained_crops`, separately from
+temporary inference jobs and their queued crops. Previously completed crops cannot be
+recovered retroactively. The inspector reports unavailable evidence explicitly.
+Search returns a matching observation per camera-local track, with a maximum of
+250 results per camera and 500 across cameras; narrow filters if results are truncated.
+
+PostgreSQL owns all dashboard evidence and the canonical attribute events; there
+is no separate event index or per-camera image database on output PVCs. The
+gateway associates events with sampled tracks by camera, session, generation,
+track and source time. Event and image retention are independent: an attribute
+event can expire before its crop, and longer crop retention does not extend
+sampled playback. The inspector needs retained observations and attribute source
+metadata to locate an analysis crop.
+
+Sampled full frames use a bounded background queue and remain best-effort;
+overload, abrupt termination or storage failure can lose a sample. Check the
+worker's preview `committed`, `dropped` and `failures` counters in `/api/cameras`.
+Successful result/crop persistence is atomic, subject to immediate age/size
+eviction, and does not use that preview queue. Evidence cleanup runs on writes,
+policy application and the database maintenance schedule. Persisted per-camera
+policies allow maintenance to clean stopped cameras too; reads exclude expired
+images even between cleanup runs. PostgreSQL reuses freed space rather than
+immediately shrinking files; allow headroom for database allocation, indexes and WAL.
+
+For local UI development, use Node 22.12+ and an
+[editable platform checkout](../getting-started/installation.md#online-platform):
+
+```bash
+cd platform/frontend/monitor
+npm ci
+npm run build
+cd ../..
+# Set BOXMOT_ATTRIBUTES_DATABASE_URL to the deployment database through your
+# local secret provider before starting the gateway.
+uv run --no-sync python -m boxmot_platform.engine.cli monitor --config monitor.yaml \
+  --database-url-env BOXMOT_ATTRIBUTES_DATABASE_URL
+```
+
+The configuration contains only internal camera origins, for example:
+
+```yaml
+cameras:
+  camera-01: http://127.0.0.1:8080
+```
+
+Set `live.enabled: true` on the monitor and workers for transient live imagery;
+set `preview.enabled: true` on workers for retained playback. `npm run dev` in
+`platform/frontend/monitor` proxies `/api` to the local monitor on port 8090. Run
+`npm test` for identity/geometry contracts and `npm run test:browser` for the
+synthetic fixture workflow after `npx playwright install chromium`. Platform
+images include the built UI; PyPI wheels and source distributions do not. Browser
+tests use synthetic images with real PostgreSQL archive and gateway code; they
+need a dedicated test database but no cameras or models. Create an empty test
+database, supply its URL through your local secret provider or replace the test
+placeholders below, then run:
+
+```bash
+export BOXMOT_TEST_POSTGRES_URL='postgresql://TEST_USER:TEST_PASSWORD@127.0.0.1:5432/boxmot_monitor_test'
+cd platform/frontend/monitor
+BOXMOT_MONITOR_TEST_PORT=8091 npm run test:browser
+BOXMOT_MONITOR_TEST_PORT=8091 BOXMOT_MONITOR_TEST_REGISTRY=1 \
+  npm run test:browser -- registry-live.spec.ts
+```
+
+The fixture initializes a fresh schema and removes only its reserved camera
+records on graceful shutdown. Use a fresh database if reserved fixture IDs already
+exist. The second command exercises registration against the real gateway and
+PostgreSQL without Kubernetes provisioning. Port 8091 avoids a local dashboard
+already using port 8090.
+
+## Incident rules and analytics
+
+Use **Analytics** to choose a camera, apply a counting or alert method, draw its
+region or line, and review live activity. Use **Incidents** to inspect and
+acknowledge retained trigger evidence. Each camera keeps its own rules and
+counts. Rules run in its worker using existing observed tracks; they require no
+floor calibration, cross-camera association or attribute-model result.
+
+| Rule | Behavior | Example |
+| --- | --- | --- |
+| Region counting | Counts observed objects inside a region without creating incidents. | Monitor the number of people in a lobby. |
+| Dwell | One tracked object stays inside a region for the configured duration. | A person remains at an entrance for 30 seconds. |
+| Region entry | An observed centroid moves from outside to inside. | A person enters a restricted area. |
+| Region exit | An observed centroid moves from inside to outside. | A vehicle leaves a loading bay. |
+| Line crossing | A centroid crosses the finite drawn line in an allowed direction. | Count passage through a doorway and alert on reverse travel. |
+| Occupancy | The observed count meets or exceeds a threshold for the configured hold time. | At least five people remain in a waiting area for ten seconds. |
+
+Occupancy and dwell rules can be combined for queues: occupancy monitors the
+number waiting, while dwell alerts on an individual staying too long. Use the
+detector's vehicle class IDs for a loading or parking region. These rules
+measure observed presence in the drawn area.
+
+Upgrade existing databases to [schema version 7](#upgrade-the-schema-and-install)
+first. Layer the incident example onto your existing camera and image settings:
+
+```bash
+helm upgrade --install boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
+  -f environment.yaml -f release-images.yaml \
+  -f platform/deploy/helm/examples/incidents.yaml
+```
+
+The overlay enables the monitor workspace, retained preview frames for drawing,
+and rule evaluation on cameras. Each camera keeps these independent incident
+limits:
+
+```yaml
+cameraDefaults:
+  config:
+    incidents:
+      enabled: true
+      max_gap_s: 2
+      retention_seconds: 604800
+      max_events: 1000
+      max_bytes: 134217728
+      width: 1280
+```
+
+Override `cameras.<id>.config.incidents` to tune a single camera; registered
+cameras inherit `cameraDefaults`. `dashboard.incidents.enabled` controls the
+workspace separately from worker evaluation. Disabling the workspace alone
+does not stop enabled camera rules. The enabled workspace and incident APIs
+are available directly without a token.
+
+1. Open **Analytics** and choose a camera to load its retained frame and rules.
+   This camera selector includes every camera in the deployment, independently
+   of Monitor's viewing group. You can also use **Configure analytics** from a
+   selected camera in **Cameras**.
+2. Select **Region counting**, **Line crossing**, or another method. Draw a
+   polygon, or two endpoints for a counting line.
+   Give the rule a name and select detector class IDs, such as `0` for people
+   with the default detector. Set its duration, count threshold or direction as
+   appropriate. Alert-producing methods can optionally play a notification sound.
+3. Choose **Save rule** to apply it to the selected camera. A confirmation
+   describes the saved rule and camera. Switch cameras to configure another
+   view; each has independent drawings, settings and live results.
+   Geometry uses normalized image coordinates, so a change in display
+   resolution does not move it.
+4. Review counts and activity in **Analytics**. Region counting has no duration
+   threshold and creates no incidents. For alert-producing methods, open
+   **Incidents**, choose the camera, and select its inbox entry to inspect the retained snapshot,
+   rule and trigger metadata. Occupancy evidence describes the aggregate count
+   and highlights up to 32 contributing tracks.
+5. Choose **Acknowledge incident**. Acknowledgement records
+   review state; it does not extend retention.
+
+Disabled or offline cameras can have saved rules. Drawing requires a retained
+camera frame; enable tracking in **Cameras** to capture one if none is available.
+Saved rules run when camera tracking and incident processing are enabled. Missing
+live measurements are shown as unavailable, rather than zero.
+
+The inbox initially shows unacknowledged incidents and refreshes every five
+seconds. Existing rules can be edited, disabled or deleted in **Analytics**. Use **Edit point
+coordinates** to enter region vertices or line endpoints with the keyboard.
+
+For dwell and occupancy incidents, the observed condition duration continues
+updating after acknowledgement. Dwell stops at the last in-region observation;
+occupancy stops at the last observation meeting its count threshold. Tracking
+interruptions stop both. Entry, exit and crossing incidents describe a single
+transition. The retained image and original trigger metadata remain immutable.
+Older incidents without continued observations show their duration **at alert**;
+the dashboard does not estimate an unrecorded stay from the current clock.
+
+New incidents also appear as notification cards while another monitor workspace
+is open. Each card identifies the rule, trigger, camera and time, and shows its
+retained evidence. Cards offer **View incident** and **Acknowledge** actions.
+Opening a card selects its camera and retained evidence in **Incidents**.
+Notifications follow the selected camera group in **Monitor** and **Investigate**.
+In **Analytics**, **Incidents**, **Cameras** and **Calibration**, notifications
+cover all cameras and the dashboard labels that scope. Initial loading does not replay
+the existing inbox as alerts; polling and workspace navigation do not repeat
+an already displayed alert. Dismissing a card leaves the incident unacknowledged
+in the inbox. Up to five cards are shown; a link opens the inbox when more
+alerts arrive.
+
+Sound is optional per region and off by default. Select **Enable alert sound**
+to allow chimes in the current browser page, then enable sound on the regions
+that should use it. A blocked or muted chime does not hide the visual alert.
+These are in-page notifications, not operating-system
+push notifications, and require the page to remain open. Browser background
+tab throttling and the polling interval can delay their appearance.
+
+The activity panel shows each region's current and peak count, observed entries
+and exits, and mean/longest dwell among its current occupants. Line rules show
+both directional crossing totals; the selected direction controls which
+crossings create incidents. Counts cover the current tracking interval and
+reset on reconnects or tracking gaps. Editing a rule starts new statistics for
+that rule revision. Offline or stale measurements are marked unavailable.
+
+The heatmap shows centroid activity across all observed tracked classes over the
+last 60 seconds. Its 32×18 grid measures **object-seconds**, so different frame
+rates do not change the meaning of its intensity. It uses one-second buckets
+and prorates the oldest partial bucket. It counts time confirmed by consecutive
+observations, not time inferred during a tracking outage. This is activity
+density, not a count of unique visitors. Analytics remain in worker memory and
+are exposed through camera health; retained incidents remain in PostgreSQL.
+
+All region membership uses the bounding-box centroid for both axis-aligned and
+oriented boxes; polygon boundaries count as inside. Predicted-only tracks do
+not contribute. Entry and exit require consecutive observations on opposite
+sides of a boundary: an initial sighting inside is not an entry, and losing a
+track is not an exit. Line crossing requires passage across the finite segment,
+with a small deadband to suppress jitter. The editor labels sides **A** and **B**;
+the signed side of the directed endpoint 1→2 line defines A as negative and B
+as positive.
+
+Dwell emits once per continuous visit; occupancy emits once per continuous
+threshold episode. Missing detections, a gap longer than `max_gap_s`, or a camera
+reconnect reset track continuity. A new local track ID starts a new visit.
+Polygon rules accept 3–32 vertices; line rules require two distinct endpoints.
+Dwell thresholds range from 1 second to 24 hours. Occupancy accepts 1–4,096
+objects and a hold time from 0 seconds to 24 hours. Each camera supports at most
+64 rules. Camera movement requires reviewing their geometry.
+
+Evaluation considers at most 4,096 tracks and creates at most 128 incident
+payloads per frame. Two triggering frames can wait for persistence. Worker
+health reports `ignored_tracks`, `dropped`, and `failures` when these limits or
+storage outages prevent evidence from being retained. Rule refresh failures
+suspend evaluation until the rules are available again.
+
+Each event retains one JPEG from the triggering frame and its trigger metadata.
+This evidence is independent of sampled-preview retention. This milestone does
+not record video clips or deliver webhooks. Incidents, including acknowledged
+ones, expire at the configured age or are evicted oldest-first to satisfy the
+event-count and payload-byte budgets. These are maximum retention limits;
+storage pressure can remove an event sooner. Budget for PostgreSQL indexes,
+allocation and WAL in addition to the logical payload limit.
+Restarting a worker with incident processing disabled still applies its updated
+retention settings. Scheduled maintenance also removes expired evidence from
+stopped cameras.
+
+For local development, set `incidents: {enabled: true}` in the monitor YAML and
+the corresponding `incidents` policy in each stream YAML. Set
+`preview.enabled: true` on cameras to provide a frame for drawing.
+
+## Live viewing and capture latency
+
+The **Monitor** grid updates cameras independently. Live tracking images and their
+exact overlays come from a bounded in-memory worker buffer, through the monitor
+gateway; live refreshes do not write to or read images from PostgreSQL. A slow
+camera cannot hold back other tiles. Offscreen tiles and hidden browser tabs
+stop live subscriptions. Retained playback continues to use the database archive.
+
+The chart enables this path with the dashboard. Use the live overlay to also
+select conservative capture freshness settings:
+
+```bash
+helm upgrade --install boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
+  -f platform/deploy/helm/examples/minikube.yaml \
+  -f platform/deploy/helm/examples/live.yaml \
+  --set-string image="$CAMERA_IMAGE"
+```
+
+Replace the Minikube values with your existing environment values. These settings
+are independent of archive retention and sampled playback FPS:
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `dashboard.live.enabled` | `true` | Enable transient exact tracking images when the dashboard is enabled. |
+| `dashboard.live.fps` | `5` | Maximum live sampling rate per worker; viewers share encoded frames. |
+| `dashboard.live.width` | `640` | Maximum JPEG width; original tracking coordinates remain attached. |
+| `dashboard.live.max_age_s` | `2` | Expire old live images instead of presenting them as current. |
+| `cameraDefaults.config.max_frame_age_s` | `0` | Reject frames older than this decoder-receipt age before inference; zero disables rejection. |
+| `cameraDefaults.config.rtsp_transport` | `auto` | Select `auto`, `tcp` or `udp` for direct RTSP capture. |
+| `cameraDefaults.config.decoder_buffering` | `default` | Opt into `low_latency` FFmpeg demuxer buffering. |
+
+Per-camera `cameras.<id>.config.live` overrides the shared live profile. Registry
+cameras inherit `cameraDefaults`. Live JPEG sampling is bounded at 15 FPS and
+1920 pixels; increase either only after measuring encoding and network cost.
+The example selects a 0.5-second age cutoff, TCP and low-latency demuxing, while
+chart defaults preserve existing capture behavior. Lower buffering reduces
+tolerance for reordered/delayed packets. Compare decoder failures, reconnects,
+drops and tracking quality before adopting it on a lossy network. This uses the
+existing isolated OpenCV/FFmpeg decoder, not a new GStreamer dependency.
+
+The decoder already retains only the newest decoded frame. The age cutoff cannot
+remove delay accumulated inside the camera encoder, network or decoder before
+receipt. Configure camera resolution, frame rate, GOP and encoder buffering for
+the workload. Timestamp-aware Kalman prediction remains opt-in through
+`config.tracking.variable_dt: true`; it does not convert tracker lifetime buffers
+from update counts to seconds. Both live viewing and retention can consume CPU;
+measure the complete deployed workload, including attributes and all viewers.
+
+### Optional raw WebRTC video
+
+For browser video independent of tracking completion, enable the optional shared
+MediaMTX relay. The chart pins the [1.21.4 release](https://github.com/bluenviron/mediamtx/releases/tag/v1.21.4)
+by its verified multi-platform container digest. Workers register their existing
+RTSP source Secret with the relay and decode its internal RTSP path. Source
+credentials remain server-side, and the camera mapping is automatic for static
+Helm cameras and platform-registered cameras. There is one upstream stream per
+camera path; viewers share it. The relay does not transcode or generate camera
+substreams. Choose a browser-compatible source codec, typically H.264 without
+B-frames, and verify your browsers against the [MediaMTX WebRTC guidance](https://mediamtx.org/docs/features/webrtc-specific-features).
+
+Create the referenced `media-access` Secret with a randomly generated token of at
+least 32 characters through your normal Secret-management process. Do not put
+its value in Helm values. Then configure reachable media transport, for example:
+
+```yaml
+mediaRelay:
+  enabled: true
+  tokenSecret: {name: media-access, key: token}
+  additionalHosts: [192.0.2.10] # Replace with the browser-reachable node address.
+  service:
+    type: NodePort
+    udpPort: 31889
+    nodePort: 31889
+```
+
+Replace the documentation address and allow UDP 31889 through the relevant
+firewalls. NodePort and listener ports must match because MediaMTX advertises the
+listener port in ICE candidates. For a UDP LoadBalancer, select `type:
+LoadBalancer`, leave `nodePort: 0`, and advertise the load balancer's reachable
+address. ClusterIP requires browser routing into the cluster. `additionalHosts`
+must contain plain DNS names or IP addresses, without schemes or ports.
+
+HTTP ingress and `kubectl port-forward` do **not** carry WebRTC UDP. The chart does
+not provide TURN, NAT discovery or a public media gateway. Keep the existing
+authenticated reverse proxy in front of the dashboard when serving untrusted
+networks. API, internal RTSP and WHEP signaling remain on a private ClusterIP;
+the monitor proxies WHEP signaling on its own origin without exposing the relay
+token. Only the media UDP Service may be externally exposed. Optional chart
+NetworkPolicies allow workers to relay TCP 9997/8554, the monitor to TCP 8889 and
+clients to the configured UDP port. Additional cluster policies must also permit
+relay-to-camera egress and ordinary monitor-to-worker traffic. The relay uses a
+single Recreate Deployment, so a relay restart temporarily interrupts these feeds.
+Rotate its token using the Secret and increment `secretRevision` to restart clients.
+
+Raw video deliberately has **no tracking overlays**: its frames are not yet mapped
+to the tracker's source timeline. Use the exact tracking view for selectable
+boxes, and retained playback for historical evidence. Lowering a raw video tile's
+CSS dimensions does not reduce its decode or bandwidth cost. Use camera groups
+and visible tiles to bound the number of active video decoders; lower-resolution
+substream selection and multiple encoded renditions are not implemented.
+
+### Measure freshness and load
+
+Use the worker health timing quantiles and Prometheus histograms to inspect
+decoder-receipt-to-inference age, receipt-to-completion age, time between processed
+frames and processing duration. These durations use a monotonic clock. They
+exclude unknown camera encoding and network delay before decoder receipt and
+are not camera-to-screen latency. Browser delivery adds another stage; measure
+true end-to-end delay with source timestamps or an external visual timing test.
+
+Compare p50/p95/p99 timing, processing FPS, stale-frame rejects, decoded-frame
+drops, live encoding drops and resource use while increasing camera and viewer
+counts. Viewer refreshes should principally increase media delivery work. If
+viewers lower tracking FPS, check JPEG sampling/encoding, relay bandwidth and
+shared CPU limits before increasing queues. Attribute jobs and calibration jobs
+must fit the same resource budget. The implementation preserves synchronous
+track-output durability and attribute transactions; this change does not weaken
+their guarantees to improve benchmark throughput.
+
+## Register cameras in the platform
+
+The **Cameras** workspace separates registration, groups and calibration.
+Independent tracking, attributes and retained evidence need no calibration.
+Groups can organize non-overlapping cameras and show **Calibration not required**.
+Select **Overlapping** only when preparing a group for the existing geometric
+cross-camera association workflow. Non-overlapping identity handoffs remain a
+separate capability; choosing a group does not implement them.
+
+Registration is opt-in. Helm installs the dashboard, controller and an
+administrator-defined processing profile from `cameraDefaults`; PostgreSQL
+stores camera identities and desired state. The controller creates each camera's
+Deployment, Service, configuration, dedicated model/output claims and output
+retention schedule. The dashboard discovers cameras from the registry.
+
+For a new installation, add this overlay to your normal environment and immutable
+image values. Remove every inherited camera entry; `camera-01: null` removes the
+chart's default:
+
+```yaml
+cameraRegistry:
+  enabled: true
+dashboard:
+  enabled: true
+  calibration:
+    enabled: false
+cameras:
+  camera-01: null
+```
+
+Stream URLs stay in separately managed Kubernetes Secrets in the release
+namespace. Neither the registry nor its controller reads Secret values; camera
+pods receive the selected key. Do not put stream credentials in Helm values.
+The Cameras workspace and registry API are open when registration is enabled.
+
+Open the dashboard through its existing port-forward, then:
+
+1. Open **Cameras**.
+2. Register a stable ID, display name, location and stream Secret name/key. IDs are lowercase DNS labels of at most 20 characters; `monitor`, `postgres`, `vllm`, `maintenance`, `association` and `camera-registry` are reserved. The camera starts disabled.
+3. Enable the camera. Check provisioning and connection status, then inspect the retained preview, original resolution and measured processed FPS. Allow time for scheduling and first-time model preparation. A ready Deployment alone does not establish a healthy feed.
+4. Create an **Independent** group for ordinary monitoring, or an **Overlapping** group for shared floor tracking. Enable calibration separately before measuring and activating an overlapping group.
+
+The registry supports up to 64 cameras with one shared administrator-configured
+processing profile. Disable a camera to stop processing; its registration,
+volumes and retained evidence remain, subject to normal retention. Deletion is
+not exposed. Concurrent edits use revisions: reload after a conflict. Invalidate
+active calibration before changing a camera's source reference. Also invalidate
+it after moving the camera, changing optics, or replacing the feed behind the
+same Secret key; Secret contents are outside the registry's visibility.
+
+Registry mode needs a release/fullname of at most 24 characters so all generated
+resource names fit. Keep its registry scope, namespace and resource prefix
+stable. The controller records that binding and refuses a different destination
+or resources owned by another controller/release. It uses namespace-scoped RBAC;
+camera pods retain their existing unprivileged execution settings.
+
+Switching a running Helm-owned camera to registry ownership is an explicit
+operational migration. Disable and drain its old worker first, preserve its
+evidence and claims, and plan workload names and storage ownership. This release
+does not automatically adopt existing camera resources. Use a fresh release for
+evaluating registration. With registry mode disabled, Cameras displays existing
+Helm-managed feeds; their provisioning remains in deployment configuration.
+
+## Camera calibration
+
+The optional **Calibration** workspace manages fixed cameras on a shared floor
+plane. It supports manual floor landmarks, imported lens parameters, held-out
+validation, version activation, rollback, invalidation and JSON export. Camera
+tracking continues independently. The optional association service below consumes
+active versions. Calibration does not synchronize camera clocks or estimate lens
+parameters from a ChArUco board.
+
+Upgrade existing databases to schema version 7 using the procedure above, and
+build an image containing the calibration UI and backend:
+
+```bash
+helm upgrade --install boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
+  -f environment.yaml -f release-images.yaml \
+  -f platform/deploy/helm/examples/calibration.yaml \
+  --wait --timeout 30m
+kubectl -n boxmot-helm port-forward service/boxmot-monitor 8090:80
+```
+
+Open `http://localhost:8090` and select **Calibration**. Calibration documents,
+captures and write APIs are available directly when the workspace is enabled.
+
+Create a named group for each set of fixed cameras sharing a floor coordinate
+system, such as **Lobby** and **Loading bay**. A group contains 1–16 configured
+cameras; the platform supports up to 128 groups. Select a group in Calibration
+to work on its captures, landmarks, validation reports and active version.
+Each group has independent versions and activation history, so calibrating or
+invalidating one group does not change another group's calibration.
+
+To calibrate a group:
+
+1. Choose **Create camera group**, selecting the configured cameras and a common floor coordinate system in metres. You can prepare one camera first; overlapping-camera calibration requires multiple views.
+2. Choose **Freeze latest retained frame**, select a saved capture, or **Upload JPEG** for each operating view. Import lens intrinsics and distortion coefficients with their matching image dimensions, or explicitly choose **Use image without lens correction**. Captures must match the deployed resolution and optical configuration.
+3. Mark at least four **Fit landmark** points and two independent **Check landmark** points per camera. Enter the corresponding measured floor coordinates and draw the valid floor region with **Region vertex**. Spread points over the working area; exclude stairs and raised surfaces. The editor records original image pixels, independently of preview scaling.
+4. Choose **Submit for validation**. A bounded background worker in the monitor estimates the floor homography and reports pixel and metric errors on held-out points. The camera workers remain available while it runs. Review the errors and configured acceptance thresholds before activation.
+5. Choose **Activate this version** to activate the validated group together. Fitted versions are immutable; create another draft to change them. Activating a previous validated version performs a rollback. Use **Mark calibration invalid** after a camera moves or its zoom/resolution changes. **Export version JSON** preserves the reviewed document, report and activation history.
+
+Unsaved landmark, region and lens edits remain only in the browser until
+**Submit for validation**. Changing groups, leaving the workspace or reloading
+clears those edits. Saved captures and submitted version documents remain
+available in PostgreSQL.
+
+PostgreSQL stores group names and membership alongside captures, submitted
+documents, fitted parameters and activation history. Create groups in the platform,
+not in `.env` or Helm values. Group creation and version activation do not require
+a Helm redeployment. Helm controls workspace availability and capture
+retention; `.env` does not need new non-secret calibration settings.
+Calibration capture JPEGs have an independent lifetime per capture and a shared
+logical-byte budget per camera group:
+
+```yaml
+dashboard:
+  enabled: true
+  calibration:
+    enabled: true
+    captureRetentionSeconds: 86400
+    captureMaxBytes: 67108864
+```
+
+Either budget can expire images before a draft is completed. Fitted parameters
+and activation history survive image cleanup. These are payload budgets, not
+PostgreSQL/PVC allocation limits; reserve headroom for indexes and WAL. The
+initial implementation runs its bounded validation worker in the monitor
+Deployment, with the existing `dashboard.resources` limits.
+
+For local monitor development, the equivalent optional configuration is:
+
+```yaml
+cameras:
+  camera-01: http://127.0.0.1:8080
+calibration:
+  enabled: true
+  capture_retention_seconds: 86400
+  capture_max_bytes: 67108864
+```
+
+Start the monitor with `boxmot-platform monitor --config monitor.yaml`.
+
+### Calibration quality and commissioning
+
+Start with two cameras and validate geometry, timing and identity behavior before
+adding cameras or increasing publication rates:
+
+1. **Measure one shared floor coordinate system.** Use the same origin, axis
+   directions and metres for every camera in a group. Measure physical floor
+   landmarks; exclude stairs, platforms and other elevations from the valid
+   region. Each camera must belong to exactly one active association group.
+2. **Keep the operating view fixed.** Secure mounts and preserve resolution,
+   crop, zoom, focus and orientation. Import measured OpenCV pinhole lens
+   parameters for that exact image configuration; fisheye coefficients are not
+   interchangeable. Annotate original image pixels: the platform corrects point
+   coordinates internally, without undistorting the displayed capture. Avoid
+   applying the same lens correction twice to an already corrected feed.
+3. **Use distributed, independent landmarks.** A practical starting recommendation
+   is 8–12 fit points and 4–6 check points per camera, beyond the enforced minimum
+   of four and two. Cover near and far areas, edges and camera overlaps. Reserve
+   check points for validation; do not reuse fit points or cluster landmarks in
+   one corner.
+4. **Review maximum held-out errors.** For overlapping pedestrian tracking, aim
+   initially for a maximum metric error of 0.15–0.25 m and a maximum pixel error
+   of 5 pixels. The editor starts at 0.25 m and 5 pixels; saved versions retain
+   their submitted thresholds. These are commissioning targets, not universal
+   accuracy guarantees. Both limits must pass; a low average is insufficient.
+   Correct measurements or narrow the valid region before relaxing acceptance
+   thresholds.
+5. **Keep feet visible.** Association projects the bottom centre of each person's
+   bounding box. Restrict the valid region to places where that point reliably
+   represents floor contact; avoid frame-edge clipping and persistent occlusion.
+6. **Measure feed timing.** Synchronize host clocks, then measure relative delay
+   with an event visible in both feeds. Set `time_offset_s` and estimate residual
+   `timing_uncertainty_s` from measurements. Clock synchronization does not remove
+   stream buffering; declaring a smaller uncertainty does not improve actual
+   synchronization. Recheck after transport, buffering or FPS changes.
+7. **Begin at 5 Hz publication and three confirmation observations.** Publication
+   cannot exceed processed tracking FPS. Under sustained load, inspect dropped
+   observations, processing failures, database performance and CPU throttling
+   before raising rates. Extra association replicas are standbys. Optional ReID
+   computes embeddings on every tracking frame, so measure its cost separately.
+8. **Test crossings before relying on identity links.** Check one person,
+   crossing people, brief occlusion, overlap boundaries and different lighting;
+   record wrong links, missed links and confirmation delay. Already published
+   global identities are not merged later. Invalidate calibration after camera
+   movement or optical changes and validate a replacement; activation, rollback
+   or invalidation starts a new association namespace.
+
+## Cross-camera association
+
+Enable the separate association worker after upgrading the database and
+activating a validated calibration group:
+
+```bash
+helm upgrade --install boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
+  -f environment.yaml -f release-images.yaml \
+  -f platform/deploy/helm/examples/calibration.yaml \
+  -f platform/deploy/helm/examples/association.yaml
+```
+
+Each camera pod keeps its detector and local tracker. A bounded background
+publisher sends compact tracking observations to PostgreSQL independently of
+the preview archive. The CPU-only `<release>-association` Deployment reads this
+queue, projects observations through active calibration, and persists global
+identity mappings. Local IDs remain `(camera_id, session_id, generation, track_id)`;
+a global ID can link simultaneous local tracks in different cameras. There is no
+pod-to-pod transfer of image-space Kalman state or JPEG frames.
+
+The worker discovers active groups automatically and remains idle when none is
+active. Each participating camera must belong to exactly one active group;
+ambiguous membership prevents association. Global identities are scoped to a
+group and calibration epoch; identity continuity between groups is not supported.
+The first version supports people (class 0), axis-aligned boxes, fixed cameras
+and a common flat floor. It projects
+the bottom centre of each box, applies lens correction, and checks the calibrated
+image dimensions and valid region. Observations outside that contract cannot
+produce a global assignment. Stairs, elevated objects, occluded feet and crowded
+crossings need additional validation before deployment.
+
+The association algorithm uses time, position and motion gates, repeated
+observations and an ambiguity margin. New identities wait for enough evidence;
+uncertain matches stay unresolved. It links a new or pending camera-local track
+to an existing global identity in the overlap. It does **not** merge two global
+identities that were already published separately before their tracks entered
+the overlap. Those tracks can therefore remain separate even when later views
+overlap; this first implementation does not solve every cross-camera handoff.
+Optional appearance comparison uses a canonical upstream ReID encoder. Set
+`include_embeddings: true`, a matching `embedding_model` encoder/version
+identifier, and `cameras.<id>.config.tracking.reid` for participating cameras
+(or the shared `cameraDefaults.config.tracking.reid`). Use the same encoder,
+weights and version in all participating cameras. This computes embeddings for
+every tracking frame, even when publication samples at a lower FPS, so measure
+the extra CPU/GPU cost before enabling it. Private tracker state is not exchanged.
+The default is geometry-only matching; it should not be
+interpreted as unrestricted person re-identification across a site.
+
+Timing is explicit. Published common time equals decoder receipt wall time plus
+`time_offset_s`; a negative offset compensates for estimated source delay.
+`timing_uncertainty_s` bounds the remaining timing error. Measure these values
+for each camera, keep host clocks synchronized, and recheck them after changing
+transport, buffering or FPS. Neither the calibration workflow nor a zero offset
+establishes sensor synchronization. The existing source-relative `timestamp_s`
+continues to drive local tracking.
+
+```yaml
+association:
+  enabled: true
+  publisher:
+    fps: 5
+    max_queue_age_s: 30
+    max_queue_rows: 10000
+    max_queue_bytes: 16777216
+  config:
+    reorder_delay_s: 0.3
+    max_lag_s: 5
+    retention_days: 7
+    max_assignments: 100000
+    max_assignment_bytes: 67108864
+    algorithm:
+      max_distance_m: 0.75
+      max_time_skew_s: 0.5
+      max_timing_uncertainty_s: 0.25
+      confirmation_observations: 3
+cameras:
+  camera-02:
+    sourceSecret: {name: camera-02, key: url}
+    config:
+      association:
+        time_offset_s: -0.12
+        timing_uncertainty_s: 0.05
+```
+
+These example offsets are illustrative; measure the deployed feeds. The service
+holds observations briefly for reordering and rejects data beyond its lag
+budget. Publication defaults to at most five observations per second per camera;
+it cannot exceed the camera's processed FPS. Its in-memory queue and PostgreSQL
+queue have independent finite bounds. Publication failures or overload can discard
+uncommitted work or evict stale observations. Publication remains nonblocking,
+and an association-worker outage does not stop local tracking. Publication
+counters and association status expose the gap. The camera's existing ownership
+lease and attribute path still depend on shared PostgreSQL availability; a
+database outage can therefore stop a camera worker. The queue is durable after
+commit, not an unlimited video or metadata archive.
+
+The worker commits consumed observations, state and assignments atomically.
+Database ownership prevents two workers from updating the same association
+state concurrently. There is one active owner per database, serving all discovered
+groups; additional instances remain standbys. Releases sharing a database also
+share association ownership and policy. The chart uses one replica and does not
+support an HPA for this service. Restart recovery uses persisted state. Calibration activation,
+rollback or invalidation starts a new association namespace; existing camera-local
+IDs are unchanged, and continuity between calibration versions is not asserted.
+
+Assignment retention has independent age, row-count and logical-byte budgets
+across the shared database. Queue row and byte limits apply per camera.
+The byte limit covers serialized assignment payloads rather than total PostgreSQL
+allocation; reserve space for state, indexes, WAL and image evidence too. Set
+these operational settings in Helm values. `.env` continues to supply the
+existing database Secret, with no new association credentials.
+
+For local service development, place the contents of `association.config` in a
+YAML file and run `boxmot-platform associate --config association.yaml`. The default
+database environment variable is `BOXMOT_ATTRIBUTES_DATABASE_URL`; health and
+readiness endpoints listen on port 8080. Configure each local `boxmot-platform stream`
+file with its own `association: {enabled: true, ...}` block. Publication is
+independent of `preview.enabled`.
+
 ## Outputs and retention
 
 Files live under `/outputs/<camera_id>/<session_id>/`, with separate
@@ -548,8 +1344,14 @@ of camera, session, generation and track ID. Attribute values appear in the
 attribute event segments instead of being repeated in every track frame.
 Capture wall time is exported as
 `captured_at_unix_s`; `timestamp_s` follows the configured capture/media
-timestamp policy. No videos or image files are exported; crops are transient database
-queue payloads and disappear after completion or cancellation.
+timestamp policy. Without the optional dashboard archive or incident capture, no videos or images
+are retained; attribute crops are transient database queue payloads and disappear
+after completion, terminal failure or cancellation. With the archive enabled,
+successful analysis inputs move into PostgreSQL's independently bounded retained
+crop store in the same transaction as their result. Retention may immediately
+evict inputs that exceed their budget. Earlier completed requests cannot recover
+their deleted crops retroactively. Dashboard images live in PostgreSQL,
+not these JSONL segments.
 
 Segments rotate before the next write after 64 MiB or one hour. Open segments
 end in `.jsonl.open`; clean close synchronizes and renames them. Read complete
@@ -568,28 +1370,70 @@ pending batches with an explicit capacity reason. Accepted work is never
 silently dropped. These limits bound the inference backlog; events waiting for
 successful export remain durable.
 
-Size output storage as measured JSON bytes/second × 604800 seconds plus
-headroom for open segments and replay. Seven-day retention is a minimum age
-for deletion, not a hard disk quota: unacknowledged work is protected.
-PostgreSQL also needs space for queued crops, retained events, indexes and WAL.
-Monitor both database and PVC free space.
+### Configure time and size limits
 
-`maintenance.retentionDays` controls global database history retention.
-Each camera's `config.retention_days` independently controls its files. The
+Apply the retention overlay alongside your existing environment and image values:
+
+```bash
+helm upgrade --install boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
+  -f environment.yaml -f release-images.yaml \
+  -f platform/deploy/helm/examples/retention.yaml
+```
+
+The overlay enables the dashboard archive. Adjust these non-secret values to
+your storage budget; limits apply independently to each camera:
+
+| Data | Time setting | Byte setting | Retention overlay |
+| --- | --- | --- | --- |
+| Sampled frames | `dashboard.preview.retention_seconds` | `dashboard.preview.max_bytes` | 1 hour / 128 MiB, also capped at 3,600 frames |
+| Successful analysis crops | `dashboard.preview.crop_retention_seconds` | `dashboard.preview.crop_max_bytes` | 1 day from retention timestamp / 128 MiB |
+| JSONL exports | `cameraDefaults.config.retention_days` | `cameraDefaults.config.max_output_bytes` | 7 days / 512 MiB |
+| PostgreSQL result history | `maintenance.retentionDays` | `maintenance.maxHistoryBytes` | 7 days / 64 MiB |
+
+The separate [incident overlay](#incident-rules-and-analytics) enables trigger snapshots
+with `cameraDefaults.config.incidents.retention_seconds`, `max_events` and
+`max_bytes`: seven days, 1,000 events and 128 MiB per camera by default.
+Acknowledged incidents obey the same limits; these budgets do not change
+sampled-frame, crop or attribute-result retention.
+
+Cleanup removes expired data, then the oldest eligible data until the byte
+budget is met. Time limits are maximum retention targets, not a promise to keep
+data that long: size pressure can remove newer data. For camera-specific frame,
+crop and file policies, override `cameras.<id>.config.preview` and
+`cameras.<id>.config.max_output_bytes` / `retention_days`.
+
+These are logical payload budgets, not physical database or PVC quotas. The
+result-history budget counts serialized event payloads across the camera's sessions,
+including undelivered events; it excludes track state, indexes, WAL and queued
+crops. The JSONL budget counts recognized track and attribute segments across
+that camera's sessions, including protected open/active files. Undelivered
+events and protected files are never deleted to meet their byte limits, so they
+can exceed the configured cap. Unrelated files and symlinks are not pruned.
+Frame and crop image/metadata payloads have their separate budgets above.
+PostgreSQL reuses freed pages and does not immediately shrink its files. Leave
+storage headroom and monitor database/PVC free space.
+
+`maintenance.retentionDays` and `maintenance.maxHistoryBytes` control database
+history retention, with the byte budget applied per camera across sessions.
+Each camera's `config.retention_days` and `max_output_bytes` control its files. The
 per-camera job never scans or deletes global database history. Agree on one
 database policy for all releases sharing the same database; use separate
 databases when different history retention is required.
 
 `<release>-db-gc` runs every five minutes. It abandons expired sessions
-and removes acknowledged history older than seven days, preserving active track
-state, pending jobs and unacknowledged events. `<release>-<camera>-out-gc`
+and removes expired or over-budget acknowledged history, preserving active track
+state, pending jobs and unacknowledged events. It also prunes retained frames and
+crops using persisted camera policies, including cameras without a running
+worker. `<release>-<camera>-out-gc`
 runs hourly, including when that camera never restarts. For an offline camera,
 it briefly acquires ownership and exports abandoned outcomes, so cleanup does
 not depend on another camera connection. A worker restarting during that short
 lease may need to retry acquisition. Maintenance conservatively skips file
 deletion while any camera event remains unacknowledged and protects open files
 while a session is active. The running camera also prunes closed historical
-segments hourly. Monitor failed maintenance Jobs.
+segments approximately every minute while processing frames. Size budgets are
+enforced at these cleanup intervals, not on every byte written. Monitor failed
+maintenance Jobs.
 
 ## Validate capacity and recovery
 
@@ -644,7 +1488,7 @@ configuration before production traffic.
 ## Command reference
 
 ::: mkdocs-click
-    :module: boxmot.engine.commands.stream
+    :module: boxmot_platform.engine.commands.stream
     :command: stream
-    :prog_name: boxmot stream
+    :prog_name: boxmot-platform stream
     :depth: 1

@@ -19,7 +19,7 @@ from uuid import uuid4
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-CHART = ROOT / "deploy/helm/boxmot"
+CHART = ROOT / "platform/deploy/helm/boxmot"
 RELEASE = "smoke"
 CAMERA_ID = "camera-01"
 OWNER_LABEL = "boxmot.io/helm-test-owner"

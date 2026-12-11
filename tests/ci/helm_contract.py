@@ -15,12 +15,15 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from boxmot_platform.engine.config.association import AssociationConfig
+from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
+from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
+from boxmot_platform.engine.config.streams import load_stream_config
 
 from boxmot.attributes.config import resolve_attribute_config
-from boxmot.engine.config.streams import load_stream_config
 
 ROOT = Path(__file__).resolve().parents[2]
-CHART = ROOT / "deploy/helm/boxmot"
+CHART = ROOT / "platform/deploy/helm/boxmot"
 IMAGE = "registry.example/boxmot@sha256:" + "a" * 64
 GPU_IMAGE = "registry.example/boxmot-gpu@sha256:" + "b" * 64
 VLLM_GPU_IMAGE = "registry.example/vllm-gpu@sha256:" + "c" * 64
@@ -49,6 +52,30 @@ def render(
     assert result.returncode == 0, result.stderr
     objects = [obj for obj in yaml.safe_load_all(result.stdout) if obj]
     check_stream_configs(objects)
+    for obj in objects:
+        if obj["kind"] == "ConfigMap" and "association.yaml" in obj.get("data", {}):
+            AssociationConfig(**yaml.safe_load(obj["data"]["association.yaml"]))
+        if obj["kind"] == "ConfigMap" and "monitor.yaml" in obj.get("data", {}):
+            monitor_config = yaml.safe_load(obj["data"]["monitor.yaml"])
+            CalibrationConfig(**monitor_config.get("calibration", {}))
+            IncidentMonitorConfig(**monitor_config.get("incidents", {}))
+            LiveConfig(**monitor_config.get("live", {}))
+            MediaConfig(**monitor_config.get("media", {}))
+        if obj["kind"] == "ConfigMap" and "controller.yaml" in obj.get("data", {}):
+            from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+            config = ControllerConfig(**yaml.safe_load(obj["data"]["controller.yaml"]))
+            cameras = render_camera(
+                config,
+                {
+                    "id": "contract-camera",
+                    "source_secret": {"name": "contract-source", "key": "url"},
+                    "enabled": True,
+                    "revision": 1,
+                },
+            )
+            check_stream_configs(cameras)
+            check_workloads(cameras)
     return objects
 
 
@@ -89,7 +116,8 @@ def check_workloads(objects: list[dict[str, Any]]) -> None:
         if obj["kind"] not in ("Deployment", "StatefulSet", "Job", "CronJob"):
             continue
         pod = pod_spec(obj)
-        assert pod["automountServiceAccountToken"] is False
+        controller = obj["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "camera-registry"
+        assert pod["automountServiceAccountToken"] is controller
         assert pod["enableServiceLinks"] is False
         for container in pod["containers"]:
             assert re.fullmatch(r"\S+@sha256:[a-fA-F0-9]{64}", container["image"])
@@ -147,10 +175,10 @@ def check() -> None:
     check_workloads(multiple)
     assert len([obj for obj in multiple if obj["kind"] == "CronJob"]) == 3
     database_job = pod_spec(by_name(multiple, "CronJob", "test-db-gc"))["containers"][0]
-    assert database_job["command"][:3] == ["boxmot", "stream-db", "maintain"]
+    assert database_job["command"][:3] == ["boxmot-platform", "stream-db", "maintain"]
     for camera in ("camera-01", "camera-02"):
         output_job = pod_spec(by_name(multiple, "CronJob", f"test-{camera}-out-gc"))["containers"][0]
-        assert output_job["command"][:3] == ["boxmot", "stream-outputs", "maintain"]
+        assert output_job["command"][:3] == ["boxmot-platform", "stream-outputs", "maintain"]
         assert output_job["command"][-2:] == ["--camera-id", camera]
     second = pod_spec(by_name(multiple, "Deployment", "test-camera-02"))
     secrets = {
@@ -218,6 +246,17 @@ def check() -> None:
     check_workloads(local)
     assert by_name(local, "Service", "test-postgres")["spec"]["type"] == "ClusterIP"
 
+    calibration = render(files=(ROOT / "platform/deploy/helm/examples/calibration.yaml",))
+    check_workloads(calibration)
+    monitor_config = yaml.safe_load(by_name(calibration, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert monitor_config["calibration"] == {
+        "enabled": True,
+        "capture_retention_seconds": 86400,
+        "capture_max_bytes": 67108864,
+    }
+    monitor_env = pod_spec(by_name(calibration, "Deployment", "test-monitor"))["containers"][0]["env"]
+    assert not any(item["name"] == "BOXMOT_CALIBRATION_TOKEN" for item in monitor_env)
+
     secured = render(
         {
             "postgres": {"enabled": True},
@@ -235,7 +274,15 @@ def check() -> None:
     assert policy["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 5432}]
     clients = policy["ingress"][0]["from"][0]["podSelector"]
     assert clients["matchLabels"]["app.kubernetes.io/instance"] == "test"
-    assert set(clients["matchExpressions"][0]["values"]) == {"camera", "maintenance", "output-maintenance", "migration"}
+    assert set(clients["matchExpressions"][0]["values"]) == {
+        "camera",
+        "maintenance",
+        "output-maintenance",
+        "migration",
+        "monitor",
+        "association",
+        "camera-registry",
+    }
     monitor = by_name(secured, "ServiceMonitor", "test-vllm")
     service = by_name(secured, "Service", "test-vllm")
     assert all(
@@ -255,8 +302,11 @@ def check() -> None:
     assert endpoint["path"] == "/metrics"
     rules = by_name(secured, "PrometheusRule", "test-cameras")["spec"]["groups"][0]["rules"]
     assert {item["alert"] for item in rules} == {
-        "BoxmotCameraUnavailable", "BoxmotCameraScrapeFailed", "BoxmotAttributeBacklogOld",
-        "BoxmotCameraFrameDropsHigh", "BoxmotAttributeFailures",
+        "BoxmotCameraUnavailable",
+        "BoxmotCameraScrapeFailed",
+        "BoxmotAttributeBacklogOld",
+        "BoxmotCameraFrameDropsHigh",
+        "BoxmotAttributeFailures",
     }
     assert all('namespace="test-streams",boxmot_release="test"' in item["expr"] for item in rules)
 
@@ -295,13 +345,13 @@ def check() -> None:
         {
             "cameraDefaults": {"suspend": True},
             "maintenance": {"suspend": True},
-            "migration": {"enabled": True, "id": "v2"},
+            "migration": {"enabled": True},
         }
     )
     check_workloads(maintenance)
-    migration = by_name(maintenance, "Job", "test-db-upgrade-v2")
+    migration = by_name(maintenance, "Job", "test-db-upgrade-v7")
     assert "helm.sh/hook" not in migration["metadata"].get("annotations", {})
-    assert pod_spec(migration)["containers"][0]["command"] == ["boxmot", "stream-db", "upgrade"]
+    assert pod_spec(migration)["containers"][0]["command"] == ["boxmot-platform", "stream-db", "upgrade"]
     assert migration["spec"]["activeDeadlineSeconds"] == 900
 
     original = by_name(default, "Deployment", "test-camera-01")["spec"]
@@ -338,8 +388,16 @@ def check() -> None:
         {"cameras": {"camera-01": {"sourceSecret": {"name": "", "key": "url"}}}},
         {"cameraDefaults": {"config": {"camera_id": "override"}}},
         {"cameraDefaults": {"config": {"max_pending_jobs": 0}}},
+        {"dashboard": {"calibration": {"enabled": True}}},
+        {"dashboard": {"calibration": {"captureMaxBytes": 0}}},
         {"migration": {"enabled": True}},
         {"cameraDefaults": {"suspend": True}, "migration": {"enabled": True}},
+        {
+            "cameraDefaults": {"suspend": True},
+            "maintenance": {"suspend": True},
+            "migration": {"enabled": True},
+            "dashboard": {"enabled": True},
+        },
         {
             "cameraDefaults": {"suspend": True},
             "maintenance": {"suspend": True},
@@ -381,7 +439,7 @@ def check() -> None:
     ]
     for values in invalid:
         render(values, valid=False)
-    examples = sorted((ROOT / "deploy/helm/examples").glob("*.yaml"))
+    examples = sorted((ROOT / "platform/deploy/helm/examples").glob("*.yaml"))
     for example in examples:
         # GPU examples require an operator-supplied serving image. Use a fake
         # digest only for rendering; this check never pulls or starts it.

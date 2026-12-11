@@ -1,0 +1,11 @@
+# Overlay the environment's existing values and immutable image reference.
+# Existing databases require the explicit schema v7 upgrade before enabling.
+# Transient live views inherit dashboard.live; calibration captures and retained
+# playback keep their separate image and retention policies.
+dashboard:
+  enabled: true
+  calibration:
+    enabled: true
+    # Lifetime per capture; JPEG payload budget per camera group.
+    captureRetentionSeconds: 86400
+    captureMaxBytes: 67108864

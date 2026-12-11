@@ -1,0 +1,151 @@
+{{- if .Values.mediaRelay.enabled }}
+{{- $name := printf "%s-media" (include "boxmot.fullname" .) }}
+{{- $ctx := dict "root" . "component" "media" }}
+{{- $mediaConfig := dict "logLevel" "warn" "api" true "apiAddress" ":9997" "rtsp" true "rtspAddress" ":8554" "rtspTransports" (list "tcp") "webrtc" true "webrtcAddress" ":8889" "webrtcLocalUDPAddress" (printf ":%d" (int .Values.mediaRelay.service.udpPort)) "webrtcLocalTCPAddress" "" "webrtcIPsFromInterfaces" false "webrtcAdditionalHosts" .Values.mediaRelay.additionalHosts "webrtcAllowOrigins" (list) "hls" false "rtmp" false "srt" false "moq" false "playback" false "metrics" false "pprof" false "pathDefaults" (dict "record" false) "paths" (dict) "authMethod" "internal" "authInternalUsers" (list) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+data:
+  base.yaml: |
+    {{- toYaml $mediaConfig | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "boxmot.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "boxmot.selectorLabels" $ctx | nindent 8 }}
+      annotations:
+        checksum/config: {{ toJson $mediaConfig | sha256sum }}
+        checksum/token-reference: {{ toJson .Values.mediaRelay.tokenSecret | sha256sum }}
+        boxmot.io/secret-revision: {{ .Values.secretRevision | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.mediaRelay.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.mediaRelay.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.mediaRelay.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: configure
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [python, -m, boxmot_platform.engine.streaming.media, --config, /etc/mediamtx/base.yaml, --output, /run/media/mediamtx.yml]
+          env:
+            {{- include "boxmot.mediaEnv" . | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          volumeMounts:
+            - {name: base, mountPath: /etc/mediamtx, readOnly: true}
+            - {name: runtime, mountPath: /run/media}
+      containers:
+        - name: media
+          image: {{ .Values.mediaRelay.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: [/run/media/mediamtx.yml]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml .Values.mediaRelay.resources | nindent 12 }}
+          ports:
+            - {name: api, containerPort: 9997}
+            - {name: rtsp, containerPort: 8554}
+            - {name: whep, containerPort: 8889}
+            - {name: webrtc, containerPort: {{ .Values.mediaRelay.service.udpPort }}, protocol: UDP}
+          startupProbe:
+            tcpSocket: {port: api}
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket: {port: api}
+          livenessProbe:
+            tcpSocket: {port: api}
+          volumeMounts:
+            - {name: runtime, mountPath: /run/media}
+      volumes:
+        - name: base
+          configMap: {name: {{ $name }}}
+        - name: runtime
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "boxmot.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: api, port: 9997, targetPort: api}
+    - {name: rtsp, port: 8554, targetPort: rtsp}
+    - {name: whep, port: 8889, targetPort: whep}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-udp
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+  {{- with .Values.mediaRelay.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.mediaRelay.service.type }}
+  {{- if eq .Values.mediaRelay.service.type "LoadBalancer" }}
+  {{- with .Values.mediaRelay.service.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  selector:
+    {{- include "boxmot.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: webrtc
+      port: {{ .Values.mediaRelay.service.udpPort }}
+      targetPort: webrtc
+      protocol: UDP
+      {{- if eq .Values.mediaRelay.service.type "NodePort" }}
+      nodePort: {{ .Values.mediaRelay.service.nodePort }}
+      {{- end }}
+{{- end }}

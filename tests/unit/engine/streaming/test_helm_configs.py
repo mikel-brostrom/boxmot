@@ -22,3 +22,562 @@ def test_render_contract_rejects_yaml_that_runtime_cannot_load(override, match):
     objects = [{"kind": "ConfigMap", "data": {"stream.yaml": yaml.safe_dump(config)}}]
     with pytest.raises(ConfigurationError, match=match):
         check_stream_configs(objects)
+
+
+def test_monitor_chart_has_private_gateway_and_reachable_unready_cameras():
+    """The viewer receives the database URL while camera credentials stay scoped."""
+    import shutil
+
+    from tests.ci.helm_contract import by_name, check_workloads, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render the dashboard chart.")
+    objects = render(
+        {"dashboard": {"enabled": True}, "cameras": {"south": {"sourceSecret": {"name": "south", "key": "url"}}}}
+    )
+    check_workloads(objects)
+    config = yaml.safe_load(by_name(objects, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert "calibration" not in config
+    assert config["cameras"] == {"camera-01": "http://test-camera-01:8080", "south": "http://test-south:8080"}
+    assert by_name(objects, "Service", "test-monitor")["spec"]["type"] == "ClusterIP"
+    assert by_name(objects, "Service", "test-south")["spec"]["publishNotReadyAddresses"] is True
+    pod = pod_spec(by_name(objects, "Deployment", "test-monitor"))
+    assert pod["containers"][0]["env"] == [
+        {
+            "name": "BOXMOT_ATTRIBUTES_DATABASE_URL",
+            "valueFrom": {"secretKeyRef": {"name": "attributes-database", "key": "url"}},
+        }
+    ]
+    stream = yaml.safe_load(by_name(objects, "ConfigMap", "test-south-config")["data"]["stream.yaml"])
+    assert stream["preview"]["enabled"] and stream["preview"]["max_frames"] == 1800
+    assert stream["live"] == config["live"] == {"enabled": True, "fps": 5, "width": 640, "max_age_s": 2}
+    render(
+        {"dashboard": {"enabled": True}, "cameras": {"monitor": {"sourceSecret": {"name": "x", "key": "url"}}}},
+        valid=False,
+    )
+    render({"dashboard": {"preview": {"fps": 100}}}, valid=False)
+
+
+def test_live_media_chart_is_private_authenticated_and_applies_to_registry_workers():
+    """The relay exposes only UDP outside the cluster and never embeds credentials."""
+    import shutil
+
+    from tests.ci.helm_contract import by_name, check_workloads, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render media configuration.")
+    media = {
+        "enabled": True,
+        "tokenSecret": {"name": "media-access", "key": "relay-token"},
+        "additionalHosts": ["192.0.2.10"],
+        "service": {"type": "NodePort", "udpPort": 31889, "nodePort": 31889},
+    }
+    values = {
+        "mediaRelay": media,
+        "dashboard": {"enabled": True, "live": {"fps": 7}},
+        "networkPolicy": {"enabled": True},
+        "cameraDefaults": {
+            "config": {"max_frame_age_s": 0.5, "rtsp_transport": "tcp", "decoder_buffering": "low_latency"}
+        },
+        "cameras": {"camera-01": {"config": {"live": {"width": 480}}}},
+    }
+    objects = render(values)
+    check_workloads(objects)
+    base = yaml.safe_load(by_name(objects, "ConfigMap", "test-media")["data"]["base.yaml"])
+    assert base["paths"] == {} and base["authInternalUsers"] == []
+    assert base["webrtcAdditionalHosts"] == media["additionalHosts"]
+    assert base["webrtcLocalUDPAddress"] == ":31889" and not base["webrtcIPsFromInterfaces"]
+    assert all(base[key] is False for key in ("hls", "rtmp", "srt", "moq", "playback"))
+    assert base["pathDefaults"]["record"] is False
+    relay = pod_spec(by_name(objects, "Deployment", "test-media"))
+    assert relay["securityContext"]["runAsUser"] == 10001
+    init = relay["initContainers"][0]
+    assert init["command"] == [
+        "python",
+        "-m",
+        "boxmot_platform.engine.streaming.media",
+        "--config",
+        "/etc/mediamtx/base.yaml",
+        "--output",
+        "/run/media/mediamtx.yml",
+    ]
+    assert init["env"] == [{"name": "BOXMOT_MEDIA_TOKEN", "valueFrom": {"secretKeyRef": media["tokenSecret"]}}]
+    assert relay["volumes"][1]["emptyDir"]["medium"] == "Memory"
+    assert by_name(objects, "Service", "test-media")["spec"]["type"] == "ClusterIP"
+    udp = by_name(objects, "Service", "test-media-udp")["spec"]
+    assert udp["type"] == "NodePort"
+    assert udp["ports"] == [
+        {"name": "webrtc", "port": 31889, "nodePort": 31889, "targetPort": "webrtc", "protocol": "UDP"}
+    ]
+    policy = by_name(objects, "NetworkPolicy", "test-media")["spec"]
+    assert policy["policyTypes"] == ["Ingress"]
+    assert policy["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 9997}, {"protocol": "TCP", "port": 8554}]
+    monitor = yaml.safe_load(by_name(objects, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert monitor["media"] == {
+        "enabled": True,
+        "whep_url": "http://test-media:8889",
+        "token_env": "BOXMOT_MEDIA_TOKEN",
+    }
+    stream = yaml.safe_load(by_name(objects, "ConfigMap", "test-camera-01-config")["data"]["stream.yaml"])
+    assert stream["media"] == {
+        "enabled": True,
+        "api_url": "http://test-media:9997",
+        "rtsp_url": "rtsp://test-media:8554",
+        "token_env": "BOXMOT_MEDIA_TOKEN",
+    }
+    assert stream["live"] == {"enabled": True, "fps": 7, "width": 480, "max_age_s": 2}
+    assert stream["max_frame_age_s"] == 0.5 and stream["decoder_buffering"] == "low_latency"
+    recipients = set()
+    for obj in objects:
+        if obj["kind"] not in {"Deployment", "CronJob", "Job"}:
+            continue
+        for container in pod_spec(obj)["containers"]:
+            for env in container.get("env", []):
+                if env["name"] == "BOXMOT_MEDIA_TOKEN":
+                    recipients.add(obj["metadata"]["name"])
+                    assert env["valueFrom"]["secretKeyRef"] == media["tokenSecret"]
+    assert recipients == {"test-camera-01", "test-monitor"}
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+    registered = render(
+        {
+            **values,
+            "cameras": {"camera-01": None},
+            "cameraRegistry": {"enabled": True},
+        }
+    )
+    controller = yaml.safe_load(by_name(registered, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"])
+    generated = render_camera(
+        ControllerConfig(**controller),
+        {"id": "door", "source_secret": {"name": "door-source", "key": "url"}, "enabled": True, "revision": 1},
+    )
+    generated_config = yaml.safe_load(by_name(generated, "ConfigMap", "test-door-config")["data"]["stream.yaml"])
+    assert generated_config["media"] == stream["media"]
+    generated_pod = pod_spec(by_name(generated, "Deployment", "test-door"))
+    assert any(env["name"] == "BOXMOT_MEDIA_TOKEN" for env in generated_pod["containers"][0]["env"])
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"mediaRelay": {"enabled": True}},
+        {"mediaRelay": {"enabled": True, "tokenSecret": {"name": "media"}}},
+        {"mediaRelay": {"additionalHosts": ["http://camera:8189"]}},
+        {"mediaRelay": {"service": {"type": "NodePort", "udpPort": 8189, "nodePort": 31889}}},
+        {"mediaRelay": {"service": {"nodePort": 31889}}},
+        {"mediaRelay": {"image": "bluenviron/mediamtx:latest"}},
+        {"cameraDefaults": {"env": {"BOXMOT_MEDIA_TOKEN": "must-use-reference"}}},
+        {"dashboard": {"live": {"fps": 16}}},
+        {"dashboard": {"live": {"width": 1921}}},
+        {"dashboard": {"live": {"max_age_s": 0}}},
+        {"cameraDefaults": {"config": {"max_frame_age_s": -1}}},
+        {"cameraDefaults": {"config": {"rtsp_transport": "multicast"}}},
+        {"cameraDefaults": {"config": {"decoder_buffering": "fast"}}},
+        {"cameras": {"media": {"sourceSecret": {"name": "camera", "key": "url"}}}},
+        {"cameras": {"media-udp": {"sourceSecret": {"name": "camera", "key": "url"}}}},
+    ],
+)
+def test_live_media_chart_rejects_unusable_configuration(values):
+    """Fail rendering before deploying invalid bounds, ports or embedded credentials."""
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate media configuration.")
+    render(values, valid=False)
+
+
+def test_calibration_chart_opens_workspace_and_restarts_for_policy_changes():
+    """Calibration needs no operator credentials and tracks capture policy changes."""
+    import shutil
+
+    from tests.ci.helm_contract import by_name, check_workloads, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render calibration policy.")
+    calibration = {
+        "enabled": True,
+        "captureRetentionSeconds": 120,
+        "captureMaxBytes": 1048576,
+    }
+    values = {"dashboard": {"enabled": True, "calibration": calibration}}
+    objects = render(values)
+    check_workloads(objects)
+    config = yaml.safe_load(by_name(objects, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert config["calibration"] == {
+        "enabled": True,
+        "capture_retention_seconds": 120,
+        "capture_max_bytes": 1048576,
+    }
+    recipients = []
+    for obj in objects:
+        if obj["kind"] not in {"Deployment", "Job", "CronJob"}:
+            continue
+        for container in pod_spec(obj)["containers"]:
+            for env in container.get("env", []):
+                if env["name"] == "BOXMOT_CALIBRATION_TOKEN":
+                    recipients.append(obj["metadata"]["name"])
+    assert recipients == []
+    original = by_name(objects, "Deployment", "test-monitor")["spec"]["template"]["metadata"]["annotations"]
+    changed = render({"dashboard": {"enabled": True, "calibration": {**calibration, "captureMaxBytes": 2097152}}})
+    changed_annotations = by_name(changed, "Deployment", "test-monitor")["spec"]["template"]["metadata"]["annotations"]
+    assert original["checksum/calibration"] != changed_annotations["checksum/calibration"]
+
+
+@pytest.mark.parametrize(
+    "dashboard",
+    [
+        {"calibration": {"enabled": True}},
+        {"enabled": True, "calibration": {"tokenSecret": {"name": "calibration", "key": "token"}}},
+        {"enabled": True, "calibration": {"tokenSecret": {"key": ""}}},
+        {"calibration": {"captureRetentionSeconds": 0}},
+        {"calibration": {"captureMaxBytes": 0}},
+        {"calibration": {"captureRetentionSeconds": 604801}},
+        {"calibration": {"captureMaxBytes": 1073741825}},
+    ],
+)
+def test_calibration_chart_rejects_removed_access_settings_or_invalid_retention(dashboard):
+    """A calibration workspace needs its dashboard and finite capture budgets."""
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render calibration policy.")
+    render({"dashboard": dashboard}, valid=False)
+
+
+def test_incident_chart_opens_workspace_and_preserves_camera_policy():
+    """Incidents need no operator credentials; workers inherit bounded policies."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+    from tests.ci.helm_contract import ROOT, by_name, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render incident configuration.")
+    profile = (ROOT / "platform/deploy/helm/examples/incidents.yaml",)
+    objects = render(
+        {"cameras": {"camera-01": {"config": {"incidents": {"max_events": 25}}}}},
+        files=profile,
+    )
+    monitor = yaml.safe_load(by_name(objects, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert monitor["incidents"] == {"enabled": True}
+    stream = yaml.safe_load(by_name(objects, "ConfigMap", "test-camera-01-config")["data"]["stream.yaml"])
+    policy = {
+        "enabled": True, "max_gap_s": 2, "retention_seconds": 604800,
+        "max_events": 25, "max_bytes": 134217728, "width": 1280,
+    }
+    assert stream["incidents"] == policy
+    assert stream["preview"]["enabled"] is True
+    recipients = []
+    for obj in objects:
+        if obj["kind"] not in {"Deployment", "Job", "CronJob"}:
+            continue
+        for container in pod_spec(obj)["containers"]:
+            for env in container.get("env", []):
+                if env["name"] == "BOXMOT_INCIDENTS_TOKEN":
+                    recipients.append(obj["metadata"]["name"])
+    assert recipients == []
+    annotations = by_name(objects, "Deployment", "test-monitor")["spec"]["template"]["metadata"]["annotations"]
+    changed = render(
+        {"dashboard": {"incidents": {"enabled": False}}}, files=profile,
+    )
+    changed_annotations = by_name(changed, "Deployment", "test-monitor")["spec"]["template"]["metadata"]["annotations"]
+    assert annotations["checksum/incidents"] != changed_annotations["checksum/incidents"]
+
+    registered = render(
+        {
+            "cameraRegistry": {"enabled": True},
+            "cameras": {"camera-01": None},
+        },
+        files=profile,
+    )
+    controller = yaml.safe_load(by_name(registered, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"])
+    generated = render_camera(
+        ControllerConfig(**controller),
+        {"id": "door", "source_secret": {"name": "door-source", "key": "url"}, "enabled": True, "revision": 1},
+    )
+    dynamic = yaml.safe_load(by_name(generated, "ConfigMap", "test-door-config")["data"]["stream.yaml"])
+    assert dynamic["incidents"] == {**policy, "max_events": 1000}
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"dashboard": {"incidents": {"enabled": True}}},
+        {"dashboard": {"incidents": {"tokenSecret": {"name": "incidents", "key": "token"}}}},
+        {"dashboard": {"incidents": {"tokenSecret": {"key": ""}}}},
+        *[
+            {"cameraDefaults": {"config": {"incidents": {field: value}}}}
+            for field, value in [
+                ("max_gap_s", 0), ("max_gap_s", 61), ("retention_seconds", 0),
+                ("retention_seconds", 604801), ("max_events", 0), ("max_events", 100001),
+                ("max_bytes", 0), ("max_bytes", 1073741825), ("width", 63), ("width", 1921),
+            ]
+        ],
+    ],
+)
+def test_incident_chart_rejects_removed_access_settings_and_unbounded_policy(values):
+    """The chart rejects removed access settings and oversized camera budgets."""
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render incident configuration.")
+    render(values, valid=False)
+
+
+def test_retention_policy_reaches_workers_and_both_maintenance_commands():
+    """Separate image/file/history budgets must survive Helm rendering."""
+    import shutil
+    from pathlib import Path
+
+    from tests.ci.helm_contract import by_name, check_stream_configs, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render retention policy.")
+    values = yaml.safe_load(Path("platform/deploy/helm/examples/retention.yaml").read_text())
+    values["cameras"] = {
+        "south": {
+            "sourceSecret": {"name": "south", "key": "url"},
+            "config": {"max_output_bytes": 1048576, "preview": {"crop_retention_seconds": 120}},
+        }
+    }
+    objects = render(values)
+    check_stream_configs(objects)
+    config = yaml.safe_load(by_name(objects, "ConfigMap", "test-south-config")["data"]["stream.yaml"])
+    assert config["max_output_bytes"] == 1048576
+    assert config["preview"]["crop_retention_seconds"] == 120
+    assert config["preview"]["crop_max_bytes"] == 134217728
+    database = pod_spec(by_name(objects, "CronJob", "test-db-gc"))["containers"][0]["command"]
+    outputs = pod_spec(by_name(objects, "CronJob", "test-south-out-gc"))["containers"][0]["command"]
+    assert database[database.index("--max-history-bytes") + 1] == "67108864"
+    assert outputs[outputs.index("--max-output-bytes") + 1] == "1048576"
+    render({"maintenance": {"maxHistoryBytes": 0}}, valid=False)
+    render({"dashboard": {"preview": {"crop_retention_seconds": 0}}}, valid=False)
+    render({"cameraDefaults": {"config": {"max_output_bytes": 0}}}, valid=False)
+
+
+def test_association_chart_keeps_publishers_independent_of_preview_and_scopes_secrets():
+    """Global identity service and compact camera queues share only the database."""
+    import shutil
+
+    from tests.ci.helm_contract import by_name, check_workloads, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render association configuration.")
+    objects = render(
+        {
+            "association": {"enabled": True, "publisher": {"fps": 7}},
+            "cameras": {
+                "south": {
+                    "sourceSecret": {"name": "south-source", "key": "url"},
+                    "config": {"association": {"time_offset_s": -0.12, "timing_uncertainty_s": 0.05}},
+                },
+                "private": {
+                    "sourceSecret": {"name": "private-source", "key": "url"},
+                    "config": {"association": {"enabled": False}},
+                },
+            },
+        }
+    )
+    check_workloads(objects)
+    worker = by_name(objects, "Deployment", "test-association")
+    assert worker["spec"]["replicas"] == 1
+    container = pod_spec(worker)["containers"][0]
+    assert container["command"] == [
+        "boxmot-platform", "associate", "--config", "/etc/platform/boxmot_platform/association.yaml"
+    ]
+    assert container["env"] == [
+        {
+            "name": "BOXMOT_ATTRIBUTES_DATABASE_URL",
+            "valueFrom": {"secretKeyRef": {"name": "attributes-database", "key": "url"}},
+        }
+    ]
+    assert not any(obj["metadata"]["name"] == "test-monitor" for obj in objects)
+    south = yaml.safe_load(by_name(objects, "ConfigMap", "test-south-config")["data"]["stream.yaml"])
+    assert "preview" not in south
+    assert south["association"]["enabled"]
+    assert south["association"]["fps"] == 7
+    assert south["association"]["time_offset_s"] == -0.12
+    assert south["association"]["timing_uncertainty_s"] == 0.05
+    assert south["association"]["max_queue_bytes"] == 16777216
+    private = yaml.safe_load(by_name(objects, "ConfigMap", "test-private-config")["data"]["stream.yaml"])
+    assert not private["association"]["enabled"]
+    config = yaml.safe_load(by_name(objects, "ConfigMap", "test-association")["data"]["association.yaml"])
+    assert config["database_url_env"] == "BOXMOT_ATTRIBUTES_DATABASE_URL"
+    assert config["health_port"] == 8080
+    assert config["max_assignment_bytes"] == 67108864
+    changed = render({"association": {"enabled": True, "config": {"max_lag_s": 6}}})
+    assert (
+        worker["spec"]["template"]["metadata"]["annotations"]["checksum/config"]
+        != by_name(changed, "Deployment", "test-association")["spec"]["template"]["metadata"]["annotations"][
+            "checksum/config"
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"association": {"replicas": 2}},
+        {"association": {"publisher": {"fps": 61}}},
+        {"association": {"publisher": {"max_queue_bytes": 0}}},
+        {"association": {"publisher": {"timing_uncertainty_s": -1}}},
+        {"association": {"enabled": True, "publisher": {"include_embeddings": True}}},
+        {
+            "association": {
+                "enabled": True,
+                "publisher": {"include_embeddings": True, "embedding_model": "invalid encoder"},
+            }
+        },
+        {
+            "association": {"enabled": True, "publisher": {"include_embeddings": True, "embedding_model": "osnet-v1"}},
+            "cameraDefaults": {"config": {"tracking": {"reid": ""}}},
+        },
+        {"association": {"config": {"max_assignment_bytes": 0}}},
+        {"association": {"config": {"reorder_delay_s": 5, "max_lag_s": 5}}},
+        {"association": {"config": {"algorithm": {"unexpected_gate": 1}}}},
+        {"association": {"config": {"algorithm": {"local_ttl_s": 0.5}}}},
+        {"cameras": {"association": {"sourceSecret": {"name": "source", "key": "url"}}}},
+        {
+            "association": {"enabled": True},
+            "cameraDefaults": {"suspend": True},
+            "maintenance": {"suspend": True},
+            "migration": {"enabled": True},
+        },
+    ],
+)
+def test_association_chart_rejects_unbounded_or_conflicting_settings(values):
+    """Deployment accepts only bounded queue policies and an isolated migration."""
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render association configuration.")
+    render(values, valid=False)
+
+
+def test_registry_chart_renders_trusted_camera_profile_and_scoped_controller():
+    """The UI has no Kubernetes token; only the narrow controller can reconcile."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+    from tests.ci.helm_contract import by_name, check_workloads, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render the registry controller.")
+    values = {
+        "cameraRegistry": {"enabled": True},
+        "dashboard": {"enabled": True},
+        "cameras": {"camera-01": None},
+        "networkPolicy": {"enabled": True},
+        "postgres": {"enabled": True},
+    }
+    objects = render(values)
+    check_workloads(objects)
+    monitor = yaml.safe_load(by_name(objects, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert monitor["cameras"] == {}
+    assert monitor["registry"] == {
+        "enabled": True,
+        "scope": "test",
+        "resource_prefix": "test",
+    }
+    config = ControllerConfig(
+        **yaml.safe_load(by_name(objects, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"])
+    )
+    camera = {"id": "door", "source_secret": {"name": "door-source", "key": "rtsp"}, "enabled": True, "revision": 3}
+    generated = render_camera(config, camera)
+    check_workloads(generated)
+    assert not any(obj["kind"] == "Deployment" and obj["metadata"]["name"] == "test-camera-01" for obj in objects)
+    workload = by_name(generated, "Deployment", "test-door")
+    source = next(env for env in pod_spec(workload)["containers"][0]["env"] if env["name"] == "BOXMOT_CAMERA_URL")
+    assert source["valueFrom"]["secretKeyRef"] == {"name": "door-source", "key": "rtsp"}
+    stream = yaml.safe_load(by_name(generated, "ConfigMap", "test-door-config")["data"]["stream.yaml"])
+    assert stream["camera_id"] == "door" and stream["preview"]["enabled"]
+    assert by_name(generated, "CronJob", "test-door-out-gc")["spec"]["suspend"] is False
+    assert by_name(generated, "Service", "test-door")["spec"]["publishNotReadyAddresses"] is True
+    role = by_name(objects, "Role", "test-camera-registry")
+    assert {resource for rule in role["rules"] for resource in rule["resources"]} == {
+        "configmaps",
+        "services",
+        "persistentvolumeclaims",
+        "deployments",
+        "cronjobs",
+    }
+    assert all(rule["verbs"] == ["get", "create", "update"] for rule in role["rules"])
+    recipients = [
+        obj["metadata"]["name"]
+        for obj in objects
+        if obj["kind"] == "Deployment"
+        for container in pod_spec(obj)["containers"]
+        for env in container.get("env", [])
+        if env["name"] == "BOXMOT_CAMERA_REGISTRY_TOKEN"
+    ]
+    assert recipients == []
+    assert pod_spec(by_name(objects, "Deployment", "test-camera-registry"))["automountServiceAccountToken"] is True
+    assert pod_spec(by_name(objects, "Deployment", "test-monitor"))["automountServiceAccountToken"] is False
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"cameras": {"camera-01": {"sourceSecret": {"name": "old-camera", "key": "url"}}}},
+        {"dashboard": {"enabled": False}},
+        {"cameraRegistry": {"enabled": True, "tokenSecret": {"name": "registry", "key": "token"}}},
+        {"cameraDefaults": {"suspend": True}},
+        {"cameraDefaults": {"serviceAccount": {"create": True}}},
+        {"cameraDefaults": {"outputs": {"existingClaim": "shared"}}},
+        {"cameraDefaults": {"config": {"attributes": "person-appearance-ollama"}}},
+        {
+            "cameraDefaults": {
+                "env": {"MODEL_TOKEN": "plain"},
+                "secretEnv": {"MODEL_TOKEN": {"name": "token", "key": "key"}},
+            }
+        },
+        {"fullnameOverride": "a" * 25},
+        {"migration": {"enabled": True}},
+    ],
+)
+def test_registry_rejects_competing_owners_and_unsafe_profiles(override):
+    """Registration cannot silently adopt Helm cameras or bypass worker constraints."""
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate registry ownership.")
+    values = {
+        "cameraRegistry": {"enabled": True},
+        "dashboard": {"enabled": True},
+        "cameras": {"camera-01": None},
+    }
+    render({**values, **override}, valid=False)
+
+
+def test_registry_can_be_suspended_for_explicit_database_maintenance():
+    """Suspending the controller preserves registry resource ownership configuration."""
+    import shutil
+
+    from tests.ci.helm_contract import by_name, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate registry maintenance.")
+    objects = render(
+        {
+            "cameraRegistry": {"enabled": True, "suspend": True},
+            "cameras": {"camera-01": None},
+            "dashboard": {"enabled": False},
+            "maintenance": {"suspend": True},
+            "migration": {"enabled": True},
+        }
+    )
+    assert by_name(objects, "Deployment", "test-camera-registry")["spec"]["replicas"] == 0
+    assert any(obj["kind"] == "Job" for obj in objects)

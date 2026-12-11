@@ -7,7 +7,6 @@ import cv2
 import numpy as np
 import pytest
 
-import boxmot.attributes.backends.http as attribute_http
 from boxmot.attributes.backends.ollama import OllamaBackend
 from boxmot.attributes.config import AttributeConfig
 from boxmot.attributes.errors import AttributeAnalysisError, TransientAttributeError
@@ -42,7 +41,6 @@ def _input():
 
 def _backend(monkeypatch, handler, config=None):
     client_type = httpx.AsyncClient
-    monkeypatch.setattr(attribute_http, "require_extra", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         httpx, "AsyncClient", lambda **kwargs: client_type(transport=httpx.MockTransport(handler), **kwargs)
     )
@@ -146,7 +144,6 @@ def test_finite_total_timeout_and_transport_failure_are_transient(monkeypatch, f
 
 
 def test_schema_is_checked_before_any_request(monkeypatch):
-    monkeypatch.setattr(attribute_http, "require_extra", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         httpx, "AsyncClient", lambda **kwargs: pytest.fail("HTTP client constructed for invalid schema")
     )
@@ -184,7 +181,6 @@ def test_local_schema_reference_validates_response(monkeypatch):
     ],
 )
 def test_unresolved_local_references_and_unknown_dialects_fail_before_client_creation(monkeypatch, schema):
-    monkeypatch.setattr(attribute_http, "require_extra", lambda *args, **kwargs: None)
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: pytest.fail("client must not be created"))
     with pytest.raises(ConfigurationError):
         OllamaBackend(_config(schema=schema))
@@ -213,7 +209,6 @@ def test_optional_bearer_authentication(monkeypatch):
 
 @pytest.mark.parametrize("value", [None, "", "  "])
 def test_missing_api_key_fails_before_client_creation(monkeypatch, value):
-    monkeypatch.setattr(attribute_http, "require_extra", lambda *args, **kwargs: None)
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: pytest.fail("client must not be created"))
     if value is None:
         monkeypatch.delenv("ATTRIBUTE_TEST_TOKEN", raising=False)

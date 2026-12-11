@@ -5,11 +5,16 @@ import time
 
 import numpy as np
 import pytest
+from boxmot_platform.engine.streaming.capture import (
+    CapturedFrame,
+    CaptureDisconnected,
+    FrameSlot,
+    NetworkCapture,
+    _ffmpeg_options,
+)
 
-from boxmot.engine.streaming.capture import CapturedFrame, CaptureDisconnected, FrameSlot, NetworkCapture
 
-
-def produce(_url, _timeout, slot, stop, _timestamp_source):
+def produce(_url, _timeout, slot, stop, _timestamp_source, _rtsp_transport, _decoder_buffering):
     image = np.zeros((16, 16, 3), dtype=np.uint8)
     index = 0
     while not stop.wait(0.002):
@@ -17,7 +22,7 @@ def produce(_url, _timeout, slot, stop, _timestamp_source):
         index += 1
 
 
-def blocked(_url, _timeout, slot, stop, _timestamp_source):
+def blocked(_url, _timeout, slot, stop, _timestamp_source, _rtsp_transport, _decoder_buffering):
     # Simulate a decoder killed while holding the shared slot lock.
     slot.lock.acquire()
     while True:
@@ -75,3 +80,30 @@ def test_stuck_capture_has_bounded_wait_and_can_be_replaced():
         assert frame is not None
     finally:
         replacement.close()
+
+
+def test_capture_options_are_explicit_and_protocol_specific():
+    assert _ffmpeg_options("rtsp://camera", "auto", "default") is None
+    assert _ffmpeg_options("rtsp://camera", "tcp", "default") == "rtsp_transport;tcp"
+    assert _ffmpeg_options("http://camera", "udp", "default") is None
+    assert _ffmpeg_options("https://camera", "auto", "low_latency") == "fflags;nobuffer"
+    options = dict(part.split(";") for part in _ffmpeg_options("rtsps://camera", "auto", "low_latency").split("|"))
+    assert options == {
+        "fflags": "nobuffer", "max_delay": "0", "reorder_queue_size": "0", "rtsp_flags": "prefer_tcp"
+    }
+    assert "rtsp_transport;udp" in _ffmpeg_options("rtsp://camera", "udp", "low_latency")
+    assert "rtsp_flags" not in _ffmpeg_options("rtsp://camera", "udp", "low_latency")
+    with pytest.raises(ValueError):
+        _ffmpeg_options("rtsp://camera", "tcp|injected;1", "default")
+
+
+def test_old_pending_frame_does_not_trigger_reconnect():
+    """Receipt-age rejection belongs to runtime, not decoder connectivity."""
+    capture = NetworkCapture.__new__(NetworkCapture)
+    capture._slot = FrameSlot(mp.get_context("spawn"), 768)
+    capture._previous_index = -1
+    capture.timeout_s = 0.1
+    capture._slot.put(CapturedFrame(np.zeros((16, 16, 3), np.uint8), 0, 0, time.monotonic() - 10))
+    frame = capture.next()
+    assert frame.index == 0
+    assert time.monotonic() - frame.captured_at >= 10

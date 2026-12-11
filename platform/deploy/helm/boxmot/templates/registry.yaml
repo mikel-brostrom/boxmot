@@ -1,0 +1,116 @@
+{{- if .Values.cameraRegistry.enabled }}
+{{- $name := printf "%s-camera-registry" (include "boxmot.fullname" .) }}
+{{- $ctx := dict "root" . "component" "camera-registry" }}
+{{- $camera := "__BOXMOT_CAMERA_ID__" }}
+{{- $cameraName := printf "%s-%s" (include "boxmot.fullname" .) $camera }}
+{{- $settings := deepCopy .Values.cameraDefaults }}
+{{- $_ := set $settings "sourceSecret" (dict "name" "__BOXMOT_SOURCE_SECRET__" "key" "__BOXMOT_SOURCE_KEY__") }}
+{{- $cameraCtx := dict "root" . "settings" $settings "name" $cameraName "component" "camera" "camera" $camera }}
+{{- $maintenance := .Values.maintenance }}
+{{- $outputCtx := dict "root" . "settings" $maintenance "name" (printf "%s-maintenance" (include "boxmot.fullname" .)) "camera" $camera "component" "output-maintenance" "outputClaim" (printf "%s-outputs" $cameraName) "command" (list "boxmot-platform" "stream-outputs" "maintain" "--retention-days" ($settings.config.retention_days | int64 | toString) "--max-output-bytes" ($settings.config.max_output_bytes | int64 | toString) "--output-dir" "/outputs" "--camera-id" $camera) }}
+{{- $manifests := printf "%s\n%s" (include "boxmot.cameraResources" $cameraCtx) (include "boxmot.outputMaintenance" (dict "cameraName" $cameraName "settings" $maintenance "outputCtx" $outputCtx)) }}
+{{- $config := dict "scope" (default (include "boxmot.fullname" .) .Values.cameraRegistry.scope) "namespace" .Release.Namespace "resource_prefix" (include "boxmot.fullname" .) "database_url_env" "BOXMOT_ATTRIBUTES_DATABASE_URL" "poll_interval_s" .Values.cameraRegistry.pollIntervalSeconds "health_port" 8080 "manifest_template" $manifests }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+data:
+  controller.yaml: |
+    {{- toYaml $config | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, services, persistentvolumeclaims]
+    verbs: [get, create, update]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, create, update]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+spec:
+  replicas: {{ ternary 0 1 .Values.cameraRegistry.suspend }}
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "boxmot.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "boxmot.selectorLabels" $ctx | nindent 8 }}
+      annotations:
+        checksum/config: {{ toJson $config | sha256sum }}
+        boxmot.io/secret-revision: {{ .Values.secretRevision | quote }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: camera-registry
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [boxmot-platform, cameras, --config, /etc/boxmot/controller.yaml]
+          env:
+            {{- include "boxmot.databaseEnv" . | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml .Values.cameraRegistry.resources | nindent 12 }}
+          ports:
+            - {name: health, containerPort: 8080}
+          startupProbe:
+            httpGet: {path: /startupz, port: health}
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+          volumeMounts:
+            - {name: config, mountPath: /etc/boxmot, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+{{- end }}

@@ -3,16 +3,17 @@ name: Helm integration
 on:
   pull_request:
     paths:
-      - 'deploy/helm/**'
-      - 'boxmot/engine/streaming/**'
+      - 'platform/**'
+      - 'platform/boxmot_platform/engine/streaming/**'
       - 'boxmot/engine/config/**'
-      - 'boxmot/engine/commands/stream.py'
+      - 'platform/boxmot_platform/engine/commands/stream.py'
       - 'boxmot/engine/tracking/timestamps.py'
       - 'boxmot/utils/config.py'
       - 'boxmot/utils/__init__.py'
       - 'boxmot/resources/**'
       - 'pyproject.toml'
       - 'uv.lock'
+      - 'platform/boxmot_platform/attributes/**'
       - 'boxmot/attributes/**'
       - 'boxmot/configs/attributes/**'
       - 'tests/ci/helm_contract.py'
@@ -27,16 +28,17 @@ on:
   push:
     branches: [master]
     paths:
-      - 'deploy/helm/**'
-      - 'boxmot/engine/streaming/**'
+      - 'platform/**'
+      - 'platform/boxmot_platform/engine/streaming/**'
       - 'boxmot/engine/config/**'
-      - 'boxmot/engine/commands/stream.py'
+      - 'platform/boxmot_platform/engine/commands/stream.py'
       - 'boxmot/engine/tracking/timestamps.py'
       - 'boxmot/utils/config.py'
       - 'boxmot/utils/__init__.py'
       - 'boxmot/resources/**'
       - 'pyproject.toml'
       - 'uv.lock'
+      - 'platform/boxmot_platform/attributes/**'
       - 'boxmot/attributes/**'
       - 'boxmot/configs/attributes/**'
       - 'tests/ci/helm_contract.py'
@@ -90,7 +92,9 @@ jobs:
           python-version: '3.11'
       - uses: ./.github/actions/setup-helm
       - name: Install chart validation dependencies
-        run: python -m pip install 'PyYAML==6.0.2' 'pytest==8.3.5' 'platformdirs==4.9.4'
+        run: |
+          python -m pip install 'PyYAML==6.0.2' 'pytest==8.3.5' 'platformdirs==4.9.4'
+          python -m pip install --no-deps --editable ./platform
       - name: Lint and render CPU, GPU, external service, cloud and multi-camera configurations
         run: python -m tests.ci.helm_contract
       - name: Check publication, promotion and isolated-cluster safeguards

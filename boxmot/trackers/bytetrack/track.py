@@ -1,5 +1,5 @@
-# Mikel Broström 🔥 BoxMOT 🧾 AGPL-3.0 license
-# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSE
+# Mikel Broström 🔥 BoxMOT 🧾 Apache-2.0 license
+# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSES/Apache-2.0.txt
 
 from dataclasses import dataclass
 

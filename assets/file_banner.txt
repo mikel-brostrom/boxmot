@@ -1,2 +1,2 @@
-Mikel Broström 🔥 BoxMOT 🧾 AGPL-3.0 license
-Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSE
+Mikel Broström 🔥 BoxMOT 🧾 AGPL-3.0-or-later license
+Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSES/AGPL-3.0-or-later.txt

@@ -4,6 +4,10 @@ The tracker service has two deployment profiles. Both receive detections from
 an external detector and associate them into persistent tracks; neither image
 runs detector inference. Each stream/session URL owns one tracker instance.
 
+The service is part of the AGPL-3.0-or-later online platform, delivered through
+these images or an editable source checkout. The Apache-2.0 PyPI package
+contains the tracker library and local CLI, and excludes the service.
+
 | Profile | Build target | Image | Frame pixels |
 | --- | --- | --- | --- |
 | CPU geometry | `service-cpu` | `boxmot/boxmot-service:latest` | Not required |
@@ -29,7 +33,7 @@ NVIDIA Container Toolkit and a ReID checkpoint mounted at
 `/models/osnet_x0_25_msmt17.pt`:
 
 ```bash
-docker build --target service-gpu -f docker/Dockerfile -t boxmot/boxmot-service:local-gpu .
+docker build --target service-gpu -f platform/docker/Dockerfile -t boxmot/boxmot-service:local-gpu .
 docker run --rm --gpus all -p 8000:8000 \
   -v "$PWD/models/osnet_x0_25_msmt17.pt:/models/osnet_x0_25_msmt17.pt:ro" \
   -e BOXMOT_SERVICE_REID_WEIGHTS=/models/osnet_x0_25_msmt17.pt \
@@ -39,7 +43,7 @@ docker run --rm --gpus all -p 8000:8000 \
 To build the CPU service locally instead:
 
 ```bash
-docker build --target service-cpu -f docker/Dockerfile -t boxmot/boxmot-service:local .
+docker build --target service-cpu -f platform/docker/Dockerfile -t boxmot/boxmot-service:local .
 docker run --rm -p 8000:8000 boxmot/boxmot-service:local
 ```
 
@@ -53,16 +57,23 @@ available. Existing sessions can continue sending frames.
 
 ### Run without Docker
 
-The installed package also provides a single-worker service entry point:
+Use a source checkout for the single-worker service. From the repository root:
 
 ```bash
-boxmot install --extra service
-boxmot-service
+pip install "uv==0.13.7"
+uv sync --extra cpu --group platform
+uv run --no-sync python -m boxmot_platform.engine.service
 ```
 
-It defaults to the CPU profile and listens on `0.0.0.0:8000`. Set the same
+`--group platform` installs both workspace packages in editable mode.
+The core `boxmot` wheel remains independent of the platform.
+See [source installation](../getting-started/installation.md#online-platform)
+for cloning the repository. There is no `boxmot-service` console command.
+
+The service defaults to the CPU profile and listens on `0.0.0.0:8000`. Set the same
 environment variables listed below to configure it. For the GPU profile, select
-a CUDA PyTorch environment and supply an existing ReID checkpoint; the service
+a CUDA PyTorch environment with `uv sync --extra cu130 --group platform` and
+supply an existing ReID checkpoint; the service
 does not download missing weights at startup.
 
 ## Send detections

@@ -333,7 +333,12 @@ def run_track(
     attributes_host: str | None = None,
     **options: Any,
 ) -> TrackRun:
-    """Track with optional components and a server override for attribute configs."""
+    """Track with optional components and a profile, config, or enrichment session.
+
+    Built-in attribute extraction uses a local disk queue and requires the
+    ``attributes`` extra plus an Ollama or vLLM server. Results, including late
+    outcomes after the final frame, are written to ``attributes.jsonl``.
+    """
 
     if isinstance(detector, (str, Path)):
         options["detector"] = detector
@@ -350,14 +355,19 @@ def run_track(
     args = resolve_mode_args("track", args, options)
     reference = attributes if attributes is not None else getattr(args, "attributes", None)
     host = attributes_host if attributes_host is not None else getattr(args, "attributes_host", None)
+    supplied_session = not isinstance(reference, Mapping) and callable(getattr(reference, "update", None))
     if host is not None:
         if reference is None:
             raise ValueError("attributes_host requires an attribute profile or config via attributes.")
-        if not isinstance(reference, Mapping) and callable(getattr(reference, "update", None)):
+        if supplied_session:
             raise ValueError("attributes_host cannot override a caller-owned attribute enricher.")
         from boxmot.attributes.config import resolve_attribute_config
 
         reference = replace(resolve_attribute_config(reference), host=host)
+    elif reference is not None and not supplied_session:
+        from boxmot.attributes.config import resolve_attribute_config
+
+        reference = resolve_attribute_config(reference)
     perception_explicit = any(options.get(name) is not None for name in ("detector", "segmentor", "reid"))
     if reference is None:
         return _run_track(
@@ -373,9 +383,16 @@ def run_track(
         )
     from boxmot.engine.tracking.attributes import AttributeRun
 
+    # Allocate the output directory before creating a worker, so filesystem
+    # errors cannot leave an extraction session running without an owner.
+    output_dir = _output_directory(args)
+    if not supplied_session:
+        from boxmot.attributes import create_attribute_enricher
+
+        reference = create_attribute_enricher(reference)
     with AttributeRun(
         reference,
-        _output_directory(args),
+        output_dir,
         progress=ui_pipeline.update if ui_pipeline is not None else None,
     ) as attribute_run:
         result = _run_track(
@@ -406,11 +423,19 @@ def build_tracking_pipeline(
     segmentor: Any = None,
     encoder: Any = None,
     attributes: Any = None,
+    outputs: PipelineOutputs | None = None,
     profiler: RuntimeProfiler | None = None,
     startup_timings_ms: dict[str, float] | None = None,
     ui_pipeline: Any = None,
 ) -> TrackingPipeline:
-    """Construct reusable perception/tracking components for finite and continuous runs."""
+    """Construct reusable components and optional canonical downstream outputs.
+
+    Requested embeddings are produced upstream so downstream consumers never
+    need tracker-private appearance state, including with a box-only tracker.
+    """
+    if outputs is not None and not isinstance(outputs, PipelineOutputs):
+        raise TypeError("outputs must be a PipelineOutputs object.")
+    requested_outputs = outputs if outputs is not None else PipelineOutputs()
     profiler = profiler if profiler is not None else RuntimeProfiler()
     startup_timings_ms = startup_timings_ms if startup_timings_ms is not None else {}
     requested_geometry = str(getattr(args, "geometry", "auto") or "auto")
@@ -467,6 +492,7 @@ def build_tracking_pipeline(
                 raise TypeError("tracker.generates_embeddings must be bool.")
             if (
                 encoder is None
+                and not requested_outputs.embeddings
                 and requirements.embeddings
                 and generates_embeddings
                 and not detector.capabilities.provides_embeddings
@@ -487,12 +513,18 @@ def build_tracking_pipeline(
         raise TypeError("tracker.generates_embeddings must be bool.")
     if (
         encoder is None
-        and requirements.embeddings
+        and (requirements.embeddings or requested_outputs.embeddings)
         and not detector.capabilities.provides_embeddings
-        and (not generates_embeddings or (tracker_was_injected and getattr(args, "reid", None) is not None))
+        and (
+            requested_outputs.embeddings
+            or not generates_embeddings
+            or (tracker_was_injected and getattr(args, "reid", None) is not None)
+        )
     ):
         reference = getattr(args, "reid", None)
         if reference is None:
+            if requested_outputs.embeddings:
+                raise ValueError("Requested pipeline embeddings require --reid ID_OR_YAML.")
             raise ValueError(f"Tracker {tracker.name!r} requires embeddings; configure --reid ID_OR_YAML.")
         if ui_pipeline is not None:
             ui_pipeline.update("Loading appearance encoder…")
@@ -500,7 +532,9 @@ def build_tracking_pipeline(
             encoder = create_reid_encoder(_reid_spec(args))
 
     segmentor_reference = getattr(args, "segmentor", None)
-    needs_masks = requirements.masks or bool(encoder is not None and encoder.requirements.masks)
+    needs_masks = (
+        requested_outputs.masks or requirements.masks or bool(encoder is not None and encoder.requirements.masks)
+    )
     detector_masks = detector.capabilities.provides_masks
     if segmentor is None and (needs_masks or segmentor_reference is not None) and not detector_masks:
         if segmentor_reference is None:
@@ -525,7 +559,10 @@ def build_tracking_pipeline(
             tracker=tracker,
             segmentor=segmentor,
             reid=encoder,
-            outputs=PipelineOutputs(masks=segmentor_reference is not None),
+            outputs=PipelineOutputs(
+                masks=requested_outputs.masks or segmentor_reference is not None,
+                embeddings=requested_outputs.embeddings,
+            ),
             attributes=attributes,
         )
     return tracking_pipeline

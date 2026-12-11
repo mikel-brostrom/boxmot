@@ -1,0 +1,681 @@
+"""Serve persisted camera evidence independently of live worker availability."""
+
+from __future__ import annotations
+
+import base64
+import json
+import mimetypes
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+
+from boxmot.utils.config import ConfigurationError
+from boxmot_platform.engine.config.cameras import RegistryConfig
+from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
+from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
+
+
+class NoRedirect(HTTPRedirectHandler):
+    """Never follow a camera response to a different upstream destination."""
+
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+
+class MonitorGateway:
+    """Read evidence from PostgreSQL and health from configured camera services."""
+
+    def __init__(
+        self,
+        cameras: dict[str, str],
+        *,
+        database_url_env: str = "BOXMOT_ATTRIBUTES_DATABASE_URL",
+        reader: Any | None = None,
+        calibration: CalibrationConfig | None = None,
+        calibration_store: Any | None = None,
+        registry: RegistryConfig | None = None,
+        registry_store: Any | None = None,
+        live: LiveConfig | None = None,
+        media: MediaConfig | None = None,
+        incidents: IncidentMonitorConfig | None = None,
+        incident_store: Any | None = None,
+    ) -> None:
+        registry = registry or RegistryConfig()
+        if registry.enabled and cameras:
+            raise ValueError("Registry cameras and deployment-managed cameras are mutually exclusive.")
+        if not isinstance(cameras, dict) or (not cameras and not registry.enabled) or len(cameras) > 64:
+            raise ValueError("Configure between 1 and 64 cameras.")
+        for camera, endpoint in cameras.items():
+            if not isinstance(camera, str) or not isinstance(endpoint, str):
+                raise ValueError("Camera IDs and origins must be strings.")
+            parts = urlsplit(endpoint)
+            if parts.port is not None and not 1 <= parts.port <= 65535:
+                raise ValueError("Invalid camera service port.")
+            if (
+                not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,19}", camera)
+                or parts.scheme != "http"
+                or not parts.hostname
+                or parts.username
+                or parts.password
+                or parts.query
+                or parts.fragment
+                or parts.path not in ("", "/")
+            ):
+                raise ValueError("Camera services require DNS camera IDs and credential-free HTTP origins.")
+        self.cameras = {key: value.rstrip("/") for key, value in cameras.items()}
+        incident_settings = incidents or IncidentMonitorConfig()
+        self._incidents = None
+        from boxmot_platform.engine.monitoring.live import LiveFrames, WhepProxy
+
+        self._live_config = live or LiveConfig()
+        self._live_policies: dict[str, LiveConfig] = {}
+        self._live_frames = LiveFrames(self._live_config)
+        self._media = WhepProxy(media) if media is not None and media.enabled else None
+        self._registry_config = registry
+        self._registry = None
+        self._camera_records: dict[str, dict[str, Any]] = {}
+        self._calibration = None
+        self._groups = None
+        if registry.enabled:
+            if registry_store is None:
+                from boxmot_platform.engine.cameras.store import RegistryStore
+
+                registry_store = RegistryStore(database_url_env, registry.scope)
+            self._registry = registry_store
+        if (calibration is not None and calibration.enabled) or registry.enabled:
+            settings = calibration or CalibrationConfig()
+            if calibration_store is None:
+                from boxmot_platform.engine.calibration.site_store import CalibrationStore
+
+                calibration_store = CalibrationStore(
+                    database_url_env,
+                    list(self.cameras),
+                    capture_retention_seconds=settings.capture_retention_seconds,
+                    capture_max_bytes=settings.capture_max_bytes,
+                    process_jobs=settings.enabled,
+                )
+            self._groups = calibration_store
+            if settings.enabled:
+                self._calibration = calibration_store
+        if reader is None:
+            from boxmot_platform.engine.monitoring.archive import EvidenceReader
+
+            try:
+                reader = EvidenceReader(database_url_env, cameras=list(self.cameras))
+            except Exception:
+                if self._groups is not None:
+                    self._groups.close()
+                if self._registry is not None:
+                    self._registry.close()
+                raise
+        self._reader = reader
+        if incident_settings.enabled:
+            try:
+                if incident_store is None:
+                    from boxmot_platform.engine.incidents.store import IncidentStore
+
+                    incident_store = IncidentStore(database_url_env)
+                self._incidents = incident_store
+            except BaseException:
+                self._reader.close()
+                if self._groups is not None:
+                    self._groups.close()
+                if self._registry is not None:
+                    self._registry.close()
+                raise
+        self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="monitor-upstream")
+        self._status_lock = threading.Lock()
+        self._status_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._status_jobs: dict[str, Any] = {}
+
+    def _refresh_registry(self) -> None:
+        """Discover registered cameras without restarting the viewer or trusting URLs from clients."""
+        if self._registry is None:
+            return
+        records = self._registry.list()
+        self._camera_records = {record["id"]: record for record in records}
+        self.cameras = {
+            record["id"]: f"http://{self._registry_config.resource_prefix}-{record['id']}:8080"
+            for record in records
+        }
+        self._reader.cameras = list(self.cameras)
+        self._groups.set_cameras(list(self.cameras))
+
+    def registry_request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Manage camera records and groups without exposing calibration editing routes."""
+        parsed = urlsplit(path)
+        if parsed.query or parsed.fragment or len(path) > 512:
+            raise ValueError("Camera management does not accept query parameters.")
+        if method == "GET" and parsed.path == "/api/registry/status":
+            return {"enabled": self._registry is not None}
+        if self._registry is None:
+            raise KeyError("Camera registration is not enabled.")
+        self._refresh_registry()
+        if re.fullmatch(r"/api/registry/groups(?:/[a-z0-9-]+/mode)?", parsed.path):
+            result = self._groups.request(
+                method, parsed.path.replace("/api/registry/", "/api/calibration/", 1), payload
+            )
+            for group in result.get("groups", []) + ([result["group"]] if "group" in result else []):
+                group["status"] = (
+                    "not_required" if group["mode"] == "independent" else
+                    "calibrated" if group["active_version"] is not None else
+                    "invalidated" if group["invalidated_reason"] is not None else "uncalibrated"
+                )
+        elif re.fullmatch(r"/api/registry/cameras(?:/[a-z0-9-]+)?", parsed.path):
+            result = self._registry.request(method, parsed.path, payload)
+        else:
+            raise KeyError("Unknown camera management route.")
+        return result
+
+    def _live_status(self, camera: str) -> dict[str, Any]:
+        """Discover tiles immediately while shared health/archive refreshes run asynchronously."""
+        with self._status_lock:
+            future = self._status_jobs.get(camera)
+            if future is not None and future.done():
+                try:
+                    result = future.result()
+                except Exception:
+                    result = {"id": camera, "status": "offline", "health": None, "archive": None}
+                self._status_cache[camera] = (time.monotonic(), result)
+                del self._status_jobs[camera]
+            cached_at, result = self._status_cache.get(camera, (0, {
+                "id": camera, "status": "connecting", "health": None, "archive": None,
+            }))
+            if camera not in self._status_jobs and time.monotonic() - cached_at > 2:
+                self._status_jobs[camera] = self._pool.submit(self._status, camera)
+            result = {**result, "live": asdict(self._live_policies.get(camera, self._live_config))}
+            if self._media is not None:
+                result["live"]["whep_url"] = f"/api/cameras/{camera}/whep"
+            if camera in self._camera_records:
+                record = self._camera_records[camera]
+                result.update({key: record[key] for key in ("name", "location", "enabled", "revision")})
+                result["provisioning"] = record["status"]
+                if not record["enabled"]:
+                    result["status"] = "offline"
+            return result
+
+    def incident_request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Scope every rule and evidence operation to one configured camera."""
+        parsed = urlsplit(path)
+        if len(path) > 2048 or parsed.fragment:
+            raise ValueError("Invalid incident route.")
+        if method == "GET" and parsed.path == "/api/incidents/status" and not parsed.query:
+            return {"enabled": self._incidents is not None}
+        if self._incidents is None:
+            raise KeyError("Incidents are not enabled.")
+        self._refresh_registry()
+        params = parse_qs(parsed.query, max_num_fields=4, keep_blank_values=True)
+        if any(len(values) != 1 for values in params.values()):
+            raise ValueError("Repeated incident query parameters are not supported.")
+        body = dict(payload or {})
+        if method == "GET":
+            allowed = {"camera", "state"} if parsed.path == "/api/incidents/events" else {"camera"}
+            if set(params) - allowed:
+                raise ValueError("Invalid incident query parameters.")
+            camera = params.get("camera", [None])[0]
+        else:
+            if parsed.query:
+                raise ValueError("Incident changes do not accept query parameters.")
+            camera = body.pop("camera_id", None)
+        if not isinstance(camera, str) or not camera:
+            raise ValueError("Select a camera for incident operations.")
+        if camera not in self.cameras:
+            raise KeyError("The selected camera is unavailable.")
+        if parsed.path == "/api/incidents/zones":
+            if method == "GET":
+                return {"zones": self._incidents.list_zones(camera)}
+            if method == "POST":
+                return {"zone": self._incidents.save_zone(camera, body)}
+        if method == "GET" and parsed.path == "/api/incidents/events":
+            state = params.get("state", ["open"])[0]
+            if state not in {"open", "all"}:
+                raise ValueError("Incident state must be open or all.")
+            return {"events": self._incidents.list_events(camera, state=state, limit=100)}
+        match = re.fullmatch(r"/api/incidents/zones/([a-z0-9_-]{1,64})/delete", parsed.path)
+        if method == "POST" and match:
+            if set(body) != {"revision"}:
+                raise ValueError("Deleting a zone requires its revision.")
+            self._incidents.delete_zone(camera, match[1], body["revision"])
+            return {"deleted": True}
+        match = re.fullmatch(r"/api/incidents/events/([a-z0-9_-]{1,64})(/ack)?", parsed.path)
+        if match:
+            identity, action = match.groups()
+            if method == "POST" and action == "/ack":
+                if body:
+                    raise ValueError("Acknowledgement accepts only camera_id.")
+                return {"event": self._incidents.acknowledge(camera, identity)}
+            if method == "GET" and action is None:
+                jpeg, event = self._incidents.evidence(camera, identity)
+                return {"event": {**event, "image": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")}}
+        raise KeyError("Unknown incident route.")
+
+    def calibration_request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Dispatch calibration operations and resolve scoped archive captures."""
+        parsed = urlsplit(path)
+        if parsed.query or parsed.fragment or len(path) > 512:
+            raise ValueError("Calibration requests do not accept query parameters.")
+        if method == "GET" and parsed.path == "/api/calibration/status":
+            return {"enabled": self._calibration is not None}
+        if self._calibration is None:
+            raise KeyError("Calibration is not enabled.")
+        self._refresh_registry()
+        if method == "POST" and re.fullmatch(r"/api/calibration/groups/[a-z0-9-]+/captures", parsed.path):
+            if payload is not None and "frame_id" in payload:
+                if set(payload) != {"camera_id", "frame_id"}:
+                    raise ValueError("A retained-frame capture requires only camera_id and frame_id.")
+                camera, identity = payload["camera_id"], payload["frame_id"]
+                if not isinstance(camera, str) or camera not in self.cameras or not isinstance(identity, str):
+                    raise ValueError("Select a configured camera and retained frame.")
+                frame = self.evidence(camera, "frame", urlencode({"id": identity})).get("frame")
+                if frame is None:
+                    raise KeyError("The selected frame has expired.")
+                payload = {
+                    "camera_id": camera,
+                    "frame_id": frame["id"],
+                    "image": frame["image"],
+                    "width": frame["width"],
+                    "height": frame["height"],
+                }
+        return self._calibration.request(method, parsed.path, payload)
+
+    def fetch(self, camera: str, route: str, query: str = "") -> dict[str, Any]:
+        """Read a bounded upstream JSON response without exposing transport details."""
+        if camera not in self.cameras or route != "healthz" or query:
+            raise ValueError("Unknown camera or route.")
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+        try:
+            response = opener.open(f"{self.cameras[camera]}/{route}" + (f"?{query}" if query else ""), timeout=2)
+        except HTTPError as exc:
+            # Health errors still carry the same useful JSON state.
+            if route != "healthz" or exc.code != 503:
+                raise
+            response = exc
+        with response:
+            raw = response.read(8 * 1024 * 1024 + 1)
+            if len(raw) > 8 * 1024 * 1024:
+                raise ValueError("Camera response exceeded the viewer limit.")
+            return json.loads(raw)
+
+    def evidence(self, camera: str, route: str, query: str = "") -> dict[str, Any]:
+        """Read scoped storage without requiring a running camera worker."""
+        if camera not in self.cameras or route not in {"status", "frame", "search", "crops"}:
+            raise ValueError("Unknown camera or route.")
+        try:
+            return self._reader.read(camera, f"/viewer/{route}" + (f"?{query}" if query else ""))
+        except ConfigurationError:
+            raise ConnectionError("Observation storage is unavailable.") from None
+
+    def camera_groups(self) -> dict[str, Any]:
+        """Read viewer-scoped group metadata with the same storage error boundary."""
+        try:
+            return self._reader.camera_groups(list(self.cameras))
+        except ConfigurationError:
+            raise ConnectionError("Camera group storage is unavailable.") from None
+
+    def _status(self, camera: str) -> dict[str, Any]:
+        try:
+            health = self.fetch(camera, "healthz")
+        except Exception:
+            health = None
+        try:
+            archive = self.evidence(camera, "status")
+        except Exception:
+            archive = None
+        if archive is not None and health is not None:
+            archive = {
+                **archive,
+                **{
+                    key: value
+                    for key, value in (health.get("preview") or {}).items()
+                    if key in {"dropped", "failures", "crop_dropped", "crop_failures"}
+                },
+            }
+        status = "offline"
+        if health is not None:
+            status = "live" if health.get("ready") else "connecting" if not health.get("initialized") else "stale"
+            if health.get("initialized") and not health.get("connected"):
+                status = "offline"
+        result = {"id": camera, "status": status, "health": health, "archive": archive}
+        policy = self._live_config
+        if health is not None and policy.enabled:
+            settings = health.get("live_preview")
+            if isinstance(settings, dict):
+                try:
+                    policy = LiveConfig(**{key: settings[key] for key in ("enabled", "fps", "width", "max_age_s")})
+                except (KeyError, ConfigurationError):
+                    policy = LiveConfig()
+            else:
+                policy = LiveConfig()
+        self._live_policies[camera] = policy
+        result["live"] = asdict(policy)
+        if self._media is not None:
+            result["live"]["whep_url"] = f"/api/cameras/{camera}/whep"
+        if camera in self._camera_records:
+            record = self._camera_records[camera]
+            result.update({key: record[key] for key in ("name", "location", "enabled", "revision")})
+            result["provisioning"] = record["status"]
+        return result
+
+    def live_camera(self, camera: str) -> str:
+        """Use discovered, trusted endpoints without database work per frame."""
+        if camera not in self.cameras:
+            raise KeyError("Unknown camera.")
+        if camera in self._camera_records and not self._camera_records[camera]["enabled"]:
+            raise KeyError("Camera is disabled.")
+        return self.cameras[camera]
+
+    def live_frame(self, path: str) -> bytes | None:
+        """Read an immutable live frame; retained evidence uses its existing API."""
+        parsed = urlsplit(path)
+        match = re.fullmatch(r"/api/cameras/([a-z0-9-]+)/live", parsed.path)
+        if not self._live_config.enabled or match is None:
+            raise KeyError("Live preview is disabled.")
+        params = parse_qs(parsed.query, max_num_fields=1, keep_blank_values=True)
+        if set(params) - {"after"} or any(len(value) != 1 for value in params.values()):
+            raise ValueError("Invalid live preview query.")
+        after = params.get("after", [""])[0]
+        if after and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", after):
+            raise ValueError("Invalid live frame identity.")
+        camera = match[1]
+        policy = self._live_policies.get(camera, self._live_config)
+        if not policy.enabled:
+            raise KeyError("Live preview is disabled for this camera.")
+        return self._live_frames.read(camera, self.live_camera(camera), after, policy=policy)
+
+    def read(self, path: str) -> dict[str, Any]:
+        """Expose camera status, synchronized snapshots and scoped observation search."""
+        self._refresh_registry()
+        parsed = urlsplit(path)
+        params = parse_qs(parsed.query, max_num_fields=12, keep_blank_values=True)
+        allowed = {
+            "at",
+            "id",
+            "from",
+            "to",
+            "q",
+            "class",
+            "session",
+            "track",
+            "generation",
+            "attribute",
+            "value",
+            "sample",
+        }
+        if any(key not in allowed | {"camera", "group", "ungrouped"} for key in params) or any(
+            len(v) != 1 for v in params.values()
+        ):
+            raise ValueError("Invalid query parameters.")
+        if len(parsed.query) > 2048:
+            raise ValueError("Query is too long.")
+        if parsed.path != "/api/search" and {"group", "ungrouped"}.intersection(params):
+            raise ValueError("Camera group filters are only supported for search.")
+        if parsed.path == "/api/camera-groups":
+            if parsed.query or parsed.fragment:
+                raise ValueError("Camera groups do not accept query parameters.")
+            return self.camera_groups()
+        if parsed.path == "/api/association/status":
+            if params:
+                raise ValueError("Association status does not accept query parameters.")
+            return self._reader.association_status(list(self.cameras))
+        match = re.fullmatch(r"/api/association/identities/([A-Za-z0-9_-]{1,128})", parsed.path)
+        if match:
+            if params:
+                raise ValueError("Global identity reads do not accept query parameters.")
+            return self._reader.association_identity(list(self.cameras), match[1])
+        if parsed.path == "/api/cameras":
+            cameras = (
+                [self._live_status(camera) for camera in self.cameras] if self._live_config.enabled
+                else list(self._pool.map(self._status, self.cameras))
+            )
+            if cameras and all(camera["archive"] is None for camera in cameras) and not self._live_config.enabled:
+                raise ConnectionError("Observation storage is unavailable.")
+            return {"cameras": cameras}
+        if parsed.path == "/api/search":
+            selected = params.pop("camera", [""])[0]
+            group_id = params.pop("group", [None])[0]
+            ungrouped = params.pop("ungrouped", [None])[0]
+            if group_id is not None and ungrouped is not None:
+                raise ValueError("Select one camera group filter.")
+            cameras = list(self.cameras)
+            if group_id is not None or ungrouped is not None:
+                if ungrouped is not None and ungrouped != "1":
+                    raise ValueError("Ungrouped search requires ungrouped=1.")
+                if group_id is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", group_id):
+                    raise ValueError("Invalid camera group.")
+                groups = self.camera_groups()["groups"]
+                if group_id is not None:
+                    group = next((item for item in groups if item["id"] == group_id), None)
+                    if group is None:
+                        raise ValueError("Unknown camera group.")
+                    cameras = [camera for camera in cameras if camera in group["camera_ids"]]
+                else:
+                    grouped = {camera for group in groups for camera in group["camera_ids"]}
+                    cameras = [camera for camera in cameras if camera not in grouped]
+            if selected:
+                if selected not in cameras:
+                    raise ValueError("Unknown camera in the selected group.")
+                cameras = [selected]
+            if not cameras:
+                return {"observations": [], "truncated": False, "unavailable": []}
+            query = urlencode({key: values[0] for key, values in params.items()})
+
+            def search(camera: str) -> dict[str, Any]:
+                try:
+                    return {"camera": camera, **self.evidence(camera, "search", query)}
+                except ValueError:
+                    raise
+                except Exception:
+                    return {"camera": camera, "unavailable": True, "observations": []}
+
+            results = list(self._pool.map(search, cameras))
+            if all(result.get("unavailable") for result in results):
+                raise ConnectionError("Observation storage is unavailable.")
+            observations = sorted(
+                [row for result in results for row in result["observations"]], key=lambda row: row["seen"], reverse=True
+            )
+            return {
+                "observations": observations[:500],
+                "truncated": len(observations) > 500 or any(result.get("truncated") for result in results),
+                "unavailable": [result["camera"] for result in results if result.get("unavailable")],
+            }
+        match = re.fullmatch(r"/api/cameras/([a-z0-9-]+)/(frame|search|crops)", parsed.path)
+        if match:
+            return self.evidence(match[1], match[2], parsed.query)
+        raise ValueError("Unknown endpoint.")
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=True, cancel_futures=True)
+        self._reader.close()
+        if self._groups is not None:
+            self._groups.close()
+        if self._registry is not None:
+            self._registry.close()
+        if self._incidents is not None:
+            self._incidents.close()
+
+
+def create_server(gateway: MonitorGateway, host: str, port: int, static_dir: Path) -> ThreadingHTTPServer:
+    """Serve one same-origin app; the chart exposes a ClusterIP service only."""
+    static_dir = static_dir.resolve()
+
+    class Handler(BaseHTTPRequestHandler):
+        def management_response(self, method: str, *, registry: bool = False, incidents: bool = False) -> None:
+            """Bound management input and sanitize storage errors."""
+            from boxmot_platform.engine.calibration.site_store import CalibrationConflict
+            from boxmot_platform.engine.cameras.store import RegistryConflict
+            from boxmot_platform.engine.incidents.store import IncidentConflict
+
+            status, payload = 200, None
+            label = "Incidents" if incidents else "Camera management" if registry else "Calibration"
+            try:
+                if method == "POST":
+                    if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
+                        raise ValueError("Send changes as application/json.")
+                    if self.headers.get("Transfer-Encoding"):
+                        raise ValueError("Chunked requests are not supported.")
+                    length = int(self.headers.get("Content-Length", "0"))
+                    maximum = 64 * 1024 if registry or incidents else 6 * 1024 * 1024
+                    if not 1 <= length <= maximum:
+                        raise ValueError(f"{label} request exceeds the JSON size limit.")
+                    self.connection.settimeout(10)
+                    raw = self.rfile.read(length)
+                    if len(raw) != length:
+                        raise ValueError("Incomplete request.")
+                    try:
+                        payload = json.loads(raw)
+                    except (ValueError, UnicodeError, RecursionError):
+                        raise ValueError("Invalid JSON.") from None
+                    if not isinstance(payload, dict):
+                        raise ValueError("Request must be a JSON object.")
+                dispatch = (
+                    gateway.incident_request if incidents else
+                    gateway.registry_request if registry else gateway.calibration_request
+                )
+                response = dispatch(method, self.path, payload)
+            except KeyError:
+                status, response = 404, {"error": f"{label} or selected resource was not found."}
+            except (CalibrationConflict, RegistryConflict, IncidentConflict) as exc:
+                status, response = 409, {"error": str(exc)}
+            except ConfigurationError:
+                status, response = 503, {"error": f"{label} storage or processing is unavailable."}
+            except ValueError as exc:
+                status, response = 400, {"error": str(exc)}
+            except Exception:
+                status, response = 503, {"error": f"{label} storage or processing is unavailable."}
+            self.respond(status, json.dumps(response, allow_nan=False).encode(), "application/json")
+
+        def do_POST(self) -> None:
+            """Accept writes through the management and media APIs."""
+            path = urlsplit(self.path).path
+            if re.fullmatch(r"/api/cameras/[a-z0-9-]+/whep", path):
+                self.media_response("POST")
+            elif path.startswith("/api/calibration/"):
+                self.management_response("POST")
+            elif path.startswith("/api/registry/"):
+                self.management_response("POST", registry=True)
+            elif path.startswith("/api/incidents/"):
+                self.management_response("POST", incidents=True)
+            else:
+                self.respond(405, b'{"error":"This endpoint is read-only"}', "application/json")
+
+        def do_DELETE(self) -> None:
+            """Release a browser's opaque, scoped media session."""
+            self.media_response("DELETE")
+
+        def media_response(self, method: str) -> None:
+            """Proxy bounded SDP only to the administrator-configured relay."""
+            try:
+                parsed = urlsplit(self.path)
+                match = re.fullmatch(r"/api/cameras/([a-z0-9-]+)/whep(?:/([a-f0-9]{32}))?", parsed.path)
+                if match is None or parsed.query or gateway._media is None:
+                    raise KeyError("Unknown media route.")
+                camera, identity = match.groups()
+                origin = self.headers.get("Origin")
+                if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+                    self.respond(403, b'{"error":"Cross-origin signaling is not allowed"}', "application/json")
+                    return
+                if method == "DELETE" and identity:
+                    gateway._media.delete(camera, identity)
+                    self.respond(204, b"", "application/sdp")
+                    return
+                gateway.live_camera(camera)
+                if method != "POST" or identity:
+                    raise ValueError("Invalid media signaling method.")
+                content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip()
+                if self.headers.get("Transfer-Encoding") or content_type != "application/sdp":
+                    raise ValueError("Send a bounded SDP offer.")
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 128 * 1024:
+                    raise ValueError("Invalid SDP length.")
+                self.connection.settimeout(10)
+                offer = self.rfile.read(length)
+                if len(offer) != length or not offer.startswith(b"v=0"):
+                    raise ValueError("Invalid SDP offer.")
+                answer, location = gateway._media.create(camera, offer)
+                self.respond(201, answer, "application/sdp", {"Location": location})
+            except KeyError:
+                self.respond(404, b'{"error":"Camera or video session unavailable"}', "application/json")
+            except ValueError:
+                self.respond(400, b'{"error":"Invalid video signaling request"}', "application/json")
+            except Exception:
+                self.respond(503, b'{"error":"Camera live video unavailable"}', "application/json")
+
+        def do_GET(self) -> None:
+            """Return controlled errors without camera URLs or driver messages."""
+            path = urlsplit(self.path).path
+            if path.startswith("/api/calibration/"):
+                self.management_response("GET")
+                return
+            if path.startswith("/api/registry/"):
+                self.management_response("GET", registry=True)
+                return
+            if path.startswith("/api/incidents/"):
+                self.management_response("GET", incidents=True)
+                return
+            status = 200
+            content_type = "application/json"
+            if re.fullmatch(r"/api/cameras/[a-z0-9-]+/live", path):
+                try:
+                    packet = gateway.live_frame(self.path)
+                    self.respond(200 if packet else 204, packet or b"", "application/octet-stream")
+                except KeyError:
+                    self.respond(404, b'{"error":"Camera live preview unavailable"}', "application/json")
+                except ValueError:
+                    self.respond(400, b'{"error":"Invalid live preview request"}', "application/json")
+                except Exception:
+                    self.respond(503, b'{"error":"Camera live preview unavailable"}', "application/json")
+                return
+            if path == "/healthz":
+                body = b'{"status":"ok"}'
+            elif path.startswith("/api/"):
+                try:
+                    body = json.dumps(gateway.read(self.path), allow_nan=False).encode()
+                except ValueError:
+                    status, body = 400, b'{"error":"Invalid camera or query"}'
+                except Exception:
+                    status, body = 503, b'{"error":"Observation storage unavailable"}'
+            else:
+                file = (static_dir / ("index.html" if path == "/" else path.lstrip("/"))).resolve()
+                if file.is_relative_to(static_dir) and file.is_file():
+                    content_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+                    body = file.read_bytes()
+                else:
+                    status, body = 404, b'{"error":"UI asset not found; build the monitor frontend"}'
+            self.respond(status, body, content_type)
+
+        def respond(self, status: int, body: bytes, content_type: str, headers: dict[str, str] | None = None) -> None:
+            """Use the same no-cache and browser isolation headers for every response."""
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+                "style-src 'self' 'unsafe-inline'; "
+                "frame-ancestors 'none'; base-uri 'none'",
+            )
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    return server

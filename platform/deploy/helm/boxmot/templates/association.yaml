@@ -1,0 +1,77 @@
+{{- if .Values.association.enabled }}
+{{- $name := printf "%s-association" (include "boxmot.fullname" .) }}
+{{- $settings := .Values.association }}
+{{- $ctx := dict "root" . "component" "association" "name" $name "settings" $settings }}
+{{- $config := deepCopy $settings.config }}
+{{- $_ := set $config "database_url_env" "BOXMOT_ATTRIBUTES_DATABASE_URL" }}
+{{- $_ := set $config "health_port" 8080 }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+data:
+  association.yaml: |
+    {{- toYaml $config | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "boxmot.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "boxmot.selectorLabels" $ctx | nindent 8 }}
+        {{- with $settings.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ toJson $config | sha256sum }}
+        boxmot.io/secret-revision: {{ .Values.secretRevision | quote }}
+        {{- with $settings.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "boxmot.podSettings" $ctx | nindent 6 }}
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: association
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [boxmot-platform, associate, --config, /etc/platform/boxmot_platform/association.yaml]
+          env:
+            {{- include "boxmot.databaseEnv" . | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml $settings.resources | nindent 12 }}
+          ports:
+            - {name: health, containerPort: 8080}
+          startupProbe:
+            httpGet: {path: /healthz, port: health}
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+          volumeMounts:
+            - {name: config, mountPath: /etc/boxmot, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+{{- include "boxmot.serviceAccount" $ctx }}
+{{- end }}

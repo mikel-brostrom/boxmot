@@ -1,0 +1,347 @@
+"""Camera workload reconciliation without Kubernetes or model downloads."""
+
+from __future__ import annotations
+
+import copy
+import json
+from io import BytesIO
+from urllib.error import HTTPError
+
+import pytest
+import yaml
+from boxmot_platform.engine.cameras.controller import ControllerConfig, reconcile_camera, render_camera
+from boxmot_platform.engine.cameras.kubernetes import (
+    KubernetesClient,
+    KubernetesError,
+    OwnershipConflict,
+    apply_resource,
+)
+
+
+@pytest.fixture
+def config():
+    """Use the controller's exact input format with a minimal administrator profile."""
+    camera = "__BOXMOT_CAMERA_ID__"
+    labels = {"boxmot.io/camera": camera}
+    name = f"test-{camera}"
+    manifests = [
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": name + "-config"},
+            "data": {"stream.yaml": yaml.safe_dump({"camera_id": camera, "source_url_env": "BOXMOT_CAMERA_URL"})},
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": {"name": name + "-outputs"},
+            "spec": {"resources": {"requests": {"storage": "1Gi"}}},
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {"name": name},
+            "spec": {"selector": labels, "ports": [{"port": 8080}]},
+        },
+        {
+            "apiVersion": "batch/v1",
+            "kind": "CronJob",
+            "metadata": {"name": name + "-out-gc"},
+            "spec": {"suspend": False},
+        },
+        {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {"name": name},
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": labels},
+                "template": {
+                    "metadata": {"labels": labels},
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "camera",
+                                "resources": {"requests": {"cpu": "1000m", "memory": "2048Mi"}, "limits": {"cpu": 2}},
+                                "env": [
+                                    {
+                                        "name": "BOXMOT_CAMERA_URL",
+                                        "valueFrom": {
+                                            "secretKeyRef": {
+                                                "name": "__BOXMOT_SOURCE_SECRET__",
+                                                "key": "__BOXMOT_SOURCE_KEY__",
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                },
+            },
+        },
+    ]
+    return ControllerConfig(
+        scope="site-a", namespace="boxmot", resource_prefix="test", manifest_template=yaml.safe_dump_all(manifests)
+    )
+
+
+@pytest.fixture
+def camera():
+    return {
+        "id": "door",
+        "source_secret": {"name": "source.door", "key": "url"},
+        "enabled": True,
+        "revision": 1,
+        "name": "Door",
+        "location": "Entrance",
+    }
+
+
+class FakeKubernetes:
+    """Model API defaulting, resource-version checks and asynchronous readiness."""
+
+    def __init__(self):
+        self.objects = {}
+        self.writes = []
+
+    def get(self, kind, name):
+        return copy.deepcopy(self.objects.get((kind, name)))
+
+    def create(self, manifest):
+        key = (manifest["kind"], manifest["metadata"]["name"])
+        assert key not in self.objects
+        value = copy.deepcopy(manifest)
+        value["metadata"].update(resourceVersion="1", generation=1)
+        if manifest["kind"] == "Service":
+            value["spec"].update(
+                clusterIP="10.0.0.5", clusterIPs=["10.0.0.5"], ipFamilies=["IPv4"], ipFamilyPolicy="SingleStack"
+            )
+        self.objects[key] = value
+        self.writes.append(("create", key))
+        return copy.deepcopy(value)
+
+    def replace(self, manifest):
+        key = (manifest["kind"], manifest["metadata"]["name"])
+        before = self.objects[key]
+        assert manifest["metadata"]["resourceVersion"] == before["metadata"]["resourceVersion"]
+        value = copy.deepcopy(manifest)
+        value["metadata"].update(
+            resourceVersion=str(int(before["metadata"]["resourceVersion"]) + 1),
+            generation=before["metadata"]["generation"] + 1,
+        )
+        value["status"] = before.get("status", {})
+        self.objects[key] = value
+        self.writes.append(("replace", key))
+        return copy.deepcopy(value)
+
+    def converge(self, name="test-door"):
+        value = self.objects[("Deployment", name)]
+        replicas = value["spec"]["replicas"]
+        value["status"] = {
+            "observedGeneration": value["metadata"]["generation"],
+            "replicas": replicas,
+            "updatedReplicas": replicas,
+            "availableReplicas": replicas,
+        }
+
+
+def test_registration_disabled_does_not_allocate_workloads(config, camera):
+    client = FakeKubernetes()
+    status = reconcile_camera(config, client, {**camera, "enabled": False})
+    assert status["phase"] == "disabled" and client.writes == []
+
+
+def test_enable_restart_and_disable_converge_without_replacing_storage(config, camera):
+    client = FakeKubernetes()
+    assert reconcile_camera(config, client, camera)["phase"] == "starting"
+    assert client.writes[-1] == ("create", ("Deployment", "test-door"))
+    client.converge()
+    assert reconcile_camera(config, client, camera)["phase"] == "ready"
+    assert len(client.writes) == 5
+    restarted = copy.deepcopy(camera)
+    restarted.update(revision=2, source_secret={"name": "new-source", "key": "rtsp"})
+    assert reconcile_camera(config, client, restarted)["phase"] == "starting"
+    assert client.writes[-1] == ("replace", ("Deployment", "test-door"))
+    client.converge()
+    assert reconcile_camera(config, client, restarted)["phase"] == "ready"
+    stopped = {**restarted, "enabled": False, "revision": 3}
+    assert reconcile_camera(config, client, stopped)["phase"] == "stopping"
+    client.converge()
+    assert reconcile_camera(config, client, stopped)["phase"] == "disabled"
+    assert client.objects[("Deployment", "test-door")]["spec"]["replicas"] == 0
+    assert client.objects[("CronJob", "test-door-out-gc")]["spec"]["suspend"] is False
+    assert [write for write in client.writes if write[1][0] == "PersistentVolumeClaim"] == [
+        ("create", ("PersistentVolumeClaim", "test-door-outputs"))
+    ]
+
+
+def test_ownership_conflict_prevents_partial_creation(config, camera):
+    client = FakeKubernetes()
+    client.objects[("Service", "test-door")] = {"metadata": {"labels": {"app.kubernetes.io/managed-by": "Helm"}}}
+    with pytest.raises(OwnershipConflict, match="different owner"):
+        reconcile_camera(config, client, camera)
+    assert client.writes == []
+
+
+def test_drift_reconciliation_preserves_service_allocations_and_volume_size(config, camera):
+    client = FakeKubernetes()
+    reconcile_camera(config, client, camera)
+    client.objects[("Deployment", "test-door")]["spec"]["replicas"] = 0
+    client.objects[("Service", "test-door")]["spec"]["ports"] = [{"port": 8888}]
+    client.objects[("PersistentVolumeClaim", "test-door-outputs")]["spec"]["resources"]["requests"]["storage"] = "4Gi"
+    reconcile_camera(config, client, camera)
+    assert client.objects[("Deployment", "test-door")]["spec"]["replicas"] == 1
+    service = client.objects[("Service", "test-door")]["spec"]
+    assert service["ports"] == [{"port": 8080}] and service["clusterIPs"] == ["10.0.0.5"]
+    assert (
+        client.objects[("PersistentVolumeClaim", "test-door-outputs")]["spec"]["resources"]["requests"]["storage"]
+        == "4Gi"
+    )
+
+
+def test_api_quantity_canonicalization_does_not_cause_repeated_updates(config, camera):
+    """Kubernetes returns equivalent CPU/memory quantities in canonical notation."""
+    client = FakeKubernetes()
+    reconcile_camera(config, client, camera)
+    worker = client.objects[("Deployment", "test-door")]["spec"]["template"]["spec"]["containers"][0]
+    worker["resources"] = {"requests": {"cpu": "1", "memory": "2Gi"}, "limits": {"cpu": "2"}}
+    original_writes = list(client.writes)
+    reconcile_camera(config, client, camera)
+    assert client.writes == original_writes
+    worker["resources"]["requests"]["cpu"] = "500m"
+    reconcile_camera(config, client, camera)
+    assert client.writes[-1] == ("replace", ("Deployment", "test-door"))
+
+
+def test_scalar_substitution_never_interpolates_user_labels_or_partial_tokens(config, camera):
+    original = render_camera(config, camera)
+    camera["name"] = "\nkind: ClusterRole\n"
+    camera["location"] = "__BOXMOT_CAMERA_ID__"
+    camera["revision"] = 2
+    manifests = render_camera(config, camera)
+    assert manifests == original
+    assert "ClusterRole" not in json.dumps(manifests)
+    worker = next(obj for obj in manifests if obj["kind"] == "Deployment")
+    secret = worker["spec"]["template"]["spec"]["containers"][0]["env"][0]["valueFrom"]["secretKeyRef"]
+    assert secret == camera["source_secret"]
+    with pytest.raises(ValueError):
+        render_camera(config, {**camera, "id": "../../other"})
+    with pytest.raises(ValueError):
+        render_camera(config, {**camera, "source_secret": {"name": "x\nkind: Pod", "key": "url"}})
+
+
+def test_deployment_selector_change_is_rejected(config, camera):
+    client = FakeKubernetes()
+    desired = next(obj for obj in render_camera(config, camera) if obj["kind"] == "Deployment")
+    client.create(desired)
+    client.objects[("Deployment", "test-door")]["spec"]["selector"] = {"matchLabels": {"other": "camera"}}
+    with pytest.raises(OwnershipConflict, match="selector"):
+        apply_resource(client, desired, scope=config.scope, camera_id=camera["id"])
+
+
+def test_api_client_reads_rotating_token_and_sanitizes_errors(tmp_path):
+    client = KubernetesClient.__new__(KubernetesClient)
+    client.namespace = "boxmot"
+    client.origin = "https://cluster.test"
+    client.token_path = tmp_path / "token"
+    client.token_path.write_text("first-private-token")
+    requests = []
+
+    class Opener:
+        def open(self, request, timeout):
+            requests.append(request)
+            assert timeout == 10
+            return BytesIO(b'{"kind":"Deployment"}')
+
+    client.opener = Opener()
+    assert client.get("Deployment", "door") == {"kind": "Deployment"}
+    assert requests[0].full_url == "https://cluster.test/apis/apps/v1/namespaces/boxmot/deployments/door"
+    assert requests[0].get_header("Authorization") == "Bearer first-private-token"
+    client.token_path.write_text("rotated-private-token")
+    client.get("Service", "door")
+    assert requests[1].get_header("Authorization") == "Bearer rotated-private-token"
+
+    class FailingOpener:
+        def open(self, request, timeout):
+            raise HTTPError(request.full_url, 403, "secret-source-url", {}, BytesIO(b"secret-source-url"))
+
+    client.opener = FailingOpener()
+    with pytest.raises(KubernetesError, match="HTTP 403") as error:
+        client.get("Service", "door")
+    assert "secret-source-url" not in str(error.value)
+    with pytest.raises(ValueError):
+        client.get("Secret", "source")
+    with pytest.raises(ValueError):
+        client.get("Deployment", "../door")
+
+
+def test_runtime_binds_scope_and_acquires_leadership_once_across_poll_cycles(config, camera, monkeypatch):
+    """Repeated polls neither accumulate advisory locks nor duplicate unchanged pods."""
+    from boxmot_platform.engine.cameras import controller, store
+
+    bound = []
+    statuses = []
+    clients = []
+    client = FakeKubernetes()
+    queries = []
+
+    class Stop:
+        stopped = False
+        waits = 0
+
+        def is_set(self):
+            return self.stopped
+
+        def wait(self, seconds):
+            self.waits += 1
+            self.stopped = self.waits >= 2
+
+    class Registry:
+        def __init__(self, database_url_env, scope):
+            assert scope == "site-a"
+            self.closed = False
+            clients.append(self)
+
+        def bind(self, namespace, prefix):
+            bound.append((namespace, prefix))
+
+        def list(self):
+            return [camera]
+
+        def set_status(self, camera_id, revision, status):
+            statuses.append(status)
+
+        def close(self):
+            self.closed = True
+
+    class Connection:
+        closed = False
+
+        def execute(self, sql, params=()):
+            queries.append(sql)
+            return self
+
+        def fetchone(self):
+            return {"owned": True}
+
+        def close(self):
+            self.closed = True
+
+    class Health:
+        def __init__(self, *args):
+            pass
+
+        def close(self):
+            pass
+
+    connection = Connection()
+    monkeypatch.setattr(store, "RegistryStore", Registry)
+    monkeypatch.setattr(controller, "connect", lambda _: connection)
+    monkeypatch.setattr(controller, "KubernetesClient", lambda _: client)
+    monkeypatch.setattr(controller, "HealthServer", Health)
+    controller.run_controller(config, Stop())
+    assert bound == [("boxmot", "test")]
+    assert sum("pg_try_advisory_lock" in query for query in queries) == 1
+    assert len(statuses) == 2 and len(client.writes) == 5
+    assert connection.closed and clients[0].closed

@@ -139,7 +139,7 @@ def main() -> None:
     chart.add_argument("--tag", required=True)
     chart.add_argument("--source-sha", required=True)
     chart.add_argument("--default-branch", required=True)
-    chart.add_argument("--chart", type=Path, default=Path("deploy/helm/boxmot"))
+    chart.add_argument("--chart", type=Path, default=Path("platform/deploy/helm/boxmot"))
     chart.add_argument("--output", type=Path, required=True)
     available = commands.add_parser("unused-chart")
     available.add_argument("--owner", required=True)

@@ -1,0 +1,119 @@
+{{- if .Values.dashboard.enabled }}
+{{- $name := printf "%s-monitor" (include "boxmot.fullname" .) }}
+{{- $ctx := dict "root" . "component" "monitor" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+data:
+  monitor.yaml: |
+    live:
+      {{- toYaml .Values.dashboard.live | nindent 6 }}
+    {{- if .Values.mediaRelay.enabled }}
+    media:
+      enabled: true
+      whep_url: http://{{ include "boxmot.fullname" . }}-media:8889
+      token_env: BOXMOT_MEDIA_TOKEN
+    {{- end }}
+    {{- if .Values.cameraRegistry.enabled }}
+    cameras: {}
+    registry:
+      enabled: true
+      scope: {{ default (include "boxmot.fullname" .) .Values.cameraRegistry.scope | quote }}
+      resource_prefix: {{ include "boxmot.fullname" . | quote }}
+    {{- else }}
+    cameras:
+      {{- range $camera, $settings := .Values.cameras }}
+      {{ $camera }}: http://{{ include "boxmot.fullname" $ }}-{{ $camera }}:8080
+      {{- end }}
+    {{- end }}
+    {{- if .Values.dashboard.calibration.enabled }}
+    calibration:
+      enabled: true
+      capture_retention_seconds: {{ int .Values.dashboard.calibration.captureRetentionSeconds }}
+      capture_max_bytes: {{ int .Values.dashboard.calibration.captureMaxBytes }}
+    {{- end }}
+    {{- if .Values.dashboard.incidents.enabled }}
+    incidents:
+      enabled: true
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "boxmot.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "boxmot.selectorLabels" $ctx | nindent 8 }}
+      annotations:
+        checksum/cameras: {{ toJson .Values.cameras | sha256sum }}
+        checksum/calibration: {{ toJson .Values.dashboard.calibration | sha256sum }}
+        checksum/incidents: {{ toJson .Values.dashboard.incidents | sha256sum }}
+        checksum/registry: {{ toJson .Values.cameraRegistry | sha256sum }}
+        checksum/live: {{ toJson .Values.dashboard.live | sha256sum }}
+        checksum/media: {{ toJson .Values.mediaRelay | sha256sum }}
+        boxmot.io/secret-revision: {{ .Values.secretRevision | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: monitor
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [boxmot-platform, monitor, --config, /etc/boxmot/monitor.yaml, --host, 0.0.0.0]
+          env:
+            {{- include "boxmot.databaseEnv" . | nindent 12 }}
+            {{- include "boxmot.mediaEnv" . | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml .Values.dashboard.resources | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8090}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          volumeMounts:
+            - {name: config, mountPath: /etc/boxmot, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "boxmot.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+{{- end }}

@@ -1,0 +1,1259 @@
+import { useEffect, useRef, useState } from "react";
+import type { Camera, Frame } from "./domain";
+import { timeLabel } from "./domain";
+import { Analytics } from "./Analytics";
+import { IncidentOverlay, RuleGeometry } from "./IncidentOverlay";
+import { useIncidentClock } from "./incidentClock";
+import {
+  incidentCondition,
+  incidentTitle,
+  ruleTypes,
+  ruleDescriptions,
+  dwellDuration,
+  incidentSubject,
+  incidentVisitDescription,
+  mergeIncidentProgress,
+  parseClassIds,
+  validateIncidentGeometry,
+  zoneChange,
+  zonePoint,
+} from "./incidents";
+import type {
+  CrossingDirection,
+  IncidentEvent,
+  RuleType,
+  IncidentZone,
+  ZonePoint,
+} from "./incidents";
+
+type IncidentFocus = {
+  cameraId: string;
+  eventId: string;
+  requestId: number;
+};
+export type AnalyticsFocus = { cameraId: string; requestId: number };
+type WorkspaceMode = "analytics" | "incidents";
+type RegionNotice = { title: string; detail: string };
+type IncidentActions = {
+  focusIncident?: IncidentFocus;
+  focusAnalytics?: AnalyticsFocus;
+  configureAnalytics?: (cameraId: string) => void;
+  onRegionSaved?: (message: RegionNotice) => void;
+  onEnableSound?: () => Promise<boolean>;
+};
+
+const message = (error: unknown) =>
+  error instanceof Error
+    ? error.message
+    : "The operation could not be completed.";
+
+async function request<T>(
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    cache: "no-store",
+    signal,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new Error(
+      result.error || "The incident service could not complete this operation.",
+    );
+  return result as T;
+}
+
+function ZoneEditor({
+  frame,
+  points,
+  disabled,
+  type,
+  onChange,
+}: {
+  frame: Frame;
+  type: RuleType;
+  points: ZonePoint[];
+  disabled: boolean;
+  onChange: (points: ZonePoint[]) => void;
+}) {
+  const maximum = type === "line_crossing" ? 2 : 32;
+  function addPoint(point: ZonePoint) {
+    if (!disabled && points.length < maximum) onChange([...points, point]);
+  }
+  return (
+    <>
+      <p className="cal-hint" id="incident-drawing-help">
+        {type === "line_crossing"
+          ? "Draw two endpoints. Side A and side B determine the crossing direction."
+          : "Click around the boundary in order. The last point joins the first."}{" "}
+        Use the coordinate editor below to draw with a keyboard.
+      </p>
+      <svg
+        className="incident-canvas"
+        viewBox={`0 0 ${frame.width} ${frame.height}`}
+        role="img"
+        aria-label={`Draw a zone on ${frame.camera_id}`}
+        aria-describedby="incident-drawing-help"
+        onClick={(event) =>
+          addPoint(
+            zonePoint(
+              event.clientX,
+              event.clientY,
+              event.currentTarget.getBoundingClientRect(),
+            ),
+          )
+        }
+      >
+        <image href={frame.image} width={frame.width} height={frame.height} />
+        <RuleGeometry
+          points={points}
+          type={type}
+          width={frame.width}
+          height={frame.height}
+        />
+        {points.map(([x, y], index) => (
+          <g key={index}>
+            <circle
+              cx={x * frame.width}
+              cy={y * frame.height}
+              r={frame.width / 100}
+              className="incident-vertex"
+              vectorEffect="non-scaling-stroke"
+            />
+            <text
+              x={x * frame.width}
+              y={y * frame.height}
+              fontSize={frame.width / 70}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill="white"
+            >
+              {index + 1}
+            </text>
+          </g>
+        ))}
+      </svg>
+      <div className="cal-actions">
+        <span className="tag">
+          {points.length} / {maximum} points
+        </span>
+        <button
+          className="button"
+          type="button"
+          disabled={disabled || !points.length}
+          onClick={() => onChange(points.slice(0, -1))}
+        >
+          Undo point
+        </button>
+        <button
+          className="button"
+          type="button"
+          disabled={disabled || !points.length}
+          onClick={() => onChange([])}
+        >
+          Clear drawing
+        </button>
+      </div>
+      <details className="incident-coordinates">
+        <summary>Edit point coordinates</summary>
+        <p className="cal-hint">
+          Coordinates are percentages from the left and top of the image.
+        </p>
+        {points.map((point, index) => (
+          <div className="cal-fields" key={index}>
+            {([0, 1] as const).map((axis) => (
+              <label key={axis}>
+                Point {index + 1} {axis === 0 ? "horizontal" : "vertical"} (%)
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="any"
+                  disabled={disabled}
+                  value={Number((point[axis] * 100).toFixed(4))}
+                  onChange={(event) => {
+                    const value = event.target.valueAsNumber;
+                    if (!Number.isFinite(value) || value < 0 || value > 100)
+                      return;
+                    onChange(
+                      points.map((current, position) =>
+                        position === index
+                          ? (current.map((n, dimension) =>
+                              dimension === axis ? value / 100 : n,
+                            ) as ZonePoint)
+                          : current,
+                      ),
+                    );
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+        ))}
+        <button
+          className="button"
+          type="button"
+          disabled={disabled || points.length >= maximum}
+          onClick={() => addPoint([0.5, 0.5])}
+        >
+          Add point at centre
+        </button>
+      </details>
+    </>
+  );
+}
+
+function IncidentEvidence({
+  event,
+  cameraName,
+}: {
+  event: IncidentEvent;
+  cameraName: string;
+}) {
+  return (
+    <>
+      {event.image ? (
+        <figure className="incident-evidence">
+          <svg
+            viewBox={`0 0 ${event.width} ${event.height}`}
+            role="img"
+            aria-label={
+              event.type === "occupancy"
+                ? `Incident evidence for ${event.zone_name}, ${event.count} objects`
+                : `Incident evidence for ${event.zone_name}, track ${event.track_id}`
+            }
+          >
+            <image
+              href={event.image}
+              width={event.width}
+              height={event.height}
+            />
+            <IncidentOverlay event={event} />
+          </svg>
+          <figcaption>
+            Retained trigger image · region revision {event.zone_revision}.
+            Dashed green: rule geometry · yellow: triggering objects.
+            {event.evidence_truncated &&
+              " Only the first 32 objects are highlighted."}
+          </figcaption>
+        </figure>
+      ) : (
+        <p className="cal-hint">The incident image is unavailable.</p>
+      )}
+      <dl className="camera-facts">
+        <div>
+          <dt>
+            {event.type === "occupancy" ? "Occupancy at alert" : "Object"}
+          </dt>
+          <dd>{incidentSubject(event)}</dd>
+        </div>
+        {(event.type === "dwell" || event.type === "occupancy") && (
+          <>
+            <div>
+              <dt>
+                {event.type === "occupancy"
+                  ? "Time above threshold at alert"
+                  : "Time in region at alert"}
+              </dt>
+              <dd>{dwellDuration(event.dwell_seconds)}</dd>
+            </div>
+            <div>
+              <dt>
+                {event.type === "occupancy"
+                  ? "Threshold first reached"
+                  : "First seen in zone"}
+              </dt>
+              <dd>{timeLabel(event.started_at_unix_s, true)}</dd>
+            </div>
+          </>
+        )}
+        <div>
+          <dt>Triggered</dt>
+          <dd>{timeLabel(event.captured_at_unix_s, true)}</dd>
+        </div>
+        <div>
+          <dt>Rule threshold</dt>
+          <dd>
+            {event.type === "dwell"
+              ? `${event.zone.dwell_seconds} seconds`
+              : incidentCondition(event.zone)}
+          </dd>
+        </div>
+        <div>
+          <dt>Camera</dt>
+          <dd>{cameraName}</dd>
+        </div>
+      </dl>
+      {event.acknowledged_at && (
+        <p className="cal-hint" role="status">
+          Acknowledged {new Date(event.acknowledged_at).toLocaleString()}
+        </p>
+      )}
+    </>
+  );
+}
+
+function CameraActivity({
+  mode,
+  cameraId,
+  cameraName,
+  camera,
+  focusIncident,
+  onRegionSaved,
+  onEnableSound,
+}: IncidentActions & {
+  mode: WorkspaceMode;
+  cameraId: string;
+  cameraName: string;
+  camera: Camera;
+}) {
+  const [zones, setZones] = useState<IncidentZone[]>([]);
+  const [events, setEvents] = useState<IncidentEvent[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [state, setState] = useState<"open" | "all">("open");
+  const [refresh, setRefresh] = useState(0);
+  const [pollError, setPollError] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [frame, setFrame] = useState<Frame | null>(null);
+  const [frameError, setFrameError] = useState("");
+  const [frameLoading, setFrameLoading] = useState(false);
+  const [frameRefresh, setFrameRefresh] = useState(0);
+  const [name, setName] = useState("");
+  const [seconds, setSeconds] = useState("0");
+  const [type, setType] = useState<RuleType>("region_count");
+  const [direction, setDirection] = useState<CrossingDirection>("both");
+  const [countThreshold, setCountThreshold] = useState("5");
+  const [classes, setClasses] = useState("0");
+  const [notificationSound, setNotificationSound] = useState(false);
+  const [soundFeedback, setSoundFeedback] = useState("");
+  const [soundEnabling, setSoundEnabling] = useState(false);
+  const [points, setPoints] = useState<ZonePoint[]>([]);
+  const [editing, setEditing] = useState<IncidentZone | null>(null);
+  const [selectedId, setSelectedId] = useState("");
+  const [detail, setDetail] = useState<IncidentEvent | null>(null);
+  const [detailError, setDetailError] = useState("");
+  const [detailRefresh, setDetailRefresh] = useState(0);
+  const detailRef = useRef<HTMLElement>(null);
+  const editorRef = useRef<HTMLFormElement>(null);
+  const focusedRequest = useRef<number | null>(null);
+  const actionController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    actionController.current = new AbortController();
+    return () => actionController.current?.abort();
+  }, []);
+  const cameraQuery = `camera=${encodeURIComponent(cameraId)}`;
+  const now = useIncidentClock(
+    detail?.visit_status === "active" ||
+      events.some((event) => event.visit_status === "active"),
+  );
+
+  useEffect(() => {
+    if (!focusIncident || focusIncident.cameraId !== cameraId) return;
+    setState("all");
+    setSelectedId(focusIncident.eventId);
+    setDetailRefresh((value) => value + 1);
+  }, [cameraId, focusIncident?.eventId, focusIncident?.requestId]);
+
+  useEffect(() => {
+    if (
+      !focusIncident ||
+      focusIncident.cameraId !== cameraId ||
+      focusIncident.eventId !== detail?.id ||
+      focusedRequest.current === focusIncident.requestId
+    )
+      return;
+    focusedRequest.current = focusIncident.requestId;
+    detailRef.current?.focus();
+  }, [cameraId, detail, focusIncident]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let polling = false;
+    async function poll() {
+      if (polling) return;
+      polling = true;
+      try {
+        const [zoneResult, eventResult] = await Promise.all([
+          mode === "analytics"
+            ? request<{ zones: IncidentZone[] }>(
+                `/api/incidents/zones?${cameraQuery}`,
+                undefined,
+                controller.signal,
+              )
+            : Promise.resolve({ zones: [] }),
+          mode === "incidents"
+            ? request<{ events: IncidentEvent[] }>(
+                `/api/incidents/events?${cameraQuery}&state=${state}`,
+                undefined,
+                controller.signal,
+              )
+            : Promise.resolve({ events: [] }),
+        ]);
+        if (!controller.signal.aborted) {
+          setZones(zoneResult.zones);
+          setEvents(eventResult.events);
+          setDetail((previous) =>
+            previous
+              ? mergeIncidentProgress(
+                  previous,
+                  eventResult.events.find((event) => event.id === previous.id),
+                )
+              : previous,
+          );
+          setLoaded(true);
+          setPollError("");
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setPollError(message(error));
+      } finally {
+        polling = false;
+      }
+    }
+    void poll();
+    const timer = setInterval(poll, 5000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [cameraQuery, state, refresh, mode]);
+
+  useEffect(() => {
+    if (mode !== "analytics") return;
+    const controller = new AbortController();
+    setFrameLoading(true);
+    setFrameError("");
+    void request<{ frame: Frame | null }>(
+      `/api/cameras/${encodeURIComponent(cameraId)}/frame`,
+      undefined,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setFrame(result.frame);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setFrameError(message(error));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setFrameLoading(false);
+      });
+    return () => controller.abort();
+  }, [cameraId, frameRefresh, mode]);
+
+  useEffect(() => {
+    setDetail(null);
+    setDetailError("");
+    if (!selectedId) return;
+    let active = true;
+    let polling = false;
+    let controller: AbortController | null = null;
+    let timeout: ReturnType<typeof setTimeout>;
+    async function poll() {
+      if (polling) return;
+      polling = true;
+      const current = new AbortController();
+      controller = current;
+      timeout = setTimeout(() => current.abort(), 15000);
+      try {
+        const result = await request<{ event: IncidentEvent }>(
+          `/api/incidents/events/${encodeURIComponent(selectedId)}?${cameraQuery}`,
+          undefined,
+          current.signal,
+        );
+        if (active) {
+          setDetail((previous) =>
+            previous?.id === result.event.id
+              ? mergeIncidentProgress(previous, result.event)
+              : result.event,
+          );
+          setDetailError("");
+        }
+      } catch (error) {
+        if (active) setDetailError(message(error));
+      } finally {
+        clearTimeout(timeout);
+        polling = false;
+      }
+    }
+    void poll();
+    const timer = setInterval(poll, 5000);
+    return () => {
+      active = false;
+      controller?.abort();
+      clearTimeout(timeout);
+      clearInterval(timer);
+    };
+  }, [selectedId, cameraQuery, detailRefresh]);
+
+  function resetDraft() {
+    setEditing(null);
+    setName("");
+    setSeconds("0");
+    setType("region_count");
+    setDirection("both");
+    setCountThreshold("5");
+    setClasses("0");
+    setNotificationSound(false);
+    setSoundFeedback("");
+    setPoints([]);
+  }
+  async function enableSound() {
+    setSoundEnabling(true);
+    try {
+      const enabled = await onEnableSound?.();
+      setSoundFeedback(
+        enabled
+          ? "Test sound played. Keep this dashboard open to hear alerts."
+          : "This browser could not play audio. Try Test sound again; visual alerts will still appear.",
+      );
+    } catch {
+      setSoundFeedback(
+        "This browser could not play audio. Try Test sound again; visual alerts will still appear.",
+      );
+    } finally {
+      setSoundEnabling(false);
+    }
+  }
+  async function perform(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await action();
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const currentDetail =
+    detail &&
+    mergeIncidentProgress(
+      detail,
+      events.find((event) => event.id === detail.id),
+    );
+
+  return (
+    <>
+      {(error || pollError) && (
+        <div className="notice error" role="alert">
+          {error || pollError}
+        </div>
+      )}
+      {notice && (
+        <div className="cal-notice" role="status">
+          {notice}
+        </div>
+      )}
+      {mode === "analytics" && (
+        <>
+          <section
+            className="cal-panel analytics-rule-editor"
+            aria-label="Configure camera analytics"
+          >
+            <form
+              ref={editorRef}
+              tabIndex={-1}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void perform(async () => {
+                  validateIncidentGeometry(points, type);
+                  const classIds = parseClassIds(classes);
+                  const timed = type === "dwell" || type === "occupancy";
+                  const dwellSeconds = timed ? Number(seconds) : 0;
+                  const count = Number(countThreshold);
+                  if (!name.trim()) throw new Error("Give this rule a name.");
+                  if (
+                    !Number.isFinite(dwellSeconds) ||
+                    dwellSeconds < (type === "dwell" ? 1 : 0) ||
+                    dwellSeconds > 86400
+                  )
+                    throw new Error(
+                      `Hold time must be between ${type === "dwell" ? 1 : 0} and 86400 seconds.`,
+                    );
+                  if (
+                    type === "occupancy" &&
+                    (!Number.isInteger(count) || count < 1 || count > 4096)
+                  )
+                    throw new Error(
+                      "Occupancy threshold must be between 1 and 4096 objects.",
+                    );
+                  const rule = {
+                    type,
+                    class_ids: classIds,
+                    dwell_seconds: dwellSeconds,
+                    ...(type === "line_crossing" ? { direction } : {}),
+                    ...(type === "occupancy" ? { count_threshold: count } : {}),
+                  };
+                  await request(
+                    "/api/incidents/zones",
+                    {
+                      camera_id: cameraId,
+                      name: name.trim(),
+                      polygon: points,
+                      ...rule,
+                      notification_sound:
+                        type === "region_count" ? false : notificationSound,
+                      enabled: editing?.enabled ?? true,
+                      ...(editing
+                        ? { id: editing.id, revision: editing.revision }
+                        : {}),
+                    },
+                    actionController.current?.signal,
+                  );
+                  if (actionController.current?.signal.aborted) return;
+                  const confirmation = {
+                    title: `Rule "${name.trim()}" ${editing ? "updated" : "created"}`,
+                    detail: `${cameraName} (${cameraId}) · ${incidentCondition(rule)}${editing?.enabled === false ? " This region is currently disabled." : ""}`,
+                  };
+                  if (onRegionSaved) onRegionSaved(confirmation);
+                  else
+                    setNotice(`${confirmation.title}. ${confirmation.detail}`);
+                  resetDraft();
+                });
+              }}
+            >
+              <h3>{editing ? `Edit ${editing.name}` : "Choose a method"}</h3>
+              <fieldset className="analytics-methods">
+                <legend>Analytics method</legend>
+                {(Object.entries(ruleTypes) as [RuleType, string][]).map(
+                  ([value, label]) => (
+                    <label
+                      key={value}
+                      className={type === value ? "selected" : ""}
+                    >
+                      <input
+                        type="radio"
+                        name="analytics-method"
+                        value={value}
+                        aria-label={label}
+                        checked={type === value}
+                        disabled={busy}
+                        onChange={() => {
+                          if (
+                            (type === "line_crossing") !==
+                            (value === "line_crossing")
+                          )
+                            setPoints([]);
+                          setType(value);
+                          setSeconds(value === "dwell" ? "120" : "0");
+                          if (value === "region_count") {
+                            setNotificationSound(false);
+                            setSoundFeedback("");
+                          }
+                        }}
+                      />
+                      <span>
+                        <strong>{label}</strong>
+                        <small>{ruleDescriptions[value]}</small>
+                      </span>
+                    </label>
+                  ),
+                )}
+              </fieldset>
+              <h3>
+                Draw {type === "line_crossing" ? "a line" : "a region"} on{" "}
+                {cameraName}
+              </h3>
+              <p className="cal-hint">
+                This rule applies only to {cameraName} ({cameraId}).
+              </p>
+              <div className="cal-actions">
+                <button
+                  type="button"
+                  className="button"
+                  disabled={frameLoading}
+                  onClick={() => setFrameRefresh((value) => value + 1)}
+                >
+                  Refresh camera image
+                </button>
+                {frame && (
+                  <small className="cal-hint">
+                    {timeLabel(frame.captured_at_unix_s, true)}
+                  </small>
+                )}
+              </div>
+              {frameError && (
+                <p className="notice error" role="alert">
+                  {frameError}
+                </p>
+              )}
+              {frameLoading && <p role="status">Loading camera image…</p>}
+              {!frame && !frameLoading && !frameError && (
+                <p className="cal-hint">
+                  No retained image is available for this camera yet. Enable
+                  tracking in Cameras, then refresh the camera image to draw a
+                  rule.
+                </p>
+              )}
+              {frame && (
+                <ZoneEditor
+                  frame={frame}
+                  points={points}
+                  type={type}
+                  disabled={busy}
+                  onChange={setPoints}
+                />
+              )}
+              <label>
+                Rule name
+                <input
+                  required
+                  maxLength={100}
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  disabled={busy}
+                  placeholder="Loading area"
+                />
+              </label>
+              <div className="cal-fields">
+                {(type === "dwell" || type === "occupancy") && (
+                  <label>
+                    {type === "dwell"
+                      ? "Dwell time (seconds)"
+                      : "Hold time (seconds)"}
+                    <input
+                      type="number"
+                      required
+                      min={type === "dwell" ? "1" : "0"}
+                      max="86400"
+                      step="any"
+                      value={seconds}
+                      onChange={(event) => setSeconds(event.target.value)}
+                      disabled={busy}
+                    />
+                  </label>
+                )}
+                {type === "occupancy" && (
+                  <label>
+                    Occupancy threshold (objects)
+                    <input
+                      type="number"
+                      min="1"
+                      max="4096"
+                      step="1"
+                      required
+                      disabled={busy}
+                      value={countThreshold}
+                      onChange={(event) =>
+                        setCountThreshold(event.target.value)
+                      }
+                    />
+                  </label>
+                )}
+                {type === "line_crossing" && (
+                  <label>
+                    Crossing direction
+                    <select
+                      value={direction}
+                      disabled={busy}
+                      onChange={(event) =>
+                        setDirection(event.target.value as CrossingDirection)
+                      }
+                    >
+                      <option value="both">Either direction</option>
+                      <option value="a_to_b">A → B</option>
+                      <option value="b_to_a">B → A</option>
+                    </select>
+                  </label>
+                )}
+                <label>
+                  Class IDs
+                  <input
+                    required
+                    value={classes}
+                    onChange={(event) => setClasses(event.target.value)}
+                    disabled={busy}
+                    aria-describedby="incident-class-help"
+                  />
+                </label>
+              </div>
+              <p className="cal-hint" id="incident-class-help">
+                Class 0 is person for the default detector. Separate multiple
+                class IDs with commas.
+              </p>
+              {type !== "region_count" && (
+                <label className="incident-sound-option">
+                  <input
+                    type="checkbox"
+                    checked={notificationSound}
+                    disabled={busy || soundEnabling}
+                    onChange={(event) => {
+                      setNotificationSound(event.target.checked);
+                      setSoundFeedback("");
+                      if (event.target.checked) void enableSound();
+                    }}
+                  />
+                  Play notification sound
+                </label>
+              )}
+              <p className="cal-hint">
+                {type === "region_count"
+                  ? "Counting records observed activity without creating incident alerts or playing sound."
+                  : type === "dwell"
+                    ? "One alert per continuous visit."
+                    : type === "occupancy"
+                      ? "One alert while the count stays at or above the threshold. Use a queue region to monitor congestion."
+                      : type === "line_crossing"
+                        ? "An alert requires an observed crossing of the drawn segment. Tracking gaps do not count as crossings."
+                        : "An alert requires an observed transition across the boundary. An object first detected inside is not an entry."}{" "}
+                {type !== "region_count" &&
+                  "Sound plays in an open dashboard after audio is enabled in that browser."}
+              </p>
+              {type !== "region_count" && notificationSound && (
+                <button
+                  className="button"
+                  type="button"
+                  disabled={busy || soundEnabling}
+                  onClick={() => void enableSound()}
+                >
+                  {soundEnabling ? "Enabling sound…" : "Test sound"}
+                </button>
+              )}
+              {soundFeedback && (
+                <p className="cal-hint" role="status">
+                  {soundFeedback}
+                </p>
+              )}
+              <p className="analytics-save-target">
+                Save to <strong>{cameraName}</strong> · {cameraId}
+              </p>
+              <div className="cal-actions">
+                <button
+                  className="button primary"
+                  disabled={
+                    busy ||
+                    !frame ||
+                    points.length < (type === "line_crossing" ? 2 : 3)
+                  }
+                >
+                  {editing ? "Save rule changes" : "Save rule"}
+                </button>
+                {editing && (
+                  <button
+                    className="button"
+                    type="button"
+                    disabled={busy}
+                    onClick={resetDraft}
+                  >
+                    Cancel editing
+                  </button>
+                )}
+              </div>
+            </form>
+          </section>
+          <div className="analytics-results-grid">
+            <section className="cal-panel" aria-label="Saved analytics rules">
+              <div className="section-heading">
+                <div>
+                  <span className="eyebrow">SAVED FOR THIS CAMERA</span>
+                  <h2>Configured rules</h2>
+                </div>
+                <span className="tag">
+                  {zones.filter((zone) => zone.enabled).length} enabled
+                </span>
+              </div>
+              <p className="cal-hint">
+                Track region visits, crossings, occupancy and queues. Position
+                uses the centroid (centre) of each bounding box.
+              </p>
+              {!loaded && !pollError && <p role="status">Loading rules…</p>}
+              <div className="incident-zones">
+                {zones.map((zone) => (
+                  <article key={zone.id}>
+                    <div>
+                      <strong>{zone.name}</strong>
+                      <p>
+                        {ruleTypes[zone.type ?? "dwell"]} ·{" "}
+                        {zone.enabled ? "Enabled" : "Disabled"}
+                      </p>
+                      <p>{incidentCondition(zone)}</p>
+                    </div>
+                    <div className="cal-actions">
+                      <button
+                        className="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setEditing(zone);
+                          setName(zone.name);
+                          setSeconds(String(zone.dwell_seconds));
+                          setType(zone.type ?? "dwell");
+                          setDirection(zone.direction ?? "both");
+                          setCountThreshold(String(zone.count_threshold ?? 5));
+                          setClasses(zone.class_ids.join(", "));
+                          setNotificationSound(zone.notification_sound);
+                          setSoundFeedback("");
+                          setPoints(zone.polygon.map(([x, y]) => [x, y]));
+                          editorRef.current?.focus();
+                          editorRef.current?.scrollIntoView({
+                            block: "start",
+                            behavior: "smooth",
+                          });
+                        }}
+                      >
+                        Edit {zone.name}
+                      </button>
+                      <button
+                        className="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void perform(async () => {
+                            await request(
+                              "/api/incidents/zones",
+                              zoneChange(zone, !zone.enabled),
+                              actionController.current?.signal,
+                            );
+                            if (editing?.id === zone.id) resetDraft();
+                            setNotice(
+                              `${zone.name} ${zone.enabled ? "disabled" : "enabled"}.`,
+                            );
+                          })
+                        }
+                      >
+                        {zone.enabled ? "Disable" : "Enable"} {zone.name}
+                      </button>
+                      <button
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() =>
+                          void perform(async () => {
+                            await request(
+                              `/api/incidents/zones/${encodeURIComponent(zone.id)}/delete`,
+                              { camera_id: cameraId, revision: zone.revision },
+                              actionController.current?.signal,
+                            );
+                            if (editing?.id === zone.id) resetDraft();
+                            setNotice(
+                              `${zone.name} deleted. Existing incidents remain available.`,
+                            );
+                          })
+                        }
+                      >
+                        Delete {zone.name}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+              {loaded && !zones.length && (
+                <p className="cal-hint">
+                  No rules yet. Choose a method and draw on this camera to get
+                  started.
+                </p>
+              )}
+            </section>
+            <Analytics camera={camera} frame={frame} zones={zones} />
+          </div>
+        </>
+      )}
+      {mode === "incidents" && (
+        <div className="incident-review">
+          <section
+            className="cal-panel incident-inbox"
+            aria-label="Incident inbox"
+          >
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">REVIEW ACTIVITY</span>
+                <h2>Incident inbox</h2>
+              </div>
+              <span className="tag">{events.length}</span>
+            </div>
+            <div className="cal-actions">
+              <label>
+                Show incidents
+                <select
+                  value={state}
+                  onChange={(event) => {
+                    setState(event.target.value as "open" | "all");
+                    setEvents([]);
+                    setLoaded(false);
+                  }}
+                >
+                  <option value="open">Unacknowledged</option>
+                  <option value="all">All incidents</option>
+                </select>
+              </label>
+              <button
+                className="button"
+                onClick={() => setRefresh((value) => value + 1)}
+              >
+                Refresh inbox
+              </button>
+            </div>
+            <p className="cal-hint">
+              Latest 100 incidents for this camera. The inbox updates every five
+              seconds.
+            </p>
+            {!loaded && !pollError && <p role="status">Loading incidents…</p>}
+            {loaded && !events.length && (
+              <p className="cal-hint">
+                {state === "open"
+                  ? "No unacknowledged incidents."
+                  : "No incidents yet. Saved rules create events when their conditions are met."}
+              </p>
+            )}
+            <div className="incident-list">
+              {events.map((event) => (
+                <button
+                  key={event.id}
+                  className={selectedId === event.id ? "selected" : ""}
+                  onClick={() => setSelectedId(event.id)}
+                  aria-pressed={selectedId === event.id}
+                >
+                  <strong>{incidentTitle(event)}</strong>
+                  <span>{incidentVisitDescription(event, now)}</span>
+                  <small>
+                    {cameraName} · {timeLabel(event.captured_at_unix_s, true)} ·{" "}
+                    {event.acknowledged_at ? "Acknowledged" : "Needs review"}
+                  </small>
+                </button>
+              ))}
+            </div>
+            {selectedId && (
+              <section
+                ref={detailRef}
+                tabIndex={-1}
+                className="incident-detail"
+                aria-label="Selected incident"
+              >
+                {detailError && (
+                  <>
+                    <p className="notice error" role="alert">
+                      {detailError}
+                    </p>
+                    <button
+                      className="button"
+                      onClick={() => setDetailRefresh((value) => value + 1)}
+                    >
+                      Retry evidence
+                    </button>
+                  </>
+                )}
+                {!detail && !detailError && (
+                  <p role="status">Loading incident evidence…</p>
+                )}
+                {currentDetail && (
+                  <>
+                    <h3>{incidentTitle(currentDetail)}</h3>
+                    <p className="incident-summary">
+                      {incidentVisitDescription(currentDetail, now)}
+                    </p>
+                    <IncidentEvidence
+                      event={currentDetail}
+                      cameraName={cameraName}
+                    />
+                    <button
+                      className="button primary"
+                      disabled={busy || Boolean(currentDetail.acknowledged_at)}
+                      onClick={() =>
+                        void perform(async () => {
+                          const result = await request<{
+                            event: IncidentEvent;
+                          }>(
+                            `/api/incidents/events/${encodeURIComponent(currentDetail.id)}/ack`,
+                            { camera_id: cameraId },
+                            actionController.current?.signal,
+                          );
+                          setDetail({ ...currentDetail, ...result.event });
+                          setNotice("Incident acknowledged.");
+                        })
+                      }
+                    >
+                      {currentDetail.acknowledged_at
+                        ? "Acknowledged"
+                        : "Acknowledge incident"}
+                    </button>
+                  </>
+                )}
+              </section>
+            )}
+          </section>
+        </div>
+      )}
+    </>
+  );
+}
+
+function ActivityWorkspace({
+  cameras,
+  mode,
+  focusAnalytics,
+  configureAnalytics,
+  focusIncident,
+  onRegionSaved,
+  onEnableSound,
+}: IncidentActions & { cameras: Camera[]; mode: WorkspaceMode }) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [statusRetry, setStatusRetry] = useState(0);
+  const preferredCameraId =
+    cameras.find((camera) => camera.status === "live")?.id ||
+    cameras[0]?.id ||
+    "";
+  const [cameraId, setCameraId] = useState(preferredCameraId);
+  const [error, setError] = useState("");
+  const handledFocus = useRef<number | null>(null);
+  const selectedCamera = cameras.find((camera) => camera.id === cameraId);
+  const focus = mode === "analytics" ? focusAnalytics : focusIncident;
+  useEffect(() => {
+    if (
+      focus &&
+      handledFocus.current !== focus.requestId &&
+      cameras.some((camera) => camera.id === focus.cameraId)
+    ) {
+      handledFocus.current = focus.requestId;
+      setCameraId(focus.cameraId);
+      return;
+    }
+    if (!cameras.some((camera) => camera.id === cameraId))
+      setCameraId(preferredCameraId);
+  }, [cameras, cameraId, focus?.cameraId, focus?.requestId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setError("");
+    void request<{ enabled: boolean }>(
+      "/api/incidents/status",
+      undefined,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setEnabled(result.enabled);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setError(message(error));
+      });
+    return () => controller.abort();
+  }, [statusRetry]);
+  return (
+    <main className={`calibration-workspace ${mode}-workspace`}>
+      {error && (
+        <div className="notice error" role="alert">
+          {error}
+        </div>
+      )}
+      {enabled === null &&
+        (error ? (
+          <button
+            className="button"
+            onClick={() => setStatusRetry((value) => value + 1)}
+          >
+            Retry incident status
+          </button>
+        ) : (
+          <p role="status">Checking incident rules…</p>
+        ))}
+      {enabled === false && (
+        <section className="cal-panel">
+          <h2>Incident rules are not enabled</h2>
+          <p>
+            Enable incidents for this deployment to draw rules and review
+            retained event evidence.
+          </p>
+        </section>
+      )}
+      {enabled && (
+        <>
+          <section
+            className="cal-panel analytics-camera-choice"
+            aria-label="Selected camera"
+          >
+            <span className="eyebrow">
+              {mode === "analytics" ? "1. CHOOSE A CAMERA" : "REVIEW BY CAMERA"}
+            </span>
+            <label>
+              {mode === "analytics" ? "Analytics camera" : "Incident camera"}
+              <select
+                value={cameraId}
+                disabled={!cameras.length}
+                onChange={(event) => setCameraId(event.target.value)}
+              >
+                {cameras.map((camera) => (
+                  <option value={camera.id} key={camera.id}>
+                    {camera.name || camera.id} · {camera.id} · {camera.status}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selectedCamera && (
+              <p className="cal-hint">
+                {mode === "analytics"
+                  ? "Configure rules independently for"
+                  : "Showing incidents from"}{" "}
+                <strong>{selectedCamera.name || cameraId}</strong> ({cameraId}).
+                {mode === "analytics" &&
+                  " Other cameras keep their own rules and counts."}
+              </p>
+            )}
+            {mode === "incidents" && selectedCamera && configureAnalytics && (
+              <button
+                className="button"
+                onClick={() => configureAnalytics(cameraId)}
+              >
+                Configure analytics for {selectedCamera.name || cameraId}
+              </button>
+            )}
+          </section>
+          {!cameras.length && (
+            <section className="cal-panel">
+              <h2>No cameras registered</h2>
+              <p>
+                Register a camera in Cameras to configure analytics and review
+                incidents.
+              </p>
+            </section>
+          )}
+          {mode === "analytics" &&
+            selectedCamera?.status !== "live" &&
+            selectedCamera && (
+              <p className="cal-notice" role="status">
+                This camera is {selectedCamera.status}. You can configure rules
+                using its retained image; live counts are unavailable until
+                tracking resumes.
+              </p>
+            )}
+          {selectedCamera?.health &&
+            "incidents" in selectedCamera.health &&
+            selectedCamera.health.incidents === null && (
+              <p className="cal-notice" role="status">
+                Analytics processing is unavailable for this camera. Saved rules
+                take effect when processing is enabled.
+              </p>
+            )}
+          {selectedCamera && (
+            <CameraActivity
+              key={`${mode}/${cameraId}`}
+              mode={mode}
+              cameraId={cameraId}
+              cameraName={selectedCamera.name || cameraId}
+              camera={selectedCamera}
+              focusIncident={focusIncident}
+              onRegionSaved={onRegionSaved}
+              onEnableSound={onEnableSound}
+            />
+          )}
+        </>
+      )}
+    </main>
+  );
+}
+
+/** Configure each camera independently of the monitor's viewing filter. */
+export function AnalyticsWorkspace(
+  props: IncidentActions & { cameras: Camera[] },
+) {
+  return <ActivityWorkspace {...props} mode="analytics" />;
+}
+
+/** Review immutable evidence and acknowledge incidents for the selected camera. */
+export function Incidents(props: IncidentActions & { cameras: Camera[] }) {
+  return <ActivityWorkspace {...props} mode="incidents" />;
+}

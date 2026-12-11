@@ -5,12 +5,14 @@ properties of each track while BoxMOT continues tracking.
 The optional attribute enricher sends one crop or combines chronological crops
 of one track into a storyboard, then validates the model's answer against your
 JSON Schema. Track identities and observation metadata remain application-owned.
-Every attribute run requires PostgreSQL for its queue, latest values, and result
-history.
+Attribute extraction is available through the core `boxmot track` command and
+Python API with the optional `attributes` extra. The tracking workflow uses a
+temporary local disk queue and writes results to `attributes.jsonl`; no platform
+package or PostgreSQL database is required.
 
 For continuous network cameras, use the [Kubernetes streaming workflow](../integrations/kubernetes.md).
 It adds ownership leases, bounded queues, durable event replay and seven-day
-retention. Existing attribute databases require an explicit `boxmot stream-db upgrade`
+retention. Existing platform databases require an explicit `boxmot-platform stream-db upgrade`
 before running clients from this release. Follow the backup, stop-client and
 upgrade procedure for [Helm](../integrations/kubernetes.md#upgrade-the-schema-and-install).
 
@@ -24,16 +26,16 @@ Choose a model service and pass its matching profile to `--attributes`:
 | [vLLM on GPU](#run-with-vllm) | `person-appearance-vllm` | `Qwen/Qwen3.5-9B` | `http://localhost:8000` |
 | [vLLM on x86-64 CPU (Helm)](#vllm-on-x86-64-cpu) | `person-appearance-vllm-cpu` | `Qwen/Qwen3.5-0.8B` | `http://127.0.0.1:8001` |
 
-All three profiles are included in `boxmot/configs/attributes/`.
+All three profiles are included in `boxmot/configs/attributes/` in the core
+package, source checkouts, and CLI images.
 Attribute profiles select the model service; use `--device` separately to select
 the device for detection and tracking.
 
 ### Quick commands from a source checkout
 
-First [install the client dependencies](#install-the-client-dependencies),
-[configure PostgreSQL](#configure-postgresql), and complete the setup linked in
-the table. Keep PostgreSQL and the selected model service available, then
-run one of these commands from the repository root:
+First [install the client dependencies](#install-the-client-dependencies) and
+start the selected model service using the setup linked in the table. Then run
+one of these commands from the repository root:
 
 ```bash
 # Ollama
@@ -58,24 +60,26 @@ see [Outputs](#outputs) for details about when results become available.
 
 ## Install the client dependencies
 
-Install the optional Python dependencies in your BoxMOT environment:
+For an installed package, add the attribute clients to your environment:
 
 ```bash
-boxmot install --extra attributes
+pip install "boxmot[attributes]"
 ```
 
-For a source checkout, add `--extra attributes` to your existing `uv sync`
+Install your detector separately if needed; see [Installation](../getting-started/installation.md).
+From a source checkout, add `--extra attributes` to your existing `uv sync`
 command and repeat your selected extras. For example:
 
 ```bash
-uv sync --extra cpu --extra yolo --extra evolve --extra service --extra attributes \
+uv sync --extra cpu --extra yolo --extra evolve --extra attributes \
   --group dev --group test --group docs
 ```
 
 Replace `--extra cpu` with `--extra cu130` for CUDA 13.0. Continue using
 `uv run --no-sync` for commands from the checkout to preserve that profile.
+The `cli-cpu` and `cli-gpu` images include the attribute client dependencies.
 
-Both backends use the same `attributes` extra; no provider SDK is required.
+Both backends are installed with the `attributes` extra; no provider SDK is required.
 Run the model server separately; BoxMOT does not install a server or download
 its models automatically.
 Keep vLLM in its own environment: its headless OpenCV dependency can overwrite
@@ -83,62 +87,26 @@ BoxMOT's GUI build and disable `--show`. See the
 [OpenCV preview fix](../guides/troubleshooting.md#opencv-preview-reports-the-function-is-not-implemented)
 if this has already happened.
 
-## Configure PostgreSQL
+## Storage and platform cameras
 
-Attribute extraction requires a PostgreSQL connection. Set
-`BOXMOT_ATTRIBUTES_DATABASE_URL` in the environment that runs BoxMOT; there is
-no implicit database URL. For a local development database, run the
-[official PostgreSQL 17 image](https://hub.docker.com/_/postgres):
+Local CLI and Python sessions use a temporary disk queue for compressed crops,
+pending requests, and results. Closing the session removes that queue. CLI runs
+retain their completed events in `attributes.jsonl`; embedded Python callers
+should consume and save events with `poll()` and `finish()` as needed.
 
-```bash
-docker run --detach --name boxmot-postgres \
-  --publish 127.0.0.1:5432:5432 \
-  --env POSTGRES_USER=boxmot --env POSTGRES_PASSWORD=boxmot-local \
-  --env POSTGRES_DB=boxmot \
-  --volume boxmot-postgres-data:/var/lib/postgresql/data \
-  --health-cmd='pg_isready -U boxmot -d boxmot' \
-  --health-interval=5s --health-timeout=3s --health-retries=20 postgres:17
-
-docker exec boxmot-postgres pg_isready -U boxmot -d boxmot
-export BOXMOT_ATTRIBUTES_DATABASE_URL='postgresql://boxmot:boxmot-local@127.0.0.1:5432/boxmot'
-```
-
-Wait for `pg_isready` to report that the server accepts connections before
-starting BoxMOT; repeat it while the new database initializes. These credentials
-are for local development. The database is published only on the host's loopback
-address and persists in the `boxmot-postgres-data` named volume. Stop it with
-`docker stop boxmot-postgres` and restart with `docker start boxmot-postgres`.
-Removing the container leaves the named volume intact. Environment credentials
-initialize an empty volume only; changing them does not update existing users.
-
-For another database, set the URL to its host, database, and credentials. The
-database user must be able to create and use the `boxmot_attributes` schema and
-its tables. Percent-encode reserved characters in URL credentials.
-
-The profile setting `database_url_env` selects the environment variable to read;
-its default is `BOXMOT_ATTRIBUTES_DATABASE_URL`. Store the variable name in YAML
-and keep the connection URL in the environment:
-
-```yaml
-database_url_env: BOXMOT_ATTRIBUTES_DATABASE_URL
-```
-
-The same database can hold multiple runs. Queue entries, latest values, and event
-history are isolated by run ID within `boxmot_attributes`. Completed jobs release
-their crop data; latest values and history remain after a clean close. A new
-session creates a new run ID and does not resume an earlier run's pending work.
-
-Host processes use the published loopback port above. Kubernetes clients use
-the database service address from their Secret; see the
+For continuous cameras, `boxmot-platform stream` uses the same model clients and
+profiles with a PostgreSQL-backed queue, durable events, and retained evidence.
+The platform owns its database setup and schema upgrades; see the
 [Helm database setup](../integrations/kubernetes.md#start-on-minikube).
-A container's `127.0.0.1` does not address its host or another container.
-Use the database hostname reachable from the process running BoxMOT.
+For standalone camera YAML files, `database_url_env` belongs at the top level
+of the stream configuration, alongside `camera_id`; it is not an attribute
+profile setting.
 
 ## Run with Ollama
 
 Install [Ollama](https://docs.ollama.com/quickstart) separately, start its server with
 `ollama serve` if it is not already running, and download the example model.
-Complete the [PostgreSQL setup](#configure-postgresql) before starting tracking:
+Then start tracking:
 
 ```bash
 ollama pull qwen3.5:9b
@@ -174,8 +142,7 @@ curl --fail http://localhost:8000/v1/models
 ```
 
 Use the server address and host port from your profile if they differ. Once both
-checks succeed and [PostgreSQL is configured](#configure-postgresql), run BoxMOT
-from its own environment:
+checks succeed, run BoxMOT from its own environment:
 
 ```bash
 boxmot track --source video.mp4 --attributes person-appearance-vllm --save --save-json
@@ -205,7 +172,7 @@ separate terminal (replace the release and namespace names if different):
 kubectl --namespace boxmot-helm port-forward service/boxmot-vllm 8001:8000
 ```
 
-Complete [PostgreSQL setup](#configure-postgresql) for the host client, then run:
+Check the forwarded model service and run the host client:
 
 ```bash
 curl --fail http://127.0.0.1:8001/health
@@ -223,7 +190,7 @@ first-request model compilation has finished.
 
 Keep sufficient CPU and RAM for model serving and tracking. The bundled server
 is shared by every configured camera and any host clients, so additional jobs
-increase its queue. See the [deployment validation record](https://github.com/mikel-brostrom/boxmot/blob/master/deploy/helm/VALIDATION.md)
+increase its queue. See the [deployment validation record](https://github.com/mikel-brostrom/boxmot/blob/master/platform/deploy/helm/VALIDATION.md)
 for measured inference times and test limits. CPU serving does not change the
 client's `--device` setting.
 
@@ -249,7 +216,6 @@ live in `boxmot/configs/attributes/`. Save this example as `visible-color.yaml`:
 backend: ollama
 model: qwen3.5:9b
 host: http://localhost:11434
-database_url_env: BOXMOT_ATTRIBUTES_DATABASE_URL
 prompt: >-
   Describe the main visible clothing color of this tracked person. Return
   Unknown with low confidence when clothing is hidden or ambiguous. Use
@@ -346,9 +312,9 @@ from original frames, with clipped box bounds, enclosing bounds for OBBs, or
 current mask bounds. OBB crops retain their image orientation for pose analysis.
 
 One worker analyzes batches of up to five crops. Compressed crops and pending
-work live in PostgreSQL, isolated by run ID. Each track can have one running batch
-and one pending batch; newer pending samples replace older pending samples without
-moving that track to the back of the queue. This limits memory usage while
+work live in the session's temporary disk queue. Each track can have one running
+batch and one pending batch; newer pending samples replace older pending samples
+without moving that track to the back of the queue. This limits memory usage while
 preserving work for short-lived tracks. Partial batches are flushed when a
 track disappears, the sequence resets, or input ends.
 
@@ -372,9 +338,9 @@ failure/cancellation outcome, not necessarily a successful description.
 Interrupting a run cancels outstanding work and preserves completed events.
 Sequence generations isolate reused track IDs, including results arriving
 after a reset. A temporarily absent track returning in the same sequence keeps
-its identity. Closing a session retains the run's latest values and event history
-in PostgreSQL. Starting another session creates a new run ID; it does not claim
-or resume work from earlier runs.
+its identity. Closing a local session removes its temporary queue; consume
+completion events before closing when using the Python API. Starting another
+session creates a new run ID and does not resume work from earlier runs.
 
 ## Outputs
 
@@ -382,8 +348,7 @@ Attribute-enabled tracking writes `attributes.jsonl` in the run directory even
 without `--save-json`. Events record run/sequence/track identity, source samples,
 the model, and validated attribute values, or an explicit failure/cancellation.
 `TrackRun.attributes_path` points to this journal.
-PostgreSQL also retains the run's latest values and event history independently
-of the exported JSONL files.
+The journal remains after the temporary session queue is removed.
 
 With `--save-json`, `tracks.jsonl` also contains the latest available attributes
 for each frame. Saved video and previews display the selected fields on wrapped
@@ -405,9 +370,19 @@ completed counts include refreshes of previously analyzed tracks.
 
 ## Python
 
-Set `BOXMOT_ATTRIBUTES_DATABASE_URL` before starting your Python process, using
-the same [PostgreSQL setup](#configure-postgresql) as the CLI. A custom
-`AttributeConfig` can select a different variable through `database_url_env`.
+Install `boxmot[attributes]` and start your selected model service. No database
+configuration is needed.
+
+```python
+from boxmot.engine.tracking.workflow import run_track
+
+run = run_track(
+    source="video.mp4",
+    attributes="person-appearance-ollama",
+    save_json=True,
+)
+print(run.attributes_path)
+```
 
 For an engine-owned run, pass `attributes="person-appearance-ollama"`,
 `attributes="person-appearance-vllm"`, or your YAML path to
@@ -447,5 +422,5 @@ Standalone tracker loops can call `attributes.update(frame, tracks)` with
 canonical `Frame` and `Tracks` values, then use the same event API. Reset the
 pipeline between sequences as usual; it also resets the attribute generation.
 Attribute extraction is optional and its dependencies are loaded only when
-enabled. CLI help and ordinary tracking do not require the `attributes` extra
-or a database connection.
+enabled. Both ordinary tracking and attribute extraction run without the
+platform package or a database connection.

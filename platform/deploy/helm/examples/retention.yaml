@@ -1,0 +1,24 @@
+# Non-secret retention policy. Add this overlay after your environment values.
+# Limits apply independently per camera. Oldest eligible data is removed first;
+# either the time or byte limit may remove it. Sizes are payload bytes, not PVC sizes.
+dashboard:
+  enabled: true
+  preview:
+    fps: 1
+    retention_seconds: 3600       # Sampled full frames: up to one hour.
+    max_frames: 3600
+    max_bytes: 134217728         # 128 MiB of frame images and metadata.
+    crop_retention_seconds: 86400 # Exact successful analysis crops: up to one day.
+    crop_max_bytes: 134217728    # Separate 128 MiB crop budget in PostgreSQL.
+
+cameraDefaults:
+  config:
+    retention_days: 7           # Rotated JSONL track and attribute exports.
+    max_output_bytes: 536870912 # 512 MiB, counting protected active segments.
+
+maintenance:
+  retentionDays: 7              # Acknowledged PostgreSQL result history.
+  maxHistoryBytes: 67108864     # 64 MiB of event payloads per camera.
+
+# In-flight jobs, undelivered events and active output files remain protected.
+# Leave PVC/database headroom for them, database allocation, indexes and WAL.

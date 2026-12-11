@@ -38,9 +38,6 @@ EXPECTED_PUBLIC_API = (
     *(public_name for _, public_name in EXPECTED_TRACKERS),
 )
 EXPECTED_CLI_COMMANDS = (
-    "stream",
-    "stream-db",
-    "stream-outputs",
     "ui",
     "track",
     "materialize",
@@ -55,6 +52,19 @@ EXPECTED_CLI_COMMANDS = (
     "build",
     "install",
 )
+PLATFORM_CLI_COMMANDS = (
+    ("cameras", "boxmot_platform.engine.commands.cameras"),
+    ("associate", "boxmot_platform.engine.commands.associate"),
+    ("monitor", "boxmot_platform.engine.commands.monitor"),
+    ("stream", "boxmot_platform.engine.commands.stream"),
+    ("stream-db", "boxmot_platform.engine.commands.stream"),
+    ("stream-outputs", "boxmot_platform.engine.commands.stream"),
+)
+
+
+def expected_cli_commands() -> tuple[str, ...]:
+    """Return the core commands independently of platform installation."""
+    return EXPECTED_CLI_COMMANDS
 
 
 def check_typing_metadata() -> None:
@@ -144,7 +154,7 @@ def check_tracker_constructor_docs() -> None:
         assert docstring and "\nArgs:\n" in docstring, f"Packaged {class_name}.__init__ must own Args documentation"
 
 
-def check_release_contract(expected_version: str | None = None) -> None:
+def check_release_contract(expected_version: str | None = None, *, require_platform: bool = False) -> None:
     """Check the requested release or installed version and public discovery APIs.
 
     Explicit release versions also support source-only service images without
@@ -166,9 +176,18 @@ def check_release_contract(expected_version: str | None = None) -> None:
         f"Public API: expected {EXPECTED_PUBLIC_API!r}, got {boxmot.__all__!r}"
     )
     check_typing_metadata()
+    if require_platform:
+        installed = importlib.util.find_spec("boxmot_platform") is not None
+        missing = [module for _, module in PLATFORM_CLI_COMMANDS if not installed or importlib.util.find_spec(module) is None]
+        assert not missing, f"Platform image is missing command adapters: {sorted(set(missing))}"
+        from boxmot_platform.engine.cli import platform as platform_cli
+
+        with click.Context(platform_cli) as context:
+            assert tuple(platform_cli.list_commands(context)) == tuple(name for name, _ in PLATFORM_CLI_COMMANDS)
     with click.Context(boxmot_cli) as context:
         commands = tuple(boxmot_cli.list_commands(context))
-    assert commands == EXPECTED_CLI_COMMANDS, f"CLI commands: expected {EXPECTED_CLI_COMMANDS!r}, got {commands!r}"
+    expected_commands = expected_cli_commands()
+    assert commands == expected_commands, f"CLI commands: expected {expected_commands!r}, got {commands!r}"
     assert importlib.util.find_spec("boxmot.api") is None
     assert importlib.util.find_spec("boxmot.data") is None
     for name in ("BoxMOT", "Detector", "ReIDModel"):
@@ -180,7 +199,7 @@ def check_release_contract(expected_version: str | None = None) -> None:
 
 def check_cli_help() -> None:
     """Resolve each advertised command through the installed console entrypoint."""
-    for command in EXPECTED_CLI_COMMANDS:
+    for command in expected_cli_commands():
         result = subprocess.run(["boxmot", command, "--help"], capture_output=True, text=True, check=False)
         assert result.returncode == 0, f"boxmot {command} --help failed:\n{result.stdout}\n{result.stderr}"
 
@@ -450,10 +469,15 @@ if __name__ == "__main__":
     )
     parser.add_argument("--check-cli-help", action="store_true", help="Also exercise every installed command's help.")
     parser.add_argument(
+        "--require-platform",
+        action="store_true",
+        help="Require the platform command adapters in source/container checks.",
+    )
+    parser.add_argument(
         "--check-trackers", action="store_true", help="Import every public tracker and exercise CPU tracking."
     )
     args = parser.parse_args()
-    check_release_contract(expected_version=args.expected_version)
+    check_release_contract(expected_version=args.expected_version, require_platform=args.require_platform)
     if args.check_cli_help:
         check_cli_help()
     if args.check_trackers:

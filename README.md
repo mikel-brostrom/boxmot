@@ -14,7 +14,8 @@
   [![Coverage](https://codecov.io/gh/mikel-brostrom/boxmot/branch/master/graph/badge.svg)](https://app.codecov.io/gh/mikel-brostrom/boxmot/tree/master)
   [![PyPI version](https://badge.fury.io/py/boxmot.svg)](https://badge.fury.io/py/boxmot)
   [![downloads](https://static.pepy.tech/badge/boxmot)](https://pepy.tech/project/boxmot)
-  [![license](https://img.shields.io/badge/license-AGPL%203.0-blue)](https://github.com/mikel-brostrom/boxmot/blob/master/LICENSE)
+  [![PyPI package license](https://img.shields.io/badge/pip%20package-Apache%202.0-blue)](LICENSE)
+  [![Platform license](https://img.shields.io/badge/platform-AGPL%203.0%2B-blue)](LICENSE)
   [![python-version](https://img.shields.io/pypi/pyversions/boxmot)](https://badge.fury.io/py/boxmot)
   [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.8132989.svg)](https://doi.org/10.5281/zenodo.8132989)
   [![colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/18nIqkBr68TkK8dHdarxTco6svHUJGggY?usp=sharing)
@@ -37,6 +38,11 @@ BoxMOT provides independent detector, segmentor, appearance-encoder, and tracker
 components built around validated Torch structures. Pipelines compose those
 components; the CLI owns sources, outputs, materialized datasets, evaluation,
 tuning, research, and ReID workflows.
+
+| Project | Source | Commands | Scope |
+| --- | --- | --- | --- |
+| BoxMOT | `boxmot/` | `boxmot` | Trackers, perception, local tracking, attributes, evaluation, tuning, and ReID |
+| [BoxMOT Platform](platform/README.md) | `platform/` | `boxmot-platform` | Camera workers, monitoring, HTTP services, and deployment |
 
 ## Why BoxMOT
 
@@ -61,10 +67,16 @@ pip install boxmot "ultralytics>=8.4.58"
 boxmot --help
 ```
 
+The PyPI package contains the Apache-2.0 tracker library and local CLI workflows,
+including tracking, evaluation, tuning, ReID training/export and `boxmot ui`.
+The AGPL online platform, including continuous camera workers, the monitor and
+the HTTP service, lives in the separate `platform/` project. See
+[platform installation](docs/getting-started/installation.md#online-platform).
+
 Or, from a source checkout, run in the repository root:
 
 ```bash
-pip install "uv==0.12.4"
+pip install "uv==0.13.7"
 uv sync --extra cpu --extra yolo
 uv run --no-sync python -m boxmot.engine.cli --help
 ```
@@ -296,69 +308,64 @@ Advanced examples: [capture timing](docs/python/index.md#elapsed-time),
 [prompted tracking with EdgeTAM](docs/trackers/edgetam.md), and
 [2D/3D fusion with EagerMot](docs/trackers/eagermot.md).
 
-## Track Attributes with Ollama and vLLM
+## Track attributes
 
-For continuous network cameras, see the [Kubernetes deployment guide](docs/integrations/kubernetes.md)
-and `boxmot stream --config PATH`. CPU and GPU examples use shared model serving,
-PostgreSQL ownership leases, and durable JSON metadata with seven-day retention.
+Describe visible clothing, footwear, and pose with an Ollama or vLLM model while
+tracking. Install the optional clients and start your model service, then run:
 
-<table>
-  <thead>
-    <tr>
-      <th>Provider</th>
-      <th>Description</th>
-      <th>Pros</th>
-      <th>Cons</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center">
-        <a href="https://ollama.com">
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ollama/ollama/main/docs/images/logo-dark.png">
-            <img src="https://raw.githubusercontent.com/ollama/ollama/main/docs/images/logo.png" alt="Ollama" height="48">
-          </picture>
-        </a>
-      </td>
-      <td>Easily run vision models locally, with straightforward installation, model downloads, and API access.</td>
-      <td>Simple setup; images stay on your machine when using local models.</td>
-      <td>Large models need substantial RAM/VRAM and disk space; speed depends on your hardware.</td>
-    </tr>
-    <tr>
-      <td align="center">
-        <a href="https://vllm.ai">
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/vllm-project/media-kit/main/vLLM-Full-Dark-Mode-Logo.svg">
-            <img src="https://raw.githubusercontent.com/vllm-project/media-kit/main/vLLM-Full-Logo.svg" alt="vLLM" height="48">
-          </picture>
-        </a>
-      </td>
-      <td>Serve vision-language models on your own infrastructure, with more configuration options for handling many requests efficiently.</td>
-      <td>Efficient batching for concurrent requests; control over models and infrastructure.</td>
-      <td>More setup, tuning, and maintenance; you provide the hardware to run the models.</td>
-    </tr>
-  </tbody>
-</table>
+```bash
+pip install "boxmot[attributes]"
+boxmot track --source video.mp4 --attributes person-appearance-ollama --save-json
+```
 
-Add clothing, footwear, and pose descriptions to person tracks with
-**[Ollama](https://ollama.com)** or **[vLLM](https://vllm.ai)**.
-Display attributes alongside track IDs
-and export structured JSON results.
-Every attribute run requires PostgreSQL for its queue and retained results;
-the Helm chart can start a local database or connect to managed PostgreSQL.
+The same workflow is available in Python:
 
-See the [Track Attributes guide](docs/config/attributes.md) for setup,
-configuration, and examples. To run detection, ReID, and the VLM on NVIDIA GPUs,
-use the [Helm GPU deployment settings](docs/integrations/kubernetes.md#storage-scheduling-and-cloud-deployment).
+```python
+from boxmot.engine.tracking.workflow import run_track
+
+run = run_track(source="video.mp4", attributes="person-appearance-ollama")
+print(run.attributes_path)
+```
+
+This uses a temporary local disk queue and saves results to `attributes.jsonl`.
+No platform package or database is required. See [Track Attributes](docs/config/attributes.md)
+for model setup, custom schemas, and integration into your own tracking loop.
+
+## BoxMOT Platform
+
+The separate [BoxMOT Platform](platform/README.md) provides continuous camera
+workers, the browser monitor, cross-camera association, durable attribute
+storage, incident rules, and an HTTP tracking service. Choose a camera in
+**Analytics** to apply region counting, directional line crossing, dwell,
+entry/exit or occupancy rules. Count-only regions create no alerts. Review
+retained evidence alongside live counts, queue dwell statistics and activity
+heatmaps; see [incident rules and analytics](docs/integrations/kubernetes.md#incident-rules-and-analytics).
+Its Python package, frontend,
+Docker images, and Helm charts live under `platform/`.
+
+```bash
+uv sync --extra cpu --extra yolo --group platform
+uv run --no-sync boxmot-platform --help
+```
+
+The platform uses AGPL-3.0-or-later and depends on the core `boxmot` package.
 
 ## License
 
-BoxMOT is licensed under the [GNU Affero General Public License v3 (AGPL-3.0)](LICENSE).
+BoxMOT uses separate licenses for its components:
+
+- The tracker library and local CLI use [Apache-2.0](LICENSES/Apache-2.0.txt).
+- The online platform uses [AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt).
+
+The root [LICENSE](LICENSE) defines the exact paths covered by each license.
+The PyPI wheel and source distribution include the library and local CLI;
+the online platform has its own package, source directory, and platform images.
+Each component has its own license; this is not a choice of either license for
+the entire repository.
 
 Each detector and segmentor integrated with BoxMOT retains its own upstream
-license. See the respective project's license for its terms. Other third-party
-components also retain their respective licenses and notices.
+license. Other third-party components, dependencies, and model weights also
+retain their respective terms and notices.
 
 ## Contributing
 

@@ -1,0 +1,774 @@
+import { useEffect, useRef, useState } from "react";
+import type { Camera, Frame } from "./domain";
+import { timeLabel } from "./domain";
+import type { CameraGroup } from "./groups";
+import { groupStatusLabel } from "./groups";
+
+type RegisteredCamera = {
+  id: string;
+  name: string;
+  location: string;
+  source_secret: { name: string; key: string };
+  enabled: boolean;
+  revision: number;
+  status: { phase: string; message: string; observed_revision: number };
+};
+type CameraDraft = Pick<
+  RegisteredCamera,
+  "id" | "name" | "location" | "source_secret"
+>;
+const emptyDraft = (): CameraDraft => ({
+  id: "",
+  name: "",
+  location: "",
+  source_secret: { name: "", key: "" },
+});
+const cameraDraft = (camera: RegisteredCamera): CameraDraft => ({
+  id: camera.id,
+  name: camera.name,
+  location: camera.location,
+  source_secret: { ...camera.source_secret },
+});
+
+async function request<T>(
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    cache: "no-store",
+    signal,
+    headers: {
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new Error(
+      result.error ||
+        (response.status === 409
+          ? "The configuration changed. Reload before trying again."
+          : "Camera management is currently unavailable."),
+    );
+  return result as T;
+}
+
+function FeedCheck({ camera }: { camera: Camera }) {
+  const [frame, setFrame] = useState<Frame | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [fps, setFps] = useState<number | null>(null);
+  const previous = useRef<{ frames: number; time: number } | null>(null);
+  useEffect(() => {
+    const now = performance.now();
+    const count = camera.health?.frames;
+    const last = previous.current;
+    setFps(
+      count !== undefined &&
+        last &&
+        count >= last.frames &&
+        camera.status === "live"
+        ? ((count - last.frames) * 1000) / Math.max(1, now - last.time)
+        : null,
+    );
+    previous.current =
+      count === undefined ? null : { frames: count, time: now };
+  }, [camera]);
+  useEffect(() => {
+    const controller = new AbortController();
+    let busy = false;
+    async function poll() {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await request<{ frame: Frame | null }>(
+          `/api/cameras/${encodeURIComponent(camera.id)}/frame`,
+          undefined,
+          controller.signal,
+        );
+        if (!controller.signal.aborted) {
+          setFrame(result.frame);
+          setFailed(false);
+        }
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      } finally {
+        busy = false;
+      }
+    }
+    void poll();
+    const timer = setInterval(poll, 4000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [camera.id]);
+  return (
+    <section
+      className="cal-panel camera-feed-check"
+      aria-label={`Feed check ${camera.id}`}
+    >
+      <h3>Feed and tracking check</h3>
+      <dl className="camera-facts">
+        <div>
+          <dt>Connection</dt>
+          <dd>{camera.status}</dd>
+        </div>
+        <div>
+          <dt>Tracking</dt>
+          <dd>{camera.health?.ready ? "Ready" : "Waiting for frames"}</dd>
+        </div>
+        <div>
+          <dt>Processing FPS</dt>
+          <dd>{fps === null ? "Measuring…" : fps.toFixed(1)}</dd>
+        </div>
+        <div>
+          <dt>Resolution</dt>
+          <dd>
+            {frame ? `${frame.width} × ${frame.height}` : "Awaiting preview"}
+          </dd>
+        </div>
+      </dl>
+      <p className="muted">
+        Enable tracking to check this feed from the deployment. FPS is measured
+        between status updates; allow two updates after startup.
+      </p>
+      {frame ? (
+        <figure>
+          <img
+            src={frame.image}
+            alt={`Latest retained frame from ${camera.id}`}
+          />
+          <figcaption>
+            Latest retained frame · {timeLabel(frame.captured_at_unix_s, true)}.
+            A retained image does not confirm the feed is currently live.
+          </figcaption>
+        </figure>
+      ) : (
+        <p>
+          {failed
+            ? "Preview is currently unavailable."
+            : "No retained frame yet. Once the feed is enabled and reachable, its sampled preview appears here."}
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function Cameras({
+  cameras,
+  groups,
+  refreshGroups,
+  configureAnalytics,
+  calibrate,
+}: {
+  cameras: Camera[];
+  groups: CameraGroup[];
+  refreshGroups: () => void;
+  configureAnalytics: (cameraId: string) => void;
+  calibrate: (id: string) => void;
+}) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [calibrationEnabled, setCalibrationEnabled] = useState(false);
+  const [registered, setRegistered] = useState<RegisteredCamera[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [managedGroups, setManagedGroups] = useState<CameraGroup[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [editing, setEditing] = useState<RegisteredCamera | null>(null);
+  const [draft, setDraft] = useState<CameraDraft>(emptyDraft);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [groupId, setGroupId] = useState("");
+  const [groupName, setGroupName] = useState("");
+  const [groupCameras, setGroupCameras] = useState<string[]>([]);
+  const [groupMode, setGroupMode] =
+    useState<CameraGroup["mode"]>("independent");
+  const selected = cameras.find((camera) => camera.id === selectedId);
+  const record = registered.find((camera) => camera.id === selectedId);
+  const managed = enabled && loaded;
+  const visibleGroups = managed ? managedGroups : groups;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void request<{ enabled: boolean }>(
+      "/api/registry/status",
+      undefined,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setEnabled(result.enabled);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setError(
+            "Camera registry status could not be loaded. Reload this page to retry.",
+          );
+      });
+    void request<{ enabled: boolean }>(
+      "/api/calibration/status",
+      undefined,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setCalibrationEnabled(result.enabled);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    let polling = false;
+    async function poll() {
+      if (polling) return;
+      polling = true;
+      try {
+        const [cameraResult, groupResult] = await Promise.all([
+          request<{ cameras: RegisteredCamera[] }>(
+            "/api/registry/cameras",
+            undefined,
+            controller.signal,
+          ),
+          request<{ groups: CameraGroup[] }>(
+            "/api/registry/groups",
+            undefined,
+            controller.signal,
+          ),
+        ]);
+        if (!controller.signal.aborted) {
+          setRegistered(cameraResult.cameras);
+          setManagedGroups(groupResult.groups);
+          setLoaded(true);
+        }
+      } catch (reason) {
+        if (!controller.signal.aborted)
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : "Camera status could not be refreshed.",
+          );
+      } finally {
+        polling = false;
+      }
+    }
+    void poll();
+    const timer = setInterval(poll, 4000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [enabled]);
+
+  async function perform(action: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await action();
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "The operation could not be completed.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  function choose(id: string) {
+    const camera = registered.find((item) => item.id === id) || null;
+    setSelectedId(id);
+    setEditing(camera);
+    setDraft(camera ? cameraDraft(camera) : emptyDraft());
+    setError("");
+    setNotice("");
+  }
+  function keep(camera: RegisteredCamera) {
+    setRegistered((items) =>
+      [...items.filter((item) => item.id !== camera.id), camera].sort((a, b) =>
+        a.id.localeCompare(b.id),
+      ),
+    );
+    setSelectedId(camera.id);
+    setEditing(camera);
+    setDraft(cameraDraft(camera));
+  }
+  async function changeEnabled(camera: RegisteredCamera) {
+    const result = await request<{ camera: RegisteredCamera }>(
+      `/api/registry/cameras/${encodeURIComponent(camera.id)}`,
+      {
+        name: camera.name,
+        location: camera.location,
+        source_secret: camera.source_secret,
+        enabled: !camera.enabled,
+        revision: camera.revision,
+      },
+    );
+    keep(result.camera);
+    setNotice(
+      result.camera.enabled
+        ? "Tracking requested. Watch the connection and preview while the camera starts."
+        : "Tracking disabled. Retained history remains available under its retention policy.",
+    );
+  }
+  async function reloadCamera(id: string) {
+    const result = await request<{ cameras: RegisteredCamera[] }>(
+      "/api/registry/cameras",
+    );
+    setRegistered(result.cameras);
+    const latest = result.cameras.find((camera) => camera.id === id);
+    if (!latest) throw new Error("This camera is no longer available.");
+    keep(latest);
+    setNotice("Latest camera settings loaded.");
+  }
+
+  return (
+    <main className="calibration-workspace cameras-workspace">
+      <div className="cal-intro">
+        <span className="tag">CALIBRATION OPTIONAL</span>
+        <p>
+          Independent tracking, attributes and history work without calibration.
+          Group cameras for organization; choose overlapping tracking only when
+          they share a floor and need shared identities.
+        </p>
+      </div>
+      {error && (
+        <div className="notice error" role="alert">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="cal-notice" role="status">
+          {notice}
+        </div>
+      )}
+      {(enabled === null || (enabled && !loaded)) && !error && (
+        <p role="status">Checking camera management…</p>
+      )}
+      {enabled === false && (
+        <section className="cal-panel">
+          <h2>Cameras managed by your deployment</h2>
+          <p>
+            Camera registration is configured through Helm in this deployment.
+            Change the camera list and stream Secret references there. You can
+            inspect feeds and existing groups below.
+          </p>
+        </section>
+      )}
+      {managed && (
+        <div className="cal-actions">
+          <button className="button" disabled={busy} onClick={() => choose("")}>
+            Register camera
+          </button>
+        </div>
+      )}
+      <div className="camera-management-grid">
+        <section className="cal-panel" aria-label="Registered cameras">
+          <h2>Cameras</h2>
+          {(managed ? registered : cameras).length ? (
+            <div className="camera-registry-list">
+              {(managed ? registered : cameras).map((camera) => (
+                <button
+                  key={camera.id}
+                  className={selectedId === camera.id ? "selected" : ""}
+                  disabled={busy}
+                  onClick={() => choose(camera.id)}
+                >
+                  <strong>{camera.name || camera.id}</strong>
+                  <span>
+                    {camera.id}
+                    {"location" in camera && camera.location
+                      ? ` · ${camera.location}`
+                      : ""}
+                  </span>
+                  <small>
+                    {"enabled" in camera
+                      ? camera.enabled
+                        ? "Tracking enabled"
+                        : "Tracking disabled"
+                      : camera.status}
+                  </small>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p>
+              {managed
+                ? "No cameras registered. Add a feed using its stream Secret reference, then enable tracking."
+                : "No cameras available yet."}
+            </p>
+          )}
+        </section>
+        <div className="camera-management-detail">
+          {managed && (
+            <form
+              className="cal-panel"
+              aria-label="Camera settings"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void perform(async () => {
+                  const result = await request<{ camera: RegisteredCamera }>(
+                    editing
+                      ? `/api/registry/cameras/${encodeURIComponent(editing.id)}`
+                      : "/api/registry/cameras",
+                    {
+                      ...draft,
+                      enabled: editing?.enabled || false,
+                      ...(editing ? { revision: editing.revision } : {}),
+                    },
+                  );
+                  keep(result.camera);
+                  setNotice(
+                    editing
+                      ? "Camera settings saved."
+                      : "Camera registered with tracking disabled. Enable tracking to verify the feed.",
+                  );
+                });
+              }}
+            >
+              <h2>{editing ? "Camera settings" : "Register a camera"}</h2>
+              <p>
+                Use a stable camera ID. Feed credentials remain in a Kubernetes
+                Secret; enter its reference below.
+              </p>
+              <div className="cal-fields">
+                <label>
+                  Camera ID
+                  <input
+                    value={draft.id}
+                    disabled={busy || Boolean(editing)}
+                    pattern="[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?"
+                    maxLength={20}
+                    required
+                    onChange={(event) =>
+                      setDraft({ ...draft, id: event.target.value })
+                    }
+                    placeholder="north-gate"
+                  />
+                </label>
+                <label>
+                  Display name
+                  <input
+                    value={draft.name}
+                    disabled={busy}
+                    required
+                    maxLength={100}
+                    onChange={(event) =>
+                      setDraft({ ...draft, name: event.target.value })
+                    }
+                    placeholder="North entrance"
+                  />
+                </label>
+              </div>
+              <label>
+                Location
+                <input
+                  value={draft.location}
+                  disabled={busy}
+                  maxLength={200}
+                  onChange={(event) =>
+                    setDraft({ ...draft, location: event.target.value })
+                  }
+                  placeholder="Ground floor"
+                />
+              </label>
+              <div className="cal-fields">
+                <label>
+                  Stream Secret name
+                  <input
+                    value={draft.source_secret.name}
+                    disabled={busy}
+                    required
+                    maxLength={253}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        source_secret: {
+                          ...draft.source_secret,
+                          name: event.target.value,
+                        },
+                      })
+                    }
+                    placeholder="camera-streams"
+                  />
+                </label>
+                <label>
+                  Stream Secret key
+                  <input
+                    value={draft.source_secret.key}
+                    disabled={busy}
+                    required
+                    maxLength={253}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        source_secret: {
+                          ...draft.source_secret,
+                          key: event.target.value,
+                        },
+                      })
+                    }
+                    placeholder="NORTH_GATE_URL"
+                  />
+                </label>
+              </div>
+              <p className="muted">
+                The Secret must already exist in the deployment namespace.
+                Cameras use the deployment’s tracking profile. Calibration is
+                not required for local tracking.
+              </p>
+              <div className="cal-actions">
+                <button className="button primary" disabled={busy}>
+                  {editing ? "Save camera settings" : "Save camera"}
+                </button>
+                {record && (
+                  <button
+                    className="button"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void perform(() => reloadCamera(record.id))}
+                  >
+                    Reload camera settings
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+          {managed && record && (
+            <section className="cal-panel" aria-label="Camera workload">
+              <h3>Tracking</h3>
+              <p>
+                <strong>{record.enabled ? "Enabled" : "Disabled"}</strong> ·{" "}
+                {record.status.phase}
+                {record.status.observed_revision !== record.revision
+                  ? " · Applying camera settings"
+                  : ""}
+              </p>
+              {record.status.message && <p>{record.status.message}</p>}
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() => void perform(() => changeEnabled(record))}
+              >
+                {record.enabled ? "Disable tracking" : "Enable tracking"}
+              </button>
+            </section>
+          )}
+          {(record || selected) && (
+            <section className="cal-panel" aria-label="Camera analytics setup">
+              <h3>
+                Analytics for {record?.name || selected?.name || selectedId}
+              </h3>
+              <p>
+                Apply counting, line crossing, occupancy and alert rules to this
+                camera.
+              </p>
+              <button
+                className="button"
+                onClick={() => configureAnalytics(selectedId)}
+              >
+                Configure analytics
+              </button>
+            </section>
+          )}
+          {selected && <FeedCheck key={selected.id} camera={selected} />}
+          {!selected && selectedId && (
+            <section className="cal-panel">
+              <p>
+                Waiting for this camera to appear in the deployment. Its status
+                will update automatically.
+              </p>
+            </section>
+          )}
+        </div>
+      </div>
+      <section className="cal-panel" aria-label="Camera groups">
+        <h2>Camera groups</h2>
+        <p>
+          Independent groups organize views without calibration. Overlapping
+          groups can share identities after calibration. Non-overlapping
+          identity handoffs are not supported yet.
+        </p>
+        {visibleGroups.length ? (
+          <div className="camera-group-list">
+            {visibleGroups.map((group) => (
+              <article key={group.id} aria-label={`Group ${group.name}`}>
+                <div>
+                  <h3>{group.name}</h3>
+                  <p>{group.camera_ids.join(", ")}</p>
+                  <span className="tag">{groupStatusLabel(group)}</span>
+                </div>
+                <div className="cal-actions">
+                  {managed && (
+                    <label>
+                      Tracking mode
+                      <select
+                        aria-label={`Tracking mode for ${group.name}`}
+                        value={group.mode}
+                        disabled={busy}
+                        onChange={(event) =>
+                          void perform(async () => {
+                            const result = await request<{
+                              group: CameraGroup;
+                            }>(
+                              `/api/registry/groups/${encodeURIComponent(group.id)}/mode`,
+                              {
+                                mode: event.target.value,
+                                expected_active_version: group.active_version,
+                              },
+                            );
+                            setManagedGroups((items) =>
+                              items.map((item) =>
+                                item.id === result.group.id
+                                  ? result.group
+                                  : item,
+                              ),
+                            );
+                            refreshGroups();
+                            setNotice(
+                              result.group.mode === "independent"
+                                ? "Group now uses independent tracking. Calibration is not required."
+                                : "Overlapping tracking selected. Calibrate this group before enabling shared identities.",
+                            );
+                          })
+                        }
+                      >
+                        <option value="independent">
+                          Independent tracking
+                        </option>
+                        <option value="overlapping">
+                          Overlapping tracking
+                        </option>
+                      </select>
+                    </label>
+                  )}
+                  {group.mode === "overlapping" && (
+                    <button
+                      className="button"
+                      disabled={!calibrationEnabled}
+                      onClick={() => calibrate(group.id)}
+                    >
+                      Calibrate {group.name}
+                    </button>
+                  )}
+                  {group.mode === "overlapping" && !calibrationEnabled && (
+                    <small>
+                      Enable calibration in the deployment to continue.
+                    </small>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p>
+            No groups yet. Cameras can track independently without belonging to
+            a group.
+          </p>
+        )}
+        {managed && (
+          <details className="camera-group-create">
+            <summary>Create camera group</summary>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void perform(async () => {
+                  const result = await request<{ group: CameraGroup }>(
+                    "/api/registry/groups",
+                    {
+                      id: groupId,
+                      name: groupName,
+                      camera_ids: groupCameras,
+                      mode: groupMode,
+                    },
+                  );
+                  setManagedGroups((items) => [...items, result.group]);
+                  setGroupId("");
+                  setGroupName("");
+                  setGroupCameras([]);
+                  setGroupMode("independent");
+                  refreshGroups();
+                  setNotice("Camera group created.");
+                });
+              }}
+            >
+              <div className="cal-fields">
+                <label>
+                  Group ID
+                  <input
+                    value={groupId}
+                    onChange={(event) => setGroupId(event.target.value)}
+                    required
+                    pattern="[a-z0-9][a-z0-9-]{0,63}"
+                    maxLength={64}
+                    disabled={busy}
+                  />
+                </label>
+                <label>
+                  Group name
+                  <input
+                    value={groupName}
+                    onChange={(event) => setGroupName(event.target.value)}
+                    required
+                    maxLength={120}
+                    disabled={busy}
+                  />
+                </label>
+                <label>
+                  Group tracking mode
+                  <select
+                    value={groupMode}
+                    onChange={(event) =>
+                      setGroupMode(event.target.value as CameraGroup["mode"])
+                    }
+                    disabled={busy}
+                  >
+                    <option value="independent">Independent tracking</option>
+                    <option value="overlapping">Overlapping tracking</option>
+                  </select>
+                </label>
+              </div>
+              <fieldset>
+                <legend>Group cameras</legend>
+                {registered.map((camera) => (
+                  <label key={camera.id} className="cal-choice">
+                    <input
+                      type="checkbox"
+                      checked={groupCameras.includes(camera.id)}
+                      disabled={
+                        busy ||
+                        (!groupCameras.includes(camera.id) &&
+                          groupCameras.length >= 16)
+                      }
+                      onChange={(event) =>
+                        setGroupCameras((items) =>
+                          event.target.checked
+                            ? [...items, camera.id]
+                            : items.filter((id) => id !== camera.id),
+                        )
+                      }
+                    />
+                    {camera.name} ({camera.id})
+                  </label>
+                ))}
+                {!registered.length && <p>Register a camera first.</p>}
+              </fieldset>
+              <button
+                className="button primary"
+                disabled={busy || !groupCameras.length}
+              >
+                Create group
+              </button>
+            </form>
+          </details>
+        )}
+      </section>
+    </main>
+  );
+}
