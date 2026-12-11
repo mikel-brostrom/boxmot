@@ -415,6 +415,11 @@ this release's database clients and bundled vLLM to its camera workers.
 `networkPolicy.additionalVllmIngress` admits explicitly selected extra clients,
 such as a metrics scraper. These policies do not restrict egress, secure an
 external server, or establish private cloud connectivity.
+Enabling [dashboard OIDC](#optional-oidc-sign-in) also creates a camera-worker
+ingress policy, independently of `networkPolicy.enabled`. It admits the monitor
+on TCP 8080. Use `networkPolicy.additionalCameraIngress` for trusted metrics
+scrapers; that permission also grants access to the worker's live-frame endpoints
+because they share the same port.
 
 If Prometheus Operator and its `ServiceMonitor` CRD already exist, set
 `monitoring.serviceMonitor.enabled: true` to scrape bundled vLLM's `/metrics`.
@@ -665,8 +670,10 @@ public load balancer. The gateway receives the database URL through the existing
 database Secret and reads evidence directly from PostgreSQL using read-only
 connections. It receives no camera source credentials and contacts only the
 configured camera services' health and transient live-frame endpoints. Database URLs are never sent to
-the browser. All enabled workspaces and their read/write APIs are open without
-operator tokens, including camera registration, calibration and incidents.
+the browser. By default, all enabled workspaces and their read/write APIs are
+open, including camera registration, calibration and incidents. Enable
+[optional OIDC sign-in](#optional-oidc-sign-in) to require authentication across
+the dashboard gateway.
 If you have additional ingress policies, permit
 monitor-to-camera
 TCP 8080 traffic and monitor-to-PostgreSQL TCP 5432 traffic. Camera services
@@ -772,6 +779,95 @@ records on graceful shutdown. Use a fresh database if reserved fixture IDs alrea
 exist. The second command exercises registration against the real gateway and
 PostgreSQL without Kubernetes provisioning. Port 8091 avoids a local dashboard
 already using port 8090.
+
+## Optional OIDC sign-in
+
+OIDC is disabled by default. Existing configurations remain open and need no
+identity provider. When enabled, the dashboard and its gateway APIs require a
+signed-in session, including camera registration, calibration, analytics,
+incident acknowledgements, retained evidence and live-video signaling.
+
+Register a confidential web application with your OpenID Connect provider using
+the authorization-code flow and PKCE S256. Set its redirect URI to exactly
+`https://cameras.example.com/auth/callback`, substituting your dashboard origin.
+Restrict membership in the provider's application: every admitted user has the
+same platform permissions. This integration does not define reader/admin roles
+or accept bearer tokens for machine clients.
+
+Copy and edit `platform/deploy/helm/examples/oidc.yaml`:
+
+```yaml
+dashboard:
+  enabled: true
+  oidc:
+    enabled: true
+    issuerUrl: https://identity.example.com/realms/cameras
+    clientId: boxmot-platform
+    publicUrl: https://cameras.example.com
+    clientSecret: {name: boxmot-oidc, key: client-secret}
+    sessionTtlSeconds: 28800
+```
+
+Create the referenced Kubernetes Secret in the release namespace with the
+provider-issued client secret under `client-secret`. Keep credentials out of
+values files; the chart injects only the selected Secret key into the monitor's
+`BOXMOT_OIDC_CLIENT_SECRET` environment variable. Layer your OIDC values after
+the deployment's existing values on `helm upgrade --install`. Configuration
+changes restart the monitor; increment the existing `secretRevision` value after
+rotating the Secret. Incomplete enabled settings fail validation instead of
+starting an open dashboard.
+
+The chart still exposes only a ClusterIP service. Configure your own HTTPS
+Ingress or gateway to forward the complete dashboard origin, including `/auth`
+and `/api`, to `<release>-monitor:80`. `publicUrl` must be that canonical external
+origin without a path. Configure a matching exact callback at the provider;
+the application does not derive it from forwarded headers. The monitor needs
+outbound HTTPS access to provider discovery, token and signing-key endpoints.
+No identity provider, TLS certificate or public Ingress is installed by the chart.
+
+OIDC protects the dashboard gateway. Camera-worker HTTP endpoints and the
+separate inference HTTP service do not use browser authentication; keep them
+private and publish only the monitor. OIDC automatically adds a NetworkPolicy
+restricting camera HTTP access to the monitor and any explicit
+`networkPolicy.additionalCameraIngress` rules. Your CNI must enforce
+NetworkPolicy; Kubernetes administrators and direct port-forward access remain
+outside this application boundary. Other permissive NetworkPolicies can add
+access, so review their combined rules. Keep the database, model server and
+relay control services private as well.
+
+Sessions live in bounded monitor memory and expire after `sessionTtlSeconds`
+(60–86,400 seconds), or earlier at the ID token's expiry. The existing monitor
+Deployment uses one replica; a restart signs everyone out. Tokens remain on the
+server. **Sign out** ends the local platform session, without signing out of
+other applications at the identity provider. A new sign-in may reuse the
+provider's existing session. There is no automatic token refresh or shared
+session store.
+
+WebRTC relay sessions belong to the browser's authenticated session. Sign-out
+and reauthentication queue their relay connections for teardown immediately;
+expiry is checked every second, even without another browser request. Four
+cleanup workers send relay DELETE requests with five-second HTTP timeouts.
+Failed deletions retain their capacity and retry, so an unavailable relay control
+endpoint can delay teardown and keep already-established media flowing. Keep
+that control path reachable; logout and expiry always block further gateway
+requests. Monitor shutdown makes a bounded, best-effort cleanup attempt.
+
+For source development, add this block to `monitor.yaml` and provide the secret
+through the named environment variable before starting the monitor:
+
+```yaml
+oidc:
+  enabled: true
+  issuer_url: https://identity.example.com/realms/cameras
+  client_id: boxmot-platform
+  public_url: http://localhost:8090
+  client_secret_env: BOXMOT_OIDC_CLIENT_SECRET
+  session_ttl_s: 28800
+```
+
+Register `http://localhost:8090/auth/callback` for that development application.
+Plain HTTP is accepted only for loopback origins such as `localhost`,
+`127.0.0.1` and `[::1]`; production dashboard and provider URLs require HTTPS.
 
 ## Incident rules and analytics
 
@@ -1090,7 +1186,8 @@ cameras:
 Stream URLs stay in separately managed Kubernetes Secrets in the release
 namespace. Neither the registry nor its controller reads Secret values; camera
 pods receive the selected key. Do not put stream credentials in Helm values.
-The Cameras workspace and registry API are open when registration is enabled.
+The Cameras workspace and registry API are open by default when registration is
+enabled, or require sign-in when [OIDC is enabled](#optional-oidc-sign-in).
 
 Open the dashboard through its existing port-forward, then:
 

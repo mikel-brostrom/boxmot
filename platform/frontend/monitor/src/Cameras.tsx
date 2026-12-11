@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { apiFetch } from "./auth.ts";
 import type { Camera, Frame } from "./domain";
 import { timeLabel } from "./domain";
 import type { CameraGroup } from "./groups";
@@ -38,7 +39,7 @@ async function request<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     method: body === undefined ? "GET" : "POST",
     cache: "no-store",
     signal,

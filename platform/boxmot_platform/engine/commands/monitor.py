@@ -11,7 +11,7 @@ import click
     "config_path",
     type=click.Path(exists=True, path_type=Path),
     required=True,
-    help="YAML camera services or registry, with optional calibration and incidents.",
+    help="YAML camera services or registry, with optional OIDC, calibration and incidents.",
 )
 @click.option("--host", default="127.0.0.1", show_default=True)
 @click.option("--port", type=click.IntRange(1, 65535), default=8090, show_default=True)
@@ -33,13 +33,24 @@ def monitor(config_path: Path, host: str, port: int, database_url_env: str, stat
     from boxmot_platform.engine.config.cameras import RegistryConfig
     from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
     from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
+    from boxmot_platform.engine.config.oidc import OIDCConfig
+    from boxmot_platform.engine.monitoring.auth import OIDCAuth
     from boxmot_platform.engine.monitoring.server import MonitorGateway, create_server
 
     config = load_yaml_mapping(config_path)
-    if "cameras" not in config or set(config) - {"cameras", "calibration", "registry", "live", "media", "incidents"}:
+    if "cameras" not in config or set(config) - {
+        "cameras", "calibration", "registry", "live", "media", "incidents", "oidc"
+    }:
         raise click.ClickException(
-            "Monitor configuration requires cameras and optional registry/calibration/live/media/incidents settings."
+            "Monitor configuration requires cameras and optional "
+            "registry/calibration/live/media/incidents/oidc settings."
         )
+    try:
+        auth = OIDCAuth(OIDCConfig(**config.get("oidc", {})))
+    except ConfigurationError as exc:
+        raise click.ClickException(str(exc)) from None
+    except (TypeError, ValueError):
+        raise click.ClickException("Invalid OIDC configuration.") from None
     try:
         calibration = CalibrationConfig(**config.get("calibration", {}))
         incidents = IncidentMonitorConfig(**config.get("incidents", {}))
@@ -51,18 +62,21 @@ def monitor(config_path: Path, host: str, port: int, database_url_env: str, stat
             live=live, media=media, incidents=incidents,
         )
     except (TypeError, ValueError, ConfigurationError):
+        auth.close()
         raise click.ClickException("Invalid monitor configuration or database schema.") from None
     assets = static_dir or Path(__file__).resolve().parents[1] / "monitoring" / "static"
     if not (assets / "index.html").is_file():
         gateway.close()
+        auth.close()
         raise click.ClickException(
             "Monitor assets are missing. Run npm ci && npm run build in platform/frontend/monitor."
         )
     try:
-        with create_server(gateway, host, port, assets) as server:
+        with create_server(gateway, host, port, assets, auth=auth) as server:
             click.echo(f"BoxMOT Monitor: http://{host}:{port}")
             server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         gateway.close()
+        auth.close()

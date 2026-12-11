@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Authentication, SessionControls } from "./Authentication";
+import { apiFetch } from "./auth.ts";
 import {
   attributeFields,
   cropBox,
@@ -89,7 +91,7 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
   );
 }
 async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, { signal, cache: "no-store" });
+  const response = await apiFetch(path, { signal, cache: "no-store" });
   if (!response.ok)
     throw new Error(
       response.status === 503
@@ -1049,6 +1051,7 @@ function ObservationWorkspace({
               Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}
             </span>
           </div>
+          <SessionControls />
         </header>
         <AlertSoundControls sound={sound} status={notificationStatus} />
         <p className="notification-scope">
@@ -1944,6 +1947,8 @@ function ObservationWorkspace({
 }
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <Authentication>
+      <App />
+    </Authentication>
   </React.StrictMode>,
 );

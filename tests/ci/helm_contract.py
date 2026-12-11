@@ -18,6 +18,7 @@ import yaml
 from boxmot_platform.engine.config.association import AssociationConfig
 from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
 from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
+from boxmot_platform.engine.config.oidc import OIDCConfig
 from boxmot_platform.engine.config.streams import load_stream_config
 
 from boxmot.attributes.config import resolve_attribute_config
@@ -61,6 +62,7 @@ def render(
             IncidentMonitorConfig(**monitor_config.get("incidents", {}))
             LiveConfig(**monitor_config.get("live", {}))
             MediaConfig(**monitor_config.get("media", {}))
+            OIDCConfig(**monitor_config.get("oidc", {}))
         if obj["kind"] == "ConfigMap" and "controller.yaml" in obj.get("data", {}):
             from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
 

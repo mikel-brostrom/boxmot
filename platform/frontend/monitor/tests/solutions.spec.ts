@@ -1,3 +1,4 @@
+import { openSession } from "./session";
 import { expect, test, type Page } from "@playwright/test";
 import type { IncidentAnalytics } from "../src/analytics";
 import type { IncidentEvent, RuleType, IncidentZone } from "../src/incidents";
@@ -125,6 +126,7 @@ async function mockPlatform(page: Page, initial: IncidentZone[] = []) {
       path = new URL(request.url()).pathname;
     const respond = (json: unknown, status = 200) =>
       route.fulfill({ json, status });
+    if (path === "/api/auth/session") return respond(openSession);
     if (path === "/api/camera-groups") return respond({ groups: [] });
     if (path === "/api/cameras") {
       state.cameraPolls++;
@@ -484,6 +486,9 @@ test("changing between region and line drawings clears incompatible geometry and
   expect(state.saved).toHaveLength(0);
   await page.getByLabel("Point 2 horizontal (%)").fill("80");
   await page.getByRole("button", { name: "Save rule", exact: true }).click();
+  await expect(
+    page.getByText('Rule "Line" created', { exact: true }),
+  ).toBeVisible();
   await expect.poll(() => state.saved.length).toBe(1);
   expect(state.saved[0].polygon).toEqual([
     [0.5, 0.5],

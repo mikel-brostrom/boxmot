@@ -1,3 +1,4 @@
+import { openSession } from "./session";
 import { expect, test } from "@playwright/test";
 import type { IncidentEvent, IncidentZone } from "../src/incidents";
 
@@ -29,6 +30,7 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
     const path = url.pathname;
     const respond = (json: unknown, status = 200) =>
       route.fulfill({ json, status });
+    if (path === "/api/auth/session") return respond(openSession);
     if (path === "/api/camera-groups")
       return respond({
         groups: [
@@ -328,9 +330,11 @@ test("an unavailable incident feature shows its deployment state without token p
 }) => {
   await page.route("**/api/**", (route) =>
     route.fulfill({
-      json: route.request().url().endsWith("/incidents/status")
-        ? { enabled: false }
-        : { cameras: [], groups: [] },
+      json: route.request().url().endsWith("/auth/session")
+        ? openSession
+        : route.request().url().endsWith("/incidents/status")
+          ? { enabled: false }
+          : { cameras: [], groups: [] },
     }),
   );
   await page.goto("/");

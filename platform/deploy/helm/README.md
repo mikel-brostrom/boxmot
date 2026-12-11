@@ -54,13 +54,25 @@ Examples are overlays on the chart defaults:
 | `examples/aks.yaml` | Existing PostgreSQL and RWX output claim, with AKS model-cache storage. |
 | `examples/eks.yaml` | Existing PostgreSQL and RWX output claim, with a provisioned EBS storage class. |
 | `examples/gpu-vllm.yaml` | GPU model serving while camera tracking remains on CPU. |
-| `examples/camera-registry.yaml` | Authenticated camera registration and a namespace-scoped workload controller. |
+| `examples/camera-registry.yaml` | Camera registration and a namespace-scoped workload controller. |
 | `examples/monitor.yaml` | Monitor/Investigate dashboard with bounded sampled imagery. |
+| `examples/oidc.yaml` | Optional OIDC sign-in for the dashboard and its APIs, using an existing identity provider. |
 | `examples/live.yaml` | Independent live tracking frames, capture freshness controls and optional WebRTC relay. |
-| `examples/calibration.yaml` | Authenticated floor calibration, validation and version activation. |
+| `examples/calibration.yaml` | Floor calibration, validation and version activation. |
 | `examples/incidents.yaml` | Camera zone dwell rules, retained trigger snapshots and incident acknowledgement. |
 | `examples/association.yaml` | Separate cross-camera identity worker and bounded metadata publication. |
 | `examples/retention.yaml` | Time and byte budgets for frames, exact analysis crops, JSONL exports and result history. |
+
+The dashboard stays open by default. To require sign-in, configure
+`dashboard.oidc` with the provider issuer, client ID, canonical HTTPS dashboard
+origin and an existing client-secret Secret. Register exactly
+`<publicUrl>/auth/callback` with the provider and route your HTTPS gateway to the
+monitor ClusterIP service. The chart installs neither an identity provider nor
+an Ingress. All admitted users have the same permissions; restrict application
+membership at the provider. See [OIDC setup](../../../docs/integrations/kubernetes.md#optional-oidc-sign-in)
+for the complete Helm and local configuration, session expiry and Secret rotation.
+Authenticated WebRTC sessions are revoked on sign-out or session expiry; relay
+teardown retries on failure and requires a reachable relay control endpoint.
 
 `dashboard.live` enables in-memory exact tracking frames at up to 5 FPS and 640
 pixels wide by default, expiring after two seconds. Each camera can override
@@ -96,7 +108,7 @@ Camera registration is an opt-in alternative to Helm's `cameras` map. Layer
 every static camera entry (`camera-01: null` removes the default). Keep the
 release/fullname to 24 characters or fewer. Existing Helm workloads are never
 adopted; stop and retire them explicitly before switching ownership. The Cameras
-workspace and registry API are open when enabled. The separate controller receives
+workspace and registry API are open by default, with optional OIDC sign-in. The separate controller receives
 a namespace-scoped Kubernetes service-account token. Its Role can get, create and
 update Deployments, ConfigMaps, Services, PVCs and output-retention CronJobs. It
 cannot read/write Secrets, delete resources or manage cluster-wide objects.
@@ -139,7 +151,7 @@ For a later database upgrade with registry mode enabled:
 
 The [calibration workspace](../../../docs/integrations/kubernetes.md#camera-calibration)
 uses the same PostgreSQL database for captures, submitted versions and
-activation history. The workspace and APIs are open when enabled.
+activation history. The workspace and APIs are open by default, with optional OIDC sign-in.
 `dashboard.calibration` controls availability and independent capture retention;
 approved versions are activated through the UI without redeploying Helm.
 Validation runs in a bounded monitor background worker, using
@@ -203,6 +215,11 @@ incompatible dependency, migration and camera settings. Tests additionally
 render multiple cameras, CPU/GPU combinations, external services and upgrades.
 
 Optional ingress NetworkPolicies restrict the bundled database and model server.
+Enabling OIDC also adds a camera-worker ingress policy permitting the monitor,
+independently of `networkPolicy.enabled`. It requires an enforcing CNI. Use
+`networkPolicy.additionalCameraIngress` only for trusted peers: access to the
+metrics port also permits worker live-frame endpoints. Keep worker, inference,
+database and relay-control endpoints private; OIDC covers the monitor gateway.
 The optional vLLM ServiceMonitor requires an existing Prometheus Operator CRD
 and appropriate scraper access. Neither feature provisions the cluster's
 networking or monitoring stack.

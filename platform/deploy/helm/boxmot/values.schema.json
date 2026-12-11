@@ -562,11 +562,18 @@
           "items": {
             "type": "object"
           }
+        },
+        "additionalCameraIngress": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       },
       "required": [
         "enabled",
-        "additionalVllmIngress"
+        "additionalVllmIngress",
+        "additionalCameraIngress"
       ]
     },
     "monitoring": {
@@ -669,6 +676,78 @@
           "required": [
             "enabled"
           ]
+        },
+        "oidc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "issuerUrl": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(https://[^/@?#\\s]+|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]{1,5})?)(/[^?#\\s]*)?$"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            "clientId": {
+              "type": "string",
+              "maxLength": 512,
+              "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+            },
+            "publicUrl": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(https://[^/@?#\\s]+|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]{1,5})?)$"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            "clientSecret": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/resourceName"
+                    },
+                    {
+                      "const": ""
+                    }
+                  ]
+                },
+                "key": {
+                  "$ref": "#/definitions/secretKey"
+                }
+              },
+              "required": [
+                "name",
+                "key"
+              ]
+            },
+            "sessionTtlSeconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 86400
+            }
+          },
+          "required": [
+            "enabled",
+            "issuerUrl",
+            "clientId",
+            "publicUrl",
+            "clientSecret",
+            "sessionTtlSeconds"
+          ]
         }
       },
       "required": [
@@ -677,7 +756,8 @@
         "preview",
         "calibration",
         "live",
-        "incidents"
+        "incidents",
+        "oidc"
       ]
     },
     "association": {

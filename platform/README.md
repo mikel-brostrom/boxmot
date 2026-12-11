@@ -65,6 +65,11 @@ PostgreSQL ownership leases, and durable JSON metadata with seven-day retention.
 Enable the optional [Monitor dashboard](../docs/integrations/kubernetes.md#monitor-and-investigate)
 for selectable camera tracks, time-aware attributes, search, and bounded sampled-frame playback.
 Use named camera groups to monitor and investigate each area separately.
+The dashboard is open by default. Configure optional
+[OIDC sign-in](../docs/integrations/kubernetes.md#optional-oidc-sign-in) to protect
+its workspaces and APIs with an existing identity provider. All signed-in users
+have the same permissions; camera workers and the separate inference service
+remain private machine endpoints.
 The [live-view configuration](deploy/helm/examples/live.yaml) adds independent,
 on-demand tracked previews without database reads, latency metrics and an optional
 WebRTC relay. Retained playback keeps its exact sampled frames and overlays.

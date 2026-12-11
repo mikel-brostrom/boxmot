@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { apiFetch } from "./auth.ts";
 import type { Camera } from "./domain";
 import { timeLabel } from "./domain";
 import { IncidentOverlay } from "./IncidentOverlay";
@@ -33,7 +34,7 @@ async function request<T>(
   if (signal?.aborted) controller.abort();
   const timeout = setTimeout(abort, 15000);
   try {
-    const response = await fetch(path, {
+    const response = await apiFetch(path, {
       signal: controller.signal,
       cache: "no-store",
       ...(body === undefined

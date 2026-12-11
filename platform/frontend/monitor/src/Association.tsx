@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { apiFetch } from "./auth.ts";
 import { identityKey, timeLabel } from "./domain";
 import type {
   AssociationAssignment,
@@ -21,7 +22,7 @@ type LinkedIdentity = {
 };
 
 async function get<T>(path: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(path, { signal, cache: "no-store" });
+  const response = await apiFetch(path, { signal, cache: "no-store" });
   if (!response.ok) throw new Error("Association information unavailable.");
   return response.json();
 }

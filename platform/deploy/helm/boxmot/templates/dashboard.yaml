@@ -9,6 +9,15 @@ metadata:
     {{- include "boxmot.labels" $ctx | nindent 4 }}
 data:
   monitor.yaml: |
+    {{- if .Values.dashboard.oidc.enabled }}
+    oidc:
+      enabled: true
+      issuer_url: {{ .Values.dashboard.oidc.issuerUrl | quote }}
+      client_id: {{ .Values.dashboard.oidc.clientId | quote }}
+      public_url: {{ .Values.dashboard.oidc.publicUrl | quote }}
+      client_secret_env: BOXMOT_OIDC_CLIENT_SECRET
+      session_ttl_s: {{ int .Values.dashboard.oidc.sessionTtlSeconds }}
+    {{- end }}
     live:
       {{- toYaml .Values.dashboard.live | nindent 6 }}
     {{- if .Values.mediaRelay.enabled }}
@@ -63,6 +72,7 @@ spec:
         checksum/registry: {{ toJson .Values.cameraRegistry | sha256sum }}
         checksum/live: {{ toJson .Values.dashboard.live | sha256sum }}
         checksum/media: {{ toJson .Values.mediaRelay | sha256sum }}
+        checksum/oidc: {{ toJson .Values.dashboard.oidc | sha256sum }}
         boxmot.io/secret-revision: {{ .Values.secretRevision | quote }}
     spec:
       automountServiceAccountToken: false
@@ -84,6 +94,13 @@ spec:
           env:
             {{- include "boxmot.databaseEnv" . | nindent 12 }}
             {{- include "boxmot.mediaEnv" . | nindent 12 }}
+            {{- if .Values.dashboard.oidc.enabled }}
+            - name: BOXMOT_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.dashboard.oidc.clientSecret.name | quote }}
+                  key: {{ .Values.dashboard.oidc.clientSecret.key | quote }}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}

@@ -2090,3 +2090,65 @@ td {
   color: var(--muted);
   font-size: 0.75rem;
 }
+
+.auth-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 2rem;
+  background: radial-gradient(ellipse at 20% 20%, #dcece3, transparent 65%);
+}
+.auth-card {
+  width: min(100%, 32rem);
+  display: grid;
+  gap: 1.4rem;
+  padding: clamp(1.5rem, 5vw, 3rem);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: 0 1.5rem 5rem #2436300a;
+}
+.auth-brand {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 1.5rem;
+}
+.auth-brand span {
+  margin-left: 0.5rem;
+  color: #243630;
+}
+.auth-card h1 {
+  font-size: clamp(1.8rem, 4vw, 2.4rem);
+  line-height: 1.15;
+}
+.auth-card p {
+  color: var(--muted);
+}
+.auth-card .auth-message {
+  color: #875527;
+}
+.auth-signin {
+  justify-content: center;
+  text-decoration: none;
+}
+.session-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  font-size: 0.8rem;
+}
+.session-controls [role="alert"] {
+  color: #875527;
+}
+.topbar:has(.session-controls) {
+  height: auto;
+  min-height: 76px;
+  padding-block: 16px;
+  flex-wrap: wrap;
+}
+.session-controls > span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

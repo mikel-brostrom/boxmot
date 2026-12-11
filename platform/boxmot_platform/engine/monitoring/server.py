@@ -21,6 +21,7 @@ from boxmot.utils.config import ConfigurationError
 from boxmot_platform.engine.config.cameras import RegistryConfig
 from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
 from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
+from boxmot_platform.engine.monitoring.auth import OIDCAuth
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -492,6 +493,8 @@ class MonitorGateway:
         raise ValueError("Unknown endpoint.")
 
     def close(self) -> None:
+        if self._media is not None:
+            self._media.close()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._reader.close()
         if self._groups is not None:
@@ -502,11 +505,32 @@ class MonitorGateway:
             self._incidents.close()
 
 
-def create_server(gateway: MonitorGateway, host: str, port: int, static_dir: Path) -> ThreadingHTTPServer:
+def create_server(
+    gateway: MonitorGateway, host: str, port: int, static_dir: Path, *, auth: OIDCAuth | None = None
+) -> ThreadingHTTPServer:
     """Serve one same-origin app; the chart exposes a ClusterIP service only."""
     static_dir = static_dir.resolve()
+    auth = auth or OIDCAuth()
+    if auth.enabled and gateway._media is not None:
+        gateway._media.set_owner_validator(auth.is_session_active)
 
     class Handler(BaseHTTPRequestHandler):
+        def authorized(self, method: str) -> bool:
+            """Apply one access boundary before every data or management dispatch."""
+            status = auth.authorize(
+                self.headers.get("Cookie", ""), method=method,
+                csrf_token=self.headers.get("X-CSRF-Token", ""), origin=self.headers.get("Origin"),
+            )
+            if status:
+                error = "Authentication required" if status == 401 else "Invalid request authorization"
+                self.respond(status, json.dumps({"error": error}).encode(), "application/json")
+                return False
+            return True
+
+        def auth_redirect(self, location: str, headers: list[tuple[str, str]]) -> None:
+            """Return only controlled redirects and opaque cookies from authentication routes."""
+            self.respond(303, b"", "text/plain", [("Location", location), *headers])
+
         def management_response(self, method: str, *, registry: bool = False, incidents: bool = False) -> None:
             """Bound management input and sanitize storage errors."""
             from boxmot_platform.engine.calibration.site_store import CalibrationConflict
@@ -555,6 +579,16 @@ def create_server(gateway: MonitorGateway, host: str, port: int, static_dir: Pat
         def do_POST(self) -> None:
             """Accept writes through the management and media APIs."""
             path = urlsplit(self.path).path
+            if not self.authorized("POST"):
+                return
+            if path == "/auth/logout":
+                cookie = self.headers.get("Cookie", "")
+                binding = auth.session_binding(cookie)
+                headers = auth.logout(cookie)
+                if binding is not None and gateway._media is not None:
+                    gateway._media.revoke_owner(binding[0])
+                self.respond(204, b"", "application/json", headers)
+                return
             if re.fullmatch(r"/api/cameras/[a-z0-9-]+/whep", path):
                 self.media_response("POST")
             elif path.startswith("/api/calibration/"):
@@ -568,7 +602,8 @@ def create_server(gateway: MonitorGateway, host: str, port: int, static_dir: Pat
 
         def do_DELETE(self) -> None:
             """Release a browser's opaque, scoped media session."""
-            self.media_response("DELETE")
+            if self.authorized("DELETE"):
+                self.media_response("DELETE")
 
         def media_response(self, method: str) -> None:
             """Proxy bounded SDP only to the administrator-configured relay."""
@@ -579,11 +614,15 @@ def create_server(gateway: MonitorGateway, host: str, port: int, static_dir: Pat
                     raise KeyError("Unknown media route.")
                 camera, identity = match.groups()
                 origin = self.headers.get("Origin")
-                if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+                if not auth.enabled and origin and urlsplit(origin).netloc != self.headers.get("Host"):
                     self.respond(403, b'{"error":"Cross-origin signaling is not allowed"}', "application/json")
                     return
+                binding = auth.session_binding(self.headers.get("Cookie", ""))
+                if auth.enabled and binding is None:
+                    self.respond(401, b'{"error":"Authentication required"}', "application/json")
+                    return
                 if method == "DELETE" and identity:
-                    gateway._media.delete(camera, identity)
+                    gateway._media.delete(camera, identity, **({"owner": binding[0]} if binding else {}))
                     self.respond(204, b"", "application/sdp")
                     return
                 gateway.live_camera(camera)
@@ -599,7 +638,9 @@ def create_server(gateway: MonitorGateway, host: str, port: int, static_dir: Pat
                 offer = self.rfile.read(length)
                 if len(offer) != length or not offer.startswith(b"v=0"):
                     raise ValueError("Invalid SDP offer.")
-                answer, location = gateway._media.create(camera, offer)
+                answer, location = gateway._media.create(
+                    camera, offer, **({"owner": binding[0], "expires_at": binding[1]} if binding else {})
+                )
                 self.respond(201, answer, "application/sdp", {"Location": location})
             except KeyError:
                 self.respond(404, b'{"error":"Camera or video session unavailable"}', "application/json")
@@ -611,6 +652,27 @@ def create_server(gateway: MonitorGateway, host: str, port: int, static_dir: Pat
         def do_GET(self) -> None:
             """Return controlled errors without camera URLs or driver messages."""
             path = urlsplit(self.path).path
+            if path == "/api/auth/session":
+                self.respond(
+                    200, json.dumps(auth.session_info(self.headers.get("Cookie", ""))).encode(), "application/json"
+                )
+                return
+            if path == "/auth/login":
+                try:
+                    self.auth_redirect(*auth.begin_login(self.headers.get("Cookie", "")))
+                except Exception:
+                    self.auth_redirect("/?auth_error=login_failed", [])
+                return
+            if path == "/auth/callback":
+                cookie = self.headers.get("Cookie", "")
+                binding = auth.session_binding(cookie)
+                location, headers = auth.complete_login(self.path, cookie)
+                if location == "/" and binding is not None and gateway._media is not None:
+                    gateway._media.revoke_owner(binding[0])
+                self.auth_redirect(location, headers)
+                return
+            if path.startswith("/api/") and not self.authorized("GET"):
+                return
             if path.startswith("/api/calibration/"):
                 self.management_response("GET")
                 return
@@ -651,7 +713,10 @@ def create_server(gateway: MonitorGateway, host: str, port: int, static_dir: Pat
                     status, body = 404, b'{"error":"UI asset not found; build the monitor frontend"}'
             self.respond(status, body, content_type)
 
-        def respond(self, status: int, body: bytes, content_type: str, headers: dict[str, str] | None = None) -> None:
+        def respond(
+            self, status: int, body: bytes, content_type: str,
+            headers: dict[str, str] | list[tuple[str, str]] | None = None,
+        ) -> None:
             """Use the same no-cache and browser isolation headers for every response."""
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -659,7 +724,7 @@ def create_server(gateway: MonitorGateway, host: str, port: int, static_dir: Pat
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
-            for name, value in (headers or {}).items():
+            for name, value in (headers.items() if isinstance(headers, dict) else headers or []):
                 self.send_header(name, value)
             self.send_header(
                 "Content-Security-Policy",

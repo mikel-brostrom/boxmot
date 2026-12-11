@@ -1,3 +1,4 @@
+import { openSession } from "./session";
 import { expect, test, type Page } from "@playwright/test";
 import type { IncidentEvent, IncidentZone } from "../src/incidents";
 
@@ -80,6 +81,7 @@ async function mockIncidents(page: Page, initial: IncidentEvent[] = []) {
     const path = url.pathname;
     const respond = (json: unknown, status = 200) =>
       route.fulfill({ json, status });
+    if (path === "/api/auth/session") return respond(openSession);
     if (path === "/api/camera-groups")
       return respond({
         groups: [

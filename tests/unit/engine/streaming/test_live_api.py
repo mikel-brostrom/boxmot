@@ -95,6 +95,9 @@ def test_whep_http_signaling_never_passes_relay_credentials(live_server):
         def delete(self, camera, identity):
             calls.append((camera, identity))
 
+        def close(self):
+            pass
+
     gateway._media = Proxy()
     request = Request(origin + "/api/cameras/north/whep", b"v=0\r\noffer", {
         "Content-Type": "application/sdp", "Origin": origin,

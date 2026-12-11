@@ -1,3 +1,4 @@
+import { apiFetch } from "./auth.ts";
 import type { Frame, Track } from "./domain.ts";
 
 const MAX_ENVELOPE_BYTES = 16 * 1024 * 1024;
@@ -66,7 +67,7 @@ export async function fetchLiveFrame(
   signal: AbortSignal,
 ): Promise<Frame | null> {
   const query = after ? `?after=${encodeURIComponent(after)}` : "";
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/cameras/${encodeURIComponent(cameraId)}/live${query}`,
     {
       signal,
@@ -147,7 +148,7 @@ export async function connectWhep(
     if (!session) return;
     const target = session;
     session = null;
-    void fetch(target, {
+    void apiFetch(target, {
       method: "DELETE",
       credentials: "same-origin",
       redirect: "error",
@@ -196,7 +197,7 @@ export async function connectWhep(
       else changed();
     });
     signal.throwIfAborted();
-    const response = await fetch(url, {
+    const response = await apiFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/sdp" },
       body: peer.localDescription!.sdp,

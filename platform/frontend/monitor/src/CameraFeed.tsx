@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { apiFetch } from "./auth.ts";
 import type { Camera, Frame } from "./domain";
 import { connectWhep, fetchLiveFrame, releaseFrame } from "./live";
 
@@ -201,7 +202,7 @@ export function CameraFeed({
           next = await fetchLiveFrame(camera.id, after, current.signal);
         } else {
           const suffix = at === null ? "" : `?at=${at}`;
-          const response = await fetch(
+          const response = await apiFetch(
             `/api/cameras/${encodeURIComponent(camera.id)}/frame${suffix}`,
             {
               signal: current.signal,

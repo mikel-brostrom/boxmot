@@ -8,10 +8,19 @@ imagePullSecrets: []
 secretRevision: ""
 
 # Monitor/Investigate UI and optional calibration/incident workspaces.
-# Enabled workspaces and APIs are open without operator tokens.
+# Enabled workspaces and APIs are open unless OIDC is explicitly enabled.
 # Access through kubectl port-forward.
 dashboard:
   enabled: false
+  oidc:
+    enabled: false
+    issuerUrl: ""
+    clientId: ""
+    # Canonical external origin, without a path. HTTPS except loopback development.
+    publicUrl: ""
+    # Existing Secret; no client credentials belong in Helm values or ConfigMaps.
+    clientSecret: {name: "", key: client-secret}
+    sessionTtlSeconds: 28800
   # Live exact overlays use a bounded in-memory frame, independently of retention.
   live:
     enabled: true
@@ -290,6 +299,9 @@ networkPolicy:
   enabled: false
   # Kubernetes NetworkPolicy ingress rules, e.g. a monitoring namespace selector.
   additionalVllmIngress: []
+  # Camera workers are restricted automatically when dashboard OIDC is enabled.
+  # Extra peers can access the whole worker HTTP port, including live frames.
+  additionalCameraIngress: []
 
 monitoring:
   podMonitor:

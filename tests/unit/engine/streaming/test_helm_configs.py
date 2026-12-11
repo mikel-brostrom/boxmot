@@ -39,6 +39,7 @@ def test_monitor_chart_has_private_gateway_and_reachable_unready_cameras():
     check_workloads(objects)
     config = yaml.safe_load(by_name(objects, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
     assert "calibration" not in config
+    assert "oidc" not in config
     assert config["cameras"] == {"camera-01": "http://test-camera-01:8080", "south": "http://test-south:8080"}
     assert by_name(objects, "Service", "test-monitor")["spec"]["type"] == "ClusterIP"
     assert by_name(objects, "Service", "test-south")["spec"]["publishNotReadyAddresses"] is True
@@ -58,6 +59,167 @@ def test_monitor_chart_has_private_gateway_and_reachable_unready_cameras():
         valid=False,
     )
     render({"dashboard": {"preview": {"fps": 100}}}, valid=False)
+
+
+def test_oidc_chart_scopes_secret_and_protects_static_and_registered_workers():
+    """Opt-in login receives one Secret and isolates both kinds of camera pod."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+    from tests.ci.helm_contract import ROOT, by_name, check_workloads, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render optional OIDC configuration.")
+    objects = render(files=(ROOT / "platform/deploy/helm/examples/oidc.yaml",))
+    check_workloads(objects)
+    config = yaml.safe_load(by_name(objects, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert config["oidc"] == {
+        "enabled": True,
+        "issuer_url": "https://identity.example.com/realms/cameras",
+        "client_id": "boxmot-platform",
+        "public_url": "https://cameras.example.com",
+        "client_secret_env": "BOXMOT_OIDC_CLIENT_SECRET",
+        "session_ttl_s": 28800,
+    }
+    recipients = []
+    for obj in objects:
+        if obj["kind"] not in {"Deployment", "StatefulSet", "Job", "CronJob"}:
+            continue
+        for container in pod_spec(obj)["containers"]:
+            for variable in container.get("env", []):
+                if variable["name"] == "BOXMOT_OIDC_CLIENT_SECRET":
+                    recipients.append(obj["metadata"]["name"])
+                    assert variable == {
+                        "name": "BOXMOT_OIDC_CLIENT_SECRET",
+                        "valueFrom": {"secretKeyRef": {"name": "boxmot-oidc", "key": "client-secret"}},
+                    }
+    assert recipients == ["test-monitor"]
+    policy = by_name(objects, "NetworkPolicy", "test-cameras")["spec"]
+    assert policy["policyTypes"] == ["Ingress"]
+    assert policy["ingress"] == [
+        {
+            "from": [
+                {
+                    "podSelector": {
+                        "matchLabels": {
+                            "app.kubernetes.io/name": "boxmot",
+                            "app.kubernetes.io/instance": "test",
+                            "app.kubernetes.io/component": "monitor",
+                        }
+                    }
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 8080}],
+        }
+    ]
+    selector = policy["podSelector"]["matchLabels"]
+    static_labels = by_name(objects, "Deployment", "test-camera-01")["spec"]["template"]["metadata"]["labels"]
+    assert selector.items() <= static_labels.items()
+    registered = render(
+        {"cameraRegistry": {"enabled": True}, "cameras": {"camera-01": None}},
+        files=(ROOT / "platform/deploy/helm/examples/oidc.yaml",),
+    )
+    controller = ControllerConfig(
+        **yaml.safe_load(by_name(registered, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"])
+    )
+    workers = render_camera(
+        controller,
+        {
+            "id": "door",
+            "source_secret": {"name": "door-source", "key": "url"},
+            "enabled": True,
+            "revision": 1,
+        },
+    )
+    labels = by_name(workers, "Deployment", "test-door")["spec"]["template"]["metadata"]["labels"]
+    assert selector.items() <= labels.items()
+
+
+def test_oidc_chart_updates_rollout_and_explicit_trusted_camera_ingress():
+    """Config and Secret rotations restart sessions; trusted metrics peers are explicit."""
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, by_name, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render optional OIDC configuration.")
+    files = (ROOT / "platform/deploy/helm/examples/oidc.yaml",)
+    original = render(files=files)
+    trusted = {
+        "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}}}],
+        "ports": [{"protocol": "TCP", "port": 8080}],
+    }
+    changed = render(
+        {
+            "dashboard": {"oidc": {"sessionTtlSeconds": 600}},
+            "secretRevision": "oidc-rotation-2",
+            "networkPolicy": {"additionalCameraIngress": [trusted]},
+        },
+        files=files,
+    )
+    before = by_name(original, "Deployment", "test-monitor")["spec"]["template"]["metadata"]["annotations"]
+    after = by_name(changed, "Deployment", "test-monitor")["spec"]["template"]["metadata"]["annotations"]
+    assert before["checksum/oidc"] != after["checksum/oidc"]
+    assert after["boxmot.io/secret-revision"] == "oidc-rotation-2"
+    assert by_name(changed, "NetworkPolicy", "test-cameras")["spec"]["ingress"][1:] == [trusted]
+    disabled = render({"dashboard": {"oidc": {"enabled": False}}}, files=files)
+    assert not any(obj["kind"] == "NetworkPolicy" for obj in disabled)
+    config = yaml.safe_load(by_name(disabled, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert "oidc" not in config
+    env = by_name(disabled, "Deployment", "test-monitor")["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert all(variable["name"] != "BOXMOT_OIDC_CLIENT_SECRET" for variable in env)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_oidc_chart_accepts_loopback_http_for_local_development(host):
+    """The documented development exception survives Helm and runtime validation."""
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, by_name, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate local OIDC configuration.")
+    objects = render(
+        {"dashboard": {"oidc": {"publicUrl": f"http://{host}:8090", "issuerUrl": f"http://{host}:8092/issuer"}}},
+        files=(ROOT / "platform/deploy/helm/examples/oidc.yaml",),
+    )
+    config = yaml.safe_load(by_name(objects, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert config["oidc"]["public_url"] == f"http://{host}:8090"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"enabled": False},
+        {"oidc": {"issuerUrl": ""}},
+        {"oidc": {"clientId": ""}},
+        {"oidc": {"clientId": "  "}},
+        {"oidc": {"clientId": "x" * 513}},
+        {"oidc": {"publicUrl": ""}},
+        {"oidc": {"clientSecret": {"name": ""}}},
+        {"oidc": {"clientSecret": {"key": ""}}},
+        {"oidc": {"clientSecret": "plaintext-secret"}},
+        {"oidc": {"publicUrl": "http://cameras.example.com"}},
+        {"oidc": {"publicUrl": "https://cameras.example.com/dashboard"}},
+        {"oidc": {"issuerUrl": "http://identity.example.com/realms/cameras"}},
+        {"oidc": {"sessionTtlSeconds": 59}},
+        {"oidc": {"sessionTtlSeconds": 86401}},
+    ],
+)
+def test_oidc_chart_rejects_incomplete_or_unsafe_configuration(overrides):
+    """Enabling OIDC must never silently deploy an incomplete open dashboard."""
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate optional OIDC configuration.")
+    render(
+        {"dashboard": overrides},
+        files=(ROOT / "platform/deploy/helm/examples/oidc.yaml",),
+        valid=False,
+    )
 
 
 def test_capture_backend_chart_supports_camera_overrides_and_registry_choices():

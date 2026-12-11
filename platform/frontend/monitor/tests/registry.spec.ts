@@ -1,3 +1,4 @@
+import { openSession } from "./session";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { CameraGroup } from "../src/groups";
@@ -41,6 +42,7 @@ async function fixture(page: Page, enabled = true, calibration = false) {
     const body = post ? request.postDataJSON() : undefined;
     const respond = (json: unknown, status = 200) =>
       route.fulfill({ json, status });
+    if (path === "/api/auth/session") return respond(openSession);
     if (path === "/api/registry/status") return respond({ enabled });
     if (path === "/api/calibration/status")
       return respond({ enabled: calibration });

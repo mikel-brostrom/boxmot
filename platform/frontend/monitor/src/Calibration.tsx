@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { apiFetch } from "./auth.ts";
 import type { Camera, Frame } from "./domain";
 import { imagePoint, landmarkCounts, parseLens } from "./calibration";
 import type { Landmark, Lens, XY } from "./calibration";
@@ -68,7 +69,7 @@ const message = (error: unknown) =>
     : "The operation could not be completed.";
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`/api/calibration${path}`, {
+  const response = await apiFetch(`/api/calibration${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: {
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -708,7 +709,7 @@ export function Calibration({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/api/calibration/status", {
+    apiFetch("/api/calibration/status", {
       signal: controller.signal,
       cache: "no-store",
     })
@@ -1109,7 +1110,7 @@ export function Calibration({
                   }
                   captureFrame={() =>
                     perform(async () => {
-                      const response = await fetch(
+                      const response = await apiFetch(
                         `/api/cameras/${encodeURIComponent(cameraId)}/frame`,
                         { cache: "no-store" },
                       );

@@ -1,3 +1,4 @@
+import { openSession } from "./session";
 import { expect, test, type Page } from "@playwright/test";
 import type { IncidentZone } from "../src/incidents";
 
@@ -30,6 +31,7 @@ async function mockCameras(page: Page) {
       url = new URL(request.url()),
       path = url.pathname;
     const respond = (json: unknown) => route.fulfill({ json });
+    if (path === "/api/auth/session") return respond(openSession);
     if (path === "/api/camera-groups")
       return respond({
         groups: [

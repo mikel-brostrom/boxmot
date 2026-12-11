@@ -1,4 +1,12 @@
 {{- $fullname := include "boxmot.fullname" . -}}
+{{- if .Values.dashboard.oidc.enabled -}}
+{{- if not .Values.dashboard.enabled -}}
+{{- fail "dashboard.oidc.enabled requires dashboard.enabled=true" -}}
+{{- end -}}
+{{- if or (empty .Values.dashboard.oidc.issuerUrl) (empty (trim .Values.dashboard.oidc.clientId)) (empty .Values.dashboard.oidc.publicUrl) (empty .Values.dashboard.oidc.clientSecret.name) -}}
+{{- fail "dashboard.oidc.enabled requires issuerUrl, clientId, publicUrl and clientSecret.name" -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.mediaRelay.enabled -}}
 {{- if empty .Values.mediaRelay.tokenSecret.name -}}
 {{- fail "mediaRelay.enabled requires mediaRelay.tokenSecret.name" -}}
