@@ -22,6 +22,7 @@ from boxmot_platform.engine.config.cameras import RegistryConfig
 from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
 from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
 from boxmot_platform.engine.monitoring.auth import OIDCAuth
+from boxmot_platform.incidents.rules import INCIDENT_TYPES
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -204,7 +205,7 @@ class MonitorGateway:
             return result
 
     def incident_request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Scope every rule and evidence operation to one configured camera."""
+        """Scope incident summaries, rules and evidence to configured cameras."""
         parsed = urlsplit(path)
         if len(path) > 2048 or parsed.fragment:
             raise ValueError("Invalid incident route.")
@@ -213,12 +214,17 @@ class MonitorGateway:
         if self._incidents is None:
             raise KeyError("Incidents are not enabled.")
         self._refresh_registry()
+        if method == "GET" and parsed.path == "/api/incidents/summary":
+            if parsed.query:
+                raise ValueError("Incident summaries do not accept query parameters.")
+            counts = self._incidents.needs_review_counts(list(self.cameras))
+            return {"needs_review": sum(counts.values()), "cameras": counts}
         params = parse_qs(parsed.query, max_num_fields=4, keep_blank_values=True)
         if any(len(values) != 1 for values in params.values()):
             raise ValueError("Repeated incident query parameters are not supported.")
         body = dict(payload or {})
         if method == "GET":
-            allowed = {"camera", "state"} if parsed.path == "/api/incidents/events" else {"camera"}
+            allowed = {"camera", "state", "type"} if parsed.path == "/api/incidents/events" else {"camera"}
             if set(params) - allowed:
                 raise ValueError("Invalid incident query parameters.")
             camera = params.get("camera", [None])[0]
@@ -237,9 +243,12 @@ class MonitorGateway:
                 return {"zone": self._incidents.save_zone(camera, body)}
         if method == "GET" and parsed.path == "/api/incidents/events":
             state = params.get("state", ["open"])[0]
-            if state not in {"open", "all"}:
-                raise ValueError("Incident state must be open or all.")
-            return {"events": self._incidents.list_events(camera, state=state, limit=100)}
+            if state not in {"open", "reviewed", "all"}:
+                raise ValueError("Incident state must be open, reviewed or all.")
+            incident_type = params.get("type", [None])[0]
+            if incident_type is not None and incident_type not in INCIDENT_TYPES:
+                raise ValueError("Incident type must identify a supported alert rule.")
+            return {"events": self._incidents.list_events(camera, state=state, limit=100, incident_type=incident_type)}
         match = re.fullmatch(r"/api/incidents/zones/([a-z0-9_-]{1,64})/delete", parsed.path)
         if method == "POST" and match:
             if set(body) != {"revision"}:

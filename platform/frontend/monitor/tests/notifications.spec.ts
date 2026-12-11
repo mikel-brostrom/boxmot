@@ -71,6 +71,7 @@ async function mockIncidents(page: Page, initial: IncidentEvent[] = []) {
   const state = {
     events: initial,
     polls: { "north-gate": 0, "south-gate": 0 } as Record<string, number>,
+    summaryPolls: 0,
     acknowledged: [] as string[],
     evidence: [] as string[],
     errors: [] as string[],
@@ -129,6 +130,23 @@ async function mockIncidents(page: Page, initial: IncidentEvent[] = []) {
         },
       });
     if (path === "/api/incidents/status") return respond({ enabled: true });
+    if (path === "/api/incidents/summary") {
+      state.summaryPolls++;
+      const needsReview = state.events.filter(
+        (event) => !event.acknowledged_at,
+      );
+      return respond({
+        needs_review: needsReview.length,
+        cameras: {
+          "north-gate": needsReview.filter(
+            (event) => event.camera_id === "north-gate",
+          ).length,
+          "south-gate": needsReview.filter(
+            (event) => event.camera_id === "south-gate",
+          ).length,
+        },
+      });
+    }
     if (!path.startsWith("/api/incidents/")) return respond({});
     expect(request.headers().authorization).toBeUndefined();
     const cameraId = url.searchParams.get("camera");
@@ -139,7 +157,12 @@ async function mockIncidents(page: Page, initial: IncidentEvent[] = []) {
         events: state.events.filter(
           (event) =>
             event.camera_id === cameraId &&
-            (url.searchParams.get("state") === "all" || !event.acknowledged_at),
+            (url.searchParams.get("state") === "all" ||
+              (url.searchParams.get("state") === "reviewed"
+                ? Boolean(event.acknowledged_at)
+                : !event.acknowledged_at)) &&
+            (!url.searchParams.get("type") ||
+              event.type === url.searchParams.get("type")),
         ),
       });
     }
@@ -183,7 +206,7 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
   await page.goto("/");
   await expect.poll(() => state.polls["south-gate"]).toBeGreaterThan(0);
   const notifications = page.getByRole("region", {
-    name: "Incident notifications",
+    name: "Alert notifications",
     exact: true,
   });
   await expect(notifications.getByRole("article")).toHaveCount(0);
@@ -214,24 +237,38 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
 
   await openWorkspace(page, "Search");
   await expect(alert).toBeVisible();
-  await alert
-    .getByRole("button", { name: "View incident", exact: true })
-    .click();
+  await alert.getByRole("button", { name: "View alert", exact: true }).click();
   await expect(
-    page.getByRole("combobox", { name: "Incident camera", exact: true }),
+    page.getByRole("combobox", { name: "Camera", exact: true }),
   ).toHaveValue("south-gate");
-  const evidence = page.getByRole("img", {
-    name: "Incident evidence for Loading area, track 42",
+  const selected = page.getByRole("region", {
+    name: "Selected alert",
+    exact: true,
+  });
+  const evidence = selected.getByRole("img", {
+    name: "Alert evidence for Loading area, track 42",
     exact: true,
   });
   await expect(evidence).toBeVisible();
   await expect(evidence.locator(".incident-zone-overlay")).toHaveCount(1);
   await expect(evidence.locator(".incident-track-overlay")).toHaveCount(1);
   expect(state.evidence).toContain("new-south");
-  await page
-    .getByRole("button", { name: "Acknowledge incident", exact: true })
+  const alertsLink = page.getByRole("link", { name: "Alerts", exact: true });
+  await expect(alertsLink).toHaveAccessibleDescription(
+    "2 alerts need review across all cameras.",
+  );
+  const beforeInboxReview = state.summaryPolls;
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()));
+  await selected
+    .getByRole("button", { name: "Mark as reviewed", exact: true })
     .click();
   await expect.poll(() => state.acknowledged).toContain("new-south");
+  await expect
+    .poll(() => state.summaryPolls)
+    .toBeGreaterThan(beforeInboxReview);
+  await expect(alertsLink).toHaveAccessibleDescription(
+    "1 alerts need review across all cameras.",
+  );
   await nextPoll(page, state, "south-gate");
   await expect(alert).toHaveCount(0);
   await openWorkspace(page, "Live view");
@@ -244,8 +281,20 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
     name: "Dwell alert — Entrance",
     exact: true,
   });
-  await north.getByRole("button", { name: "Acknowledge", exact: true }).click();
+  await expect(alertsLink).toHaveAccessibleDescription(
+    "2 alerts need review across all cameras.",
+  );
+  const beforeToastReview = state.summaryPolls;
+  await north
+    .getByRole("button", { name: "Mark as reviewed", exact: true })
+    .click();
   await expect.poll(() => state.acknowledged).toContain("new-north");
+  await expect
+    .poll(() => state.summaryPolls)
+    .toBeGreaterThan(beforeToastReview);
+  await expect(alertsLink).toHaveAccessibleDescription(
+    "1 alerts need review across all cameras.",
+  );
   await expect(north).toHaveCount(0);
   await nextPoll(page, state);
   await expect(notifications.getByRole("article")).toHaveCount(0);
@@ -268,7 +317,7 @@ test("alerts follow group scope and dismissing keeps the incident in the inbox",
   );
   await nextPoll(page, state);
   const notifications = page.getByRole("region", {
-    name: "Incident notifications",
+    name: "Alert notifications",
     exact: true,
   });
   await expect(notifications.getByRole("article")).toHaveCount(1);
@@ -285,32 +334,46 @@ test("alerts follow group scope and dismissing keeps the incident in the inbox",
     exact: true,
   });
   await expect(alert).toBeVisible();
+  const alertsLink = page.getByRole("link", { name: "Alerts", exact: true });
+  await expect(alertsLink).toHaveAccessibleDescription(
+    "3 alerts need review across all cameras.",
+  );
   await alert
     .getByRole("button", { name: "Dismiss notification", exact: true })
     .click();
   await nextPoll(page, state, "south-gate");
   await expect(alert).toHaveCount(0);
   expect(state.acknowledged).toEqual([]);
-  await openWorkspace(page, "Incidents");
+  await expect(alertsLink).toHaveAccessibleDescription(
+    "3 alerts need review across all cameras.",
+  );
+  await openWorkspace(page, "Alerts");
   await expect(
     page
-      .getByRole("combobox", { name: "Incident camera", exact: true })
+      .getByRole("combobox", { name: "Camera", exact: true })
       .locator("option"),
   ).toHaveCount(2);
   await page
-    .getByRole("combobox", { name: "Incident camera", exact: true })
+    .getByRole("combobox", { name: "Camera", exact: true })
     .selectOption("south-gate");
   await expect(page.locator(".incident-list button")).toHaveCount(2);
   expect(state.errors).toEqual([]);
 });
 
-test("View incident still opens evidence when another reviewer has acknowledged it", async ({
+test("View alert still opens evidence when another reviewer has reviewed it", async ({
   page,
 }) => {
   await page.clock.install();
   const state = await mockIncidents(page);
-  await page.goto("/");
+  await page.goto("/#incidents");
   await expect.poll(() => state.polls["south-gate"]).toBeGreaterThan(0);
+  await page
+    .getByRole("combobox", { name: "Camera", exact: true })
+    .selectOption("south-gate");
+  await page.getByLabel("Review status").selectOption("reviewed");
+  await page
+    .getByRole("combobox", { name: "Rule type", exact: true })
+    .selectOption("occupancy");
   const event = incident("reviewed-elsewhere", "south-gate");
   state.events.push(event);
   await nextPoll(page, state, "south-gate");
@@ -320,21 +383,24 @@ test("View incident still opens evidence when another reviewer has acknowledged 
   });
   await expect(alert).toBeVisible();
   event.acknowledged_at = new Date().toISOString();
-  await alert
-    .getByRole("button", { name: "View incident", exact: true })
-    .click();
+  await alert.getByRole("button", { name: "View alert", exact: true }).click();
   await expect(
-    page.getByRole("combobox", { name: "Incident camera", exact: true }),
+    page.getByRole("combobox", { name: "Camera", exact: true }),
   ).toHaveValue("south-gate");
-  await expect(page.getByLabel("Show incidents")).toHaveValue("all");
+  await expect(page.getByLabel("Review status")).toHaveValue("all");
   await expect(
-    page.getByRole("img", {
-      name: "Incident evidence for Loading area, track 42",
-      exact: true,
-    }),
+    page.getByRole("combobox", { name: "Rule type", exact: true }),
+  ).toHaveValue("all");
+  await expect(
+    page
+      .getByRole("region", { name: "Selected alert", exact: true })
+      .getByRole("img", {
+        name: "Alert evidence for Loading area, track 42",
+        exact: true,
+      }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Acknowledged", exact: true }),
+    page.getByRole("button", { name: "Reviewed", exact: true }),
   ).toBeDisabled();
   expect(state.errors).toEqual([]);
 });
@@ -397,7 +463,7 @@ test("muted and browser-blocked sound still show visual alerts", async ({
   state.events.push(incident("muted", "north-gate", true));
   await nextPoll(page, state);
   const notifications = page.getByRole("region", {
-    name: "Incident notifications",
+    name: "Alert notifications",
     exact: true,
   });
   await expect(notifications.getByRole("article")).toHaveCount(1);
@@ -452,7 +518,7 @@ test("enabled browser audio chimes only for regions that opt in", async ({
   state.events.push(incident("quiet-region"));
   await nextPoll(page, state);
   const notifications = page.getByRole("region", {
-    name: "Incident notifications",
+    name: "Alert notifications",
     exact: true,
   });
   await expect(notifications.getByRole("article")).toHaveCount(1);
@@ -491,12 +557,12 @@ test("a burst of alerts stays bounded and links to the full inbox", async ({
   );
   await nextPoll(page, state);
   const notifications = page.getByRole("region", {
-    name: "Incident notifications",
+    name: "Alert notifications",
     exact: true,
   });
   await expect(notifications.getByRole("article")).toHaveCount(5);
   const more = notifications.getByRole("button", {
-    name: "More alerts are available in the incident inbox",
+    name: "More alerts are available in the alert inbox",
     exact: true,
   });
   await expect(more).toBeVisible();
@@ -512,11 +578,11 @@ test("a burst of alerts stays bounded and links to the full inbox", async ({
   ).toBe(true);
   await more.click();
   await expect(
-    page.getByRole("combobox", { name: "Incident camera", exact: true }),
+    page.getByRole("combobox", { name: "Camera", exact: true }),
   ).toHaveValue("north-gate");
   await expect(page.locator(".incident-list button")).toHaveCount(4);
   await page
-    .getByRole("combobox", { name: "Incident camera", exact: true })
+    .getByRole("combobox", { name: "Camera", exact: true })
     .selectOption("south-gate");
   await expect(page.locator(".incident-list button")).toHaveCount(3);
   expect(state.errors).toEqual([]);
@@ -547,7 +613,7 @@ test("observed duration advances on the same alert and continues after acknowled
   state.events.push(event);
   await nextPoll(page, state);
   const alert = page
-    .getByRole("region", { name: "Incident notifications", exact: true })
+    .getByRole("region", { name: "Alert notifications", exact: true })
     .getByRole("article");
   await expect(alert).toHaveCount(1);
   await expect(alert).toContainText(/\b3s\b/);
@@ -565,19 +631,17 @@ test("observed duration advances on the same alert and continues after acknowled
   expect(
     await page.evaluate(() => (window as any).notificationSoundTest.played),
   ).toBe(played);
-  await alert
-    .getByRole("button", { name: "View incident", exact: true })
-    .click();
+  await alert.getByRole("button", { name: "View alert", exact: true }).click();
   const detail = page.getByRole("region", {
-    name: "Selected incident",
+    name: "Selected alert",
     exact: true,
   });
   await expect(detail.locator(".incident-summary")).toContainText(/\b20s\b/);
   await expect(detail.getByText("3s", { exact: true })).toBeVisible();
   await detail
-    .getByRole("button", { name: "Acknowledge incident", exact: true })
+    .getByRole("button", { name: "Mark as reviewed", exact: true })
     .click();
-  await page.getByLabel("Show incidents").selectOption("open");
+  await page.getByLabel("Review status").selectOption("open");
   await expect(page.locator(".incident-list button")).toHaveCount(0);
 
   event.visit_dwell_seconds = 35;
@@ -587,7 +651,7 @@ test("observed duration advances on the same alert and continues after acknowled
   await nextPoll(page, state);
   await expect(detail.locator(".incident-summary")).toContainText(/\b35s\b/);
   await expect(
-    detail.getByRole("button", { name: "Acknowledged", exact: true }),
+    detail.getByRole("button", { name: "Reviewed", exact: true }),
   ).toBeDisabled();
   await expect(alert).toHaveCount(0);
 
@@ -621,7 +685,7 @@ test("stale and interrupted observations never manufacture a longer visit", asyn
   state.events.push(event);
   await nextPoll(page, state);
   const alert = page
-    .getByRole("region", { name: "Incident notifications", exact: true })
+    .getByRole("region", { name: "Alert notifications", exact: true })
     .getByRole("article");
   await expect(alert).toContainText(/\b12s\b/);
   await page.clock.runFor(20000);
@@ -662,22 +726,18 @@ test("analysis receives all-camera notifications while Live view retains its sel
   state.events.push(incident("south-from-analytics", "south-gate"));
   await nextPoll(page, state, "south-gate");
   const alert = page
-    .getByRole("region", { name: "Incident notifications", exact: true })
+    .getByRole("region", { name: "Alert notifications", exact: true })
     .getByRole("article", { name: "Dwell alert — Loading area", exact: true });
   await expect(alert).toBeVisible();
-  await alert
-    .getByRole("button", { name: "View incident", exact: true })
-    .click();
+  await alert.getByRole("button", { name: "View alert", exact: true }).click();
   await expect(
-    page.getByRole("combobox", { name: "Incident camera", exact: true }),
+    page.getByRole("combobox", { name: "Camera", exact: true }),
   ).toHaveValue("south-gate");
   await expect(
-    page
-      .getByRole("region", { name: "Selected incident" })
-      .getByRole("heading", {
-        name: "Dwell alert — Loading area",
-        exact: true,
-      }),
+    page.getByRole("region", { name: "Selected alert" }).getByRole("heading", {
+      name: "Dwell alert — Loading area",
+      exact: true,
+    }),
   ).toBeVisible();
   await openWorkspace(page, "Live view");
   await expect(page.getByLabel("Camera group", { exact: true })).toHaveValue(

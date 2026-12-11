@@ -505,7 +505,7 @@ test("counting has its own rule label and condition, never an incident type", as
       class_ids: [0, 2],
       dwell_seconds: 0,
     }),
-    "Count objects (classes 0, 2) inside the region, including entries and exits. No incident alerts.",
+    "Count objects (classes 0, 2) inside the region, including entries and exits. No alerts.",
   );
 });
 

@@ -254,19 +254,47 @@ class IncidentStore:
             prune_incidents(db, camera_id)
             return inserted is not None
 
-    def list_events(self, camera_id: str, state: str = "open", limit: int = 100) -> list[dict[str, Any]]:
+    def needs_review_counts(self, camera_ids: list[str]) -> dict[str, int]:
+        """Count retained unreviewed events without loading payloads or evidence."""
+        for camera_id in camera_ids:
+            identity(camera_id, "Camera ID")
+        counts = {}
+        for camera_id in sorted(set(camera_ids)):
+            # Retention takes a camera lock; release it before reading the next camera.
+            with self._connection() as db:
+                prune_incidents(db, camera_id)
+                row = db.execute(
+                    "SELECT count(*) AS count FROM boxmot_attributes.incidents "
+                    "WHERE camera_id=%s AND acknowledged_at IS NULL",
+                    (camera_id,),
+                ).fetchone()
+                counts[camera_id] = row["count"]
+        return counts
+
+    def list_events(
+        self, camera_id: str, state: str = "open", limit: int = 100, *, incident_type: str | None = None,
+    ) -> list[dict[str, Any]]:
         """Read recent events without transferring evidence image bytes."""
         identity(camera_id, "Camera ID")
-        if state not in {"open", "all"} or type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError("Incident list requires state open/all and a limit between 1 and 100.")
+        if state not in {"open", "reviewed", "all"} or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Incident list requires state open/reviewed/all and a limit between 1 and 100.")
+        if incident_type is not None and incident_type not in INCIDENT_TYPES:
+            raise ValueError("Incident type must identify a supported alert rule.")
+        review_filter = {
+            "open": " AND acknowledged_at IS NULL",
+            "reviewed": " AND acknowledged_at IS NOT NULL",
+            "all": "",
+        }[state]
+        type_filter = " AND payload->>'type'=%s" if incident_type is not None else ""
+        params = (camera_id, incident_type, limit) if incident_type is not None else (camera_id, limit)
         with self._connection() as db:
             prune_incidents(db, camera_id)
             return [
                 _event(row)
                 for row in db.execute(
-                    "SELECT payload,created_at,acknowledged_at FROM boxmot_attributes.incidents WHERE camera_id=%s "
-                    "AND (%s='all' OR acknowledged_at IS NULL) ORDER BY created_at DESC,id DESC LIMIT %s",
-                    (camera_id, state, limit),
+                    "SELECT payload,created_at,acknowledged_at FROM boxmot_attributes.incidents WHERE camera_id=%s"
+                    f"{review_filter}{type_filter} ORDER BY created_at DESC,id DESC LIMIT %s",
+                    params,
                 ).fetchall()
             ]
 

@@ -75,6 +75,20 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
         },
       });
     if (path === "/api/incidents/status") return respond({ enabled: true });
+    if (path === "/api/incidents/summary") {
+      const needsReview = incidents.filter((event) => !event.acknowledged_at);
+      return respond({
+        needs_review: needsReview.length,
+        cameras: {
+          "north-gate": needsReview.filter(
+            (event) => event.camera_id === "north-gate",
+          ).length,
+          "south-gate": needsReview.filter(
+            (event) => event.camera_id === "south-gate",
+          ).length,
+        },
+      });
+    }
     if (!path.startsWith("/api/incidents/")) return respond({});
     expect(request.headers().authorization).toBeUndefined();
     if (path === "/api/incidents/zones" && request.method() === "GET") {
@@ -219,16 +233,16 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
     );
   }
   expect(zones[0].class_ids).toEqual([0]);
-  await page.getByRole("link", { name: "Incidents", exact: true }).click();
+  await page.getByRole("link", { name: "Alerts", exact: true }).click();
   await expect(
     page
-      .getByRole("combobox", { name: "Incident camera", exact: true })
+      .getByRole("combobox", { name: "Camera", exact: true })
       .locator("option"),
   ).toHaveCount(2);
   await expect(page.getByRole("radio")).toHaveCount(0);
   await page.locator(".incident-list button").click();
   const evidence = page.getByRole("img", {
-    name: "Incident evidence for Loading area, track 42",
+    name: "Alert evidence for Loading area, track 42",
   });
   await expect(evidence).toBeVisible();
   await expect(
@@ -251,16 +265,16 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
     .locator(".incident-zone-overlay")
     .getAttribute("points");
   await page
-    .getByRole("button", { name: "Acknowledge incident", exact: true })
+    .getByRole("button", { name: "Mark as reviewed", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Acknowledged", exact: true }),
+    page.getByRole("button", { name: "Reviewed", exact: true }),
   ).toBeDisabled();
   await expect(evidence).toBeVisible();
   await expect(
-    page.getByText("No unacknowledged incidents.", { exact: true }),
+    page.getByText("No alerts need review.", { exact: true }),
   ).toBeVisible();
-  await page.getByLabel("Show incidents").selectOption("all");
+  await page.getByLabel("Review status").selectOption("all");
   await expect(page.locator(".incident-list button")).toHaveCount(1);
   await page.getByRole("link", { name: "Rules", exact: true }).click();
   await page
@@ -296,8 +310,8 @@ test("draw a zone, inspect retained incident evidence, acknowledge and update th
       "No rules yet. Create a rule or reuse settings from another camera.",
     ),
   ).toBeVisible();
-  await page.getByRole("link", { name: "Incidents", exact: true }).click();
-  await page.getByLabel("Show incidents").selectOption("all");
+  await page.getByRole("link", { name: "Alerts", exact: true }).click();
+  await page.getByLabel("Review status").selectOption("all");
   await page.locator(".incident-list button").click();
   await expect(
     page.locator(".incident-detail").getByText("120 seconds", { exact: true }),
@@ -343,7 +357,7 @@ test("an unavailable incident feature shows its deployment state without token p
     }),
   );
   await page.goto("/");
-  await page.getByRole("link", { name: "Incidents", exact: true }).click();
+  await page.getByRole("link", { name: "Alerts", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Counting and alerts are not enabled" }),
   ).toBeVisible();

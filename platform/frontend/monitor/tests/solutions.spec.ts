@@ -168,6 +168,15 @@ async function mockPlatform(page: Page, initial: IncidentZone[] = []) {
         },
       });
     if (path === "/api/incidents/status") return respond({ enabled: true });
+    if (path === "/api/incidents/summary") {
+      const needsReview = state.events.filter(
+        (event) => !event.acknowledged_at,
+      );
+      return respond({
+        needs_review: needsReview.length,
+        cameras: { north: needsReview.length },
+      });
+    }
     if (path === "/api/incidents/zones" && request.method() === "GET")
       return respond({ zones: state.zones });
     if (path === "/api/incidents/zones" && request.method() === "POST") {
@@ -285,10 +294,10 @@ for (const type of [
       type === "occupancy" ? 2 : undefined,
     );
     if (type !== "region_count") {
-      await page.getByRole("link", { name: "Incidents", exact: true }).click();
+      await page.getByRole("link", { name: "Alerts", exact: true }).click();
       const title = `${type === "dwell" ? "Dwell alert" : type === "region_entry" ? "Region entry" : type === "region_exit" ? "Region exit" : type === "line_crossing" ? "Line crossing" : "Occupancy alert"} — Test rule`;
       await page.locator(".incident-list button").click();
-      const detail = page.getByRole("region", { name: "Selected incident" });
+      const detail = page.getByRole("region", { name: "Selected alert" });
       await expect(detail.getByRole("heading", { name: title })).toBeVisible();
       await expect(detail.locator(".incident-track-overlay")).toHaveCount(
         type === "occupancy" ? 32 : 1,
@@ -360,17 +369,17 @@ for (const type of [
     expect(state.saved[2].enabled).toBe(false);
     if (type !== "region_count") {
       expect(state.events[0].zone.revision).toBe(1);
-      await page.getByRole("link", { name: "Incidents", exact: true }).click();
+      await page.getByRole("link", { name: "Alerts", exact: true }).click();
       await page.locator(".incident-list button").click();
-      const detail = page.getByRole("region", { name: "Selected incident" });
+      const detail = page.getByRole("region", { name: "Selected alert" });
       await detail
-        .getByRole("button", { name: "Acknowledge incident", exact: true })
+        .getByRole("button", { name: "Mark as reviewed", exact: true })
         .click();
       await expect(
-        detail.getByRole("button", { name: "Acknowledged", exact: true }),
+        detail.getByRole("button", { name: "Reviewed", exact: true }),
       ).toBeDisabled();
       await expect(
-        page.getByText("No unacknowledged incidents.", { exact: true }),
+        page.getByText("No alerts need review.", { exact: true }),
       ).toBeVisible();
     }
     expect(state.errors).toEqual([]);

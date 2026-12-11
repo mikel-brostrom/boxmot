@@ -89,9 +89,13 @@ Enable [incident rules and analytics](../docs/integrations/kubernetes.md#inciden
 and use **Rules** to create rules or reuse another camera's settings, with a
 separate drawing and independent edits for each camera. Region
 counting tracks occupancy without alerts; dwell, entry/exit, directional crossing
-and occupancy rules create incidents with retained trigger evidence in **Incidents**. Live region
-counts, queue dwell statistics and a time-weighted activity heatmap use the same
-observed tracks. The [incident overlay](deploy/helm/examples/incidents.yaml)
+and occupancy rules create alerts with retained trigger evidence in **Alerts**.
+Its navigation badge counts retained alerts needing review across all configured
+cameras and refreshes every five seconds (99+ for larger counts; hover for the
+exact total). Choose a camera,
+rule type and review status to filter its inbox. Live region counts, queue dwell
+statistics and a time-weighted activity heatmap use the same observed tracks.
+The [incident overlay](deploy/helm/examples/incidents.yaml)
 sets independent per-camera age, count and byte limits; existing databases need
 the explicit schema version 8 upgrade.
 

@@ -23,6 +23,57 @@ export type IncidentFocus = {
 };
 export type RegionConfirmation = { title: string; detail: string };
 export type NotificationStatus = { enabled: boolean; error: string };
+export type AlertSummary = {
+  needs_review: number;
+  cameras: Record<string, number>;
+};
+
+/** Count all retained alerts independently of live camera-group filters. */
+export function useAlertSummary(enabled: boolean, refresh: number) {
+  const [summary, setSummary] = useState<AlertSummary | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  useEffect(() => {
+    setSummary(null);
+    setUnavailable(false);
+    if (!enabled) return;
+    const controller = new AbortController();
+    let busy = false;
+    async function poll() {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await request<AlertSummary>(
+          "/api/incidents/summary",
+          controller.signal,
+        );
+        if (
+          !Number.isSafeInteger(result.needs_review) ||
+          result.needs_review < 0 ||
+          !result.cameras
+        )
+          throw new Error("Invalid alert summary");
+        if (!controller.signal.aborted) {
+          setSummary(result);
+          setUnavailable(false);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setSummary(null);
+          setUnavailable(true);
+        }
+      } finally {
+        busy = false;
+      }
+    }
+    void poll();
+    const timer = setInterval(poll, 5000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [enabled, refresh]);
+  return { summary, unavailable };
+}
 async function request<T>(
   path: string,
   signal?: AbortSignal,
@@ -46,7 +97,7 @@ async function request<T>(
           }),
     });
     if (!response.ok)
-      throw new Error("The incident service is unavailable. Please try again.");
+      throw new Error("The alert service is unavailable. Please try again.");
     return await response.json();
   } finally {
     clearTimeout(timeout);
@@ -155,7 +206,7 @@ function AlertEvidence({ event }: { event: IncidentEvent }) {
     return (
       <small>
         {failed
-          ? "Evidence unavailable. Open the incident to retry."
+          ? "Evidence unavailable. Open the alert to retry."
           : "Loading retained evidence…"}
       </small>
     );
@@ -181,11 +232,13 @@ function AlertCard({
   now,
   view,
   remove,
+  onReviewed,
 }: {
   alert: IncidentAlert;
   now: number;
   view: () => void;
   remove: () => void;
+  onReviewed: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -210,7 +263,7 @@ function AlertCard({
       <AlertEvidence event={event} />
       <div className="notification-actions">
         <button className="button primary" onClick={view}>
-          View incident
+          View alert
         </button>
         <button
           className="button"
@@ -224,15 +277,16 @@ function AlertCard({
                 undefined,
                 { camera_id: event.camera_id },
               );
+              onReviewed();
               remove();
             } catch {
-              setError("Could not acknowledge. Please try again.");
+              setError("Could not mark as reviewed. Please try again.");
             } finally {
               setBusy(false);
             }
           }}
         >
-          {busy ? "Acknowledging…" : "Acknowledge"}
+          {busy ? "Reviewing…" : "Mark as reviewed"}
         </button>
       </div>
       {error && (
@@ -252,6 +306,7 @@ export function Notifications({
   view,
   confirmation,
   onStatus,
+  onReviewed,
 }: {
   scope: string;
   groups: CameraGroup[];
@@ -260,6 +315,7 @@ export function Notifications({
   view: (event?: IncidentEvent) => void;
   confirmation: RegionConfirmation | null;
   onStatus: (status: NotificationStatus) => void;
+  onReviewed: () => void;
 }) {
   const deliveries = useRef(new IncidentDeliveries());
   const latestGroups = useRef(groups);
@@ -378,7 +434,7 @@ export function Notifications({
     <>
       <section
         className="notifications"
-        aria-label="Incident notifications"
+        aria-label="Alert notifications"
         aria-live="polite"
         aria-relevant="additions"
       >
@@ -400,6 +456,7 @@ export function Notifications({
             key={notificationKey(alert.event)}
             alert={alert}
             now={now}
+            onReviewed={onReviewed}
             view={() => view(alert.event)}
             remove={() =>
               dispatch({ type: "remove", key: notificationKey(alert.event) })
@@ -414,7 +471,7 @@ export function Notifications({
               dispatch({ type: "clearMore" });
             }}
           >
-            More alerts are available in the incident inbox
+            More alerts are available in the alert inbox
           </button>
         )}
       </section>

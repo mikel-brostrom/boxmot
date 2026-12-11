@@ -8,6 +8,7 @@ import { useIncidentClock } from "./incidentClock";
 import {
   incidentCondition,
   incidentTitle,
+  incidentTypes,
   ruleTypes,
   ruleDescriptions,
   dwellDuration,
@@ -23,6 +24,7 @@ import {
 import type {
   CrossingDirection,
   IncidentEvent,
+  IncidentType,
   RuleType,
   IncidentZone,
   ZonePoint,
@@ -42,6 +44,8 @@ type IncidentActions = {
   configureAnalytics?: (cameraId: string) => void;
   onRegionSaved?: (message: RegionNotice) => void;
   onEnableSound?: () => Promise<boolean>;
+  onReviewed?: () => void;
+  needsReview?: Record<string, number>;
 };
 
 const message = (error: unknown) =>
@@ -66,7 +70,7 @@ async function request<T>(
   const result = await response.json().catch(() => ({}));
   if (!response.ok)
     throw new Error(
-      result.error || "The incident service could not complete this operation.",
+      result.error || "The alert service could not complete this operation.",
     );
   return result as T;
 }
@@ -370,8 +374,8 @@ function IncidentEvidence({
             role="img"
             aria-label={
               event.type === "occupancy"
-                ? `Incident evidence for ${event.zone_name}, ${event.count} objects`
-                : `Incident evidence for ${event.zone_name}, track ${event.track_id}`
+                ? `Alert evidence for ${event.zone_name}, ${event.count} objects`
+                : `Alert evidence for ${event.zone_name}, track ${event.track_id}`
             }
           >
             <image
@@ -389,7 +393,7 @@ function IncidentEvidence({
           </figcaption>
         </figure>
       ) : (
-        <p className="cal-hint">The incident image is unavailable.</p>
+        <p className="cal-hint">The alert image is unavailable.</p>
       )}
       <dl className="camera-facts">
         <div>
@@ -437,7 +441,7 @@ function IncidentEvidence({
       </dl>
       {event.acknowledged_at && (
         <p className="cal-hint" role="status">
-          Acknowledged {new Date(event.acknowledged_at).toLocaleString()}
+          Reviewed {new Date(event.acknowledged_at).toLocaleString()}
         </p>
       )}
     </>
@@ -453,6 +457,7 @@ function CameraActivity({
   focusIncident,
   onRegionSaved,
   onEnableSound,
+  onReviewed,
 }: IncidentActions & {
   mode: WorkspaceMode;
   cameras: Camera[];
@@ -463,7 +468,8 @@ function CameraActivity({
   const [zones, setZones] = useState<IncidentZone[]>([]);
   const [events, setEvents] = useState<IncidentEvent[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [state, setState] = useState<"open" | "all">("open");
+  const [state, setState] = useState<"open" | "reviewed" | "all">("open");
+  const [eventType, setEventType] = useState<IncidentType | "all">("all");
   const [refresh, setRefresh] = useState(0);
   const [pollError, setPollError] = useState("");
   const [error, setError] = useState("");
@@ -515,6 +521,7 @@ function CameraActivity({
   useEffect(() => {
     if (!focusIncident || focusIncident.cameraId !== cameraId) return;
     setState("all");
+    setEventType("all");
     setSelectedId(focusIncident.eventId);
     setDetailRefresh((value) => value + 1);
   }, [cameraId, focusIncident?.eventId, focusIncident?.requestId]);
@@ -548,7 +555,7 @@ function CameraActivity({
             : Promise.resolve({ zones: [] }),
           mode === "incidents"
             ? request<{ events: IncidentEvent[] }>(
-                `/api/incidents/events?${cameraQuery}&state=${state}`,
+                `/api/incidents/events?${cameraQuery}&state=${state}${eventType === "all" ? "" : `&type=${eventType}`}`,
                 undefined,
                 controller.signal,
               )
@@ -580,7 +587,7 @@ function CameraActivity({
       controller.abort();
       clearInterval(timer);
     };
-  }, [cameraQuery, state, refresh, mode]);
+  }, [cameraQuery, state, eventType, refresh, mode]);
 
   useEffect(() => {
     if (mode !== "analytics") return;
@@ -1079,7 +1086,7 @@ function CameraActivity({
                 )}
                 <p className="cal-hint">
                   {type === "region_count"
-                    ? "Counting records observed activity without creating incident alerts or playing sound."
+                    ? "Counting records observed activity without creating alerts or playing sound."
                     : type === "dwell"
                       ? "One alert per continuous visit."
                       : type === "occupancy"
@@ -1192,28 +1199,47 @@ function CameraActivity({
         <div className="incident-review">
           <section
             className="cal-panel incident-inbox"
-            aria-label="Incident inbox"
+            aria-label="Alert inbox"
           >
             <div className="section-heading">
               <div>
                 <span className="eyebrow">REVIEW ACTIVITY</span>
-                <h2>Incident inbox</h2>
+                <h2>Alert inbox</h2>
               </div>
               <span className="tag">{events.length}</span>
             </div>
             <div className="cal-actions">
               <label>
-                Show incidents
+                Review status
                 <select
                   value={state}
                   onChange={(event) => {
-                    setState(event.target.value as "open" | "all");
+                    setState(event.target.value as typeof state);
                     setEvents([]);
                     setLoaded(false);
                   }}
                 >
-                  <option value="open">Unacknowledged</option>
-                  <option value="all">All incidents</option>
+                  <option value="open">Needs review</option>
+                  <option value="reviewed">Reviewed</option>
+                  <option value="all">All alerts</option>
+                </select>
+              </label>
+              <label>
+                Rule type
+                <select
+                  value={eventType}
+                  onChange={(event) => {
+                    setEventType(event.target.value as typeof eventType);
+                    setEvents([]);
+                    setLoaded(false);
+                  }}
+                >
+                  <option value="all">All rule types</option>
+                  {Object.entries(incidentTypes).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
                 </select>
               </label>
               <button
@@ -1224,15 +1250,16 @@ function CameraActivity({
               </button>
             </div>
             <p className="cal-hint">
-              Latest 100 incidents for this camera. The inbox updates every five
-              seconds.
+              Latest 100 alerts matching these filters. Updates every five
+              seconds. The sidebar count includes alerts needing review across
+              all cameras.
             </p>
-            {!loaded && !pollError && <p role="status">Loading incidents…</p>}
+            {!loaded && !pollError && <p role="status">Loading alerts…</p>}
             {loaded && !events.length && (
               <p className="cal-hint">
-                {state === "open"
-                  ? "No unacknowledged incidents."
-                  : "No incidents yet. Saved rules create events when their conditions are met."}
+                {state === "open" && eventType === "all"
+                  ? "No alerts need review."
+                  : "No alerts match these filters."}
               </p>
             )}
             <div className="incident-list">
@@ -1247,7 +1274,7 @@ function CameraActivity({
                   <span>{incidentVisitDescription(event, now)}</span>
                   <small>
                     {cameraName} · {timeLabel(event.captured_at_unix_s, true)} ·{" "}
-                    {event.acknowledged_at ? "Acknowledged" : "Needs review"}
+                    {event.acknowledged_at ? "Reviewed" : "Needs review"}
                   </small>
                 </button>
               ))}
@@ -1257,7 +1284,7 @@ function CameraActivity({
                 ref={detailRef}
                 tabIndex={-1}
                 className="incident-detail"
-                aria-label="Selected incident"
+                aria-label="Selected alert"
               >
                 {detailError && (
                   <>
@@ -1273,7 +1300,7 @@ function CameraActivity({
                   </>
                 )}
                 {!detail && !detailError && (
-                  <p role="status">Loading incident evidence…</p>
+                  <p role="status">Loading alert evidence…</p>
                 )}
                 {currentDetail && (
                   <>
@@ -1298,13 +1325,14 @@ function CameraActivity({
                             actionController.current?.signal,
                           );
                           setDetail({ ...currentDetail, ...result.event });
-                          setNotice("Incident acknowledged.");
+                          onReviewed?.();
+                          setNotice("Alert marked as reviewed.");
                         })
                       }
                     >
                       {currentDetail.acknowledged_at
-                        ? "Acknowledged"
-                        : "Acknowledge incident"}
+                        ? "Reviewed"
+                        : "Mark as reviewed"}
                     </button>
                   </>
                 )}
@@ -1325,6 +1353,8 @@ function ActivityWorkspace({
   focusIncident,
   onRegionSaved,
   onEnableSound,
+  onReviewed,
+  needsReview,
 }: IncidentActions & { cameras: Camera[]; mode: WorkspaceMode }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [statusRetry, setStatusRetry] = useState(0);
@@ -1379,7 +1409,7 @@ function ActivityWorkspace({
             className="button"
             onClick={() => setStatusRetry((value) => value + 1)}
           >
-            Retry incident status
+            Retry alert status
           </button>
         ) : (
           <p role="status">Checking rules…</p>
@@ -1403,7 +1433,7 @@ function ActivityWorkspace({
               {mode === "analytics" ? "CAMERA" : "REVIEW BY CAMERA"}
             </span>
             <label>
-              {mode === "analytics" ? "Camera" : "Incident camera"}
+              Camera
               <select
                 value={cameraId}
                 disabled={!cameras.length}
@@ -1412,6 +1442,9 @@ function ActivityWorkspace({
                 {cameras.map((camera) => (
                   <option value={camera.id} key={camera.id}>
                     {camera.name || camera.id} · {camera.status}
+                    {mode === "incidents" && (needsReview?.[camera.id] ?? 0) > 0
+                      ? ` · ${needsReview![camera.id]} need review`
+                      : ""}
                   </option>
                 ))}
               </select>
@@ -1420,7 +1453,7 @@ function ActivityWorkspace({
               <p className="cal-hint">
                 {mode === "analytics"
                   ? "Create rules for"
-                  : "Showing incidents from"}{" "}
+                  : "Showing alerts from"}{" "}
                 <strong>{selectedCamera.name || cameraId}</strong>.
                 {mode === "analytics" &&
                   " Reuse settings from another camera, or start fresh."}
@@ -1438,9 +1471,7 @@ function ActivityWorkspace({
           {!cameras.length && (
             <section className="cal-panel">
               <h2>No cameras registered</h2>
-              <p>
-                Add a camera in Cameras to create rules and review incidents.
-              </p>
+              <p>Add a camera in Cameras to create rules and review alerts.</p>
             </section>
           )}
           {mode === "analytics" &&
@@ -1471,6 +1502,7 @@ function ActivityWorkspace({
               focusIncident={focusIncident}
               onRegionSaved={onRegionSaved}
               onEnableSound={onEnableSound}
+              onReviewed={onReviewed}
             />
           )}
         </>

@@ -225,6 +225,78 @@ def test_event_retries_acknowledgement_and_evidence_survive_rule_deletion(worksp
     assert store.list_events(lease.camera_id, state="all") == [acknowledged]
 
 
+def test_review_counts_and_filters_include_events_beyond_the_inbox_limit(workspace, attribute_database):
+    """Older unreviewed alerts count even behind a full page of reviewed alerts."""
+    store, lease, spool, _config = workspace
+    zone = store.save_zone(lease.camera_id, SPEC)
+    event = trigger(lease, spool, zone)
+    attribute_database.execute(
+        """INSERT INTO boxmot_attributes.incidents(camera_id,id,payload,image,size,created_at,acknowledged_at)
+        SELECT %s,'event-'||n,%s::jsonb||jsonb_build_object(
+            'id','event-'||n,'type',CASE WHEN n<105 THEN 'dwell' ELSE 'region_entry' END),%s,%s,
+            clock_timestamp()-(206-n)*interval '1 second',
+            CASE WHEN n>=105 THEN clock_timestamp() END
+        FROM generate_series(0,205) AS n""",
+        (lease.camera_id, json.dumps(event), JPEG, len(json.dumps(event)) + len(JPEG)),
+    )
+    assert store.needs_review_counts([]) == {}
+    assert store.needs_review_counts(["empty-camera"]) == {"empty-camera": 0}
+    assert store.needs_review_counts([lease.camera_id, "empty-camera"]) == {
+        lease.camera_id: 105, "empty-camera": 0,
+    }
+    latest = store.list_events(lease.camera_id, state="all")
+    assert len(latest) == 100 and all(item["acknowledged_at"] for item in latest)
+    older = store.list_events(lease.camera_id, incident_type="dwell")
+    assert len(older) == 100 and all(not item["acknowledged_at"] for item in older)
+    assert len(store.list_events(lease.camera_id, state="all", incident_type="dwell")) == 100
+    assert store.list_events(lease.camera_id, state="reviewed", incident_type="dwell") == []
+    reviewed = store.acknowledge(lease.camera_id, "event-0")
+    assert store.needs_review_counts([lease.camera_id]) == {lease.camera_id: 104}
+    assert store.list_events(lease.camera_id, state="reviewed", incident_type="dwell") == [reviewed]
+    assert "image" not in reviewed
+    assert len(store.list_events(lease.camera_id, state="reviewed", incident_type="region_entry")) == 100
+    assert store.list_events(lease.camera_id, incident_type="region_entry") == []
+
+
+@pytest.mark.parametrize("policy", [
+    {"max_events": 1}, {"max_bytes": 1}, {"retention_seconds": 1},
+])
+def test_review_summary_applies_current_retention_without_an_inbox_read(workspace, attribute_database, policy):
+    """Counting prunes expired or excess evidence even when no camera worker runs."""
+    store, lease, spool, _config = workspace
+    zone = store.save_zone(lease.camera_id, SPEC)
+    for track_id in range(2):
+        assert store.publish(trigger(lease, spool, zone, track_id=track_id), JPEG, ownership=lease)
+    assert store.needs_review_counts([lease.camera_id]) == {lease.camera_id: 2}
+    # Change persisted policy directly so summary must enforce it itself.
+    attribute_database.execute(
+        "UPDATE boxmot_attributes.incident_policies SET config=config||%s::jsonb WHERE camera_id=%s",
+        (json.dumps(policy), lease.camera_id),
+    )
+    if "retention_seconds" in policy:
+        attribute_database.execute(
+            "UPDATE boxmot_attributes.incidents SET created_at=clock_timestamp()-interval '2 seconds' "
+            "WHERE camera_id=%s",
+            (lease.camera_id,),
+        )
+    expected = 1 if "max_events" in policy else 0
+    assert store.needs_review_counts([lease.camera_id]) == {lease.camera_id: expected}
+    assert attribute_database.execute(
+        "SELECT count(*) AS count FROM boxmot_attributes.incidents WHERE camera_id=%s", (lease.camera_id,),
+    ).fetchone()["count"] == expected
+
+
+@pytest.mark.parametrize("filters", [
+    {"state": "unknown"}, {"state": ""}, {"incident_type": "region_count"},
+    {"incident_type": "unknown"}, {"incident_type": ""}, {"limit": 0}, {"limit": 101},
+])
+def test_invalid_event_filters_fail_before_reading_storage(filters):
+    """List validation is independent of the database connection."""
+    store = object.__new__(IncidentStore)
+    with pytest.raises(ValueError):
+        store.list_events("north", **filters)
+
+
 def test_changed_rule_and_expired_worker_cannot_publish(workspace, attribute_database):
     store, lease, spool, _config = workspace
     zone = store.save_zone(lease.camera_id, SPEC)

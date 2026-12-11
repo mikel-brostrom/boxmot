@@ -632,14 +632,14 @@ The left navigation separates daily work from configuration:
 | Group | Page | Use it to |
 | --- | --- | --- |
 | Daily use | Live view | Watch cameras and inspect tracked objects. |
-| Daily use | Incidents | Review alerts, inspect evidence and acknowledge incidents. |
+| Daily use | Alerts | Review alerts, inspect evidence and mark alerts as reviewed. |
 | Daily use | Search | Find retained observations by time, camera or attributes. |
 | Setup | Cameras | Connect feeds, start tracking and organize camera groups. |
 | Setup | Rules | Create counting and alert rules, or reuse another camera's settings. |
 | Advanced | Calibration | Align overlapping cameras for shared object identities. |
 
 Start in **Cameras**, enable tracking, then choose **Set up rules** for that
-camera. Use **Live view** for monitoring and **Incidents** for review. Calibration
+camera. Use **Live view** for monitoring and **Alerts** for review. Calibration
 is optional for rules that run on a single camera.
 
 **Live view** shows a camera grid, selectable tracking boxes, an object list and
@@ -888,14 +888,14 @@ Plain HTTP is accepted only for loopback origins such as `localhost`,
 ## Incident rules and analytics
 
 Use **Rules** to choose a camera, configure a counting or alert rule, draw its
-region or line, and review live activity. Use **Incidents** to inspect and
-acknowledge retained trigger evidence. Each camera keeps its own rules and
+region or line, and review live activity. Use **Alerts** to inspect retained
+trigger evidence and mark it as reviewed. Each camera keeps its own rules and
 counts. Rules run in its worker using existing observed tracks; they require no
 floor calibration, cross-camera association or attribute-model result.
 
 | Rule | Behavior | Example |
 | --- | --- | --- |
-| Region counting | Counts observed objects inside a region without creating incidents. | Monitor the number of people in a lobby. |
+| Region counting | Counts observed objects inside a region without creating alerts. | Monitor the number of people in a lobby. |
 | Dwell | One tracked object stays inside a region for the configured duration. | A person remains at an entrance for 30 seconds. |
 | Region entry | An observed centroid moves from outside to inside. | A person enters a restricted area. |
 | Region exit | An observed centroid moves from inside to outside. | A vehicle leaves a loading bay. |
@@ -953,11 +953,11 @@ are available directly without a token.
    Geometry uses normalized image coordinates, so a change in display
    resolution does not move it.
 4. Review counts and activity in **Rules**. Region counting has no duration
-   threshold and creates no incidents. For alert rules, open
-   **Incidents**, choose the camera, and select its inbox entry to inspect the retained snapshot,
+   threshold and creates no alerts. For alert rules, open
+   **Alerts**, choose the camera, and select its inbox entry to inspect the retained snapshot,
    rule and trigger metadata. Occupancy evidence describes the aggregate count
    and highlights up to 32 contributing tracks.
-5. Choose **Acknowledge incident**. Acknowledgement records
+5. Choose **Mark as reviewed**. This records
    review state; it does not extend retention.
 
 To reuse a rule, select the destination camera and choose **Reuse rule**.
@@ -974,27 +974,39 @@ camera frame; enable tracking in **Cameras** to capture one if none is available
 Saved rules run when camera tracking and incident processing are enabled. Missing
 live measurements are shown as unavailable, rather than zero.
 
-The inbox initially shows unacknowledged incidents and refreshes every five
-seconds. Existing rules can be edited, disabled or deleted in **Rules**. Use **Edit point
-coordinates** to enter region vertices or line endpoints with the keyboard.
+The **Alerts** navigation badge counts retained alerts that need review across
+all configured cameras, independently of the selected camera group or inbox
+filters. It refreshes every five seconds, as does the inbox. Counts above 99
+appear as **99+**; hover or use the accessible description for the exact total.
+Reviewed and expired alerts do not contribute to the count. A **?** means the
+count is temporarily unavailable and will be retried.
 
-For dwell and occupancy incidents, the observed condition duration continues
-updating after acknowledgement. Dwell stops at the last in-region observation;
+The inbox initially shows **Needs review**. Use **Camera** to choose a single
+camera, **Rule type** to select an alert rule, and **Review status** to switch
+between all alerts, **Needs review** and **Reviewed**. Rule-type filtering runs
+on the server; region counting is excluded because it creates no alerts.
+The camera selector includes all configured cameras, independently of the live
+view's camera group. Existing rules can be edited, disabled or deleted in
+**Rules**. Use **Edit point coordinates** to enter region vertices or line
+endpoints with the keyboard.
+
+For dwell and occupancy alerts, the observed condition duration continues
+updating after review. Dwell stops at the last in-region observation;
 occupancy stops at the last observation meeting its count threshold. Tracking
-interruptions stop both. Entry, exit and crossing incidents describe a single
+interruptions stop both. Entry, exit and crossing alerts describe a single
 transition. The retained image and original trigger metadata remain immutable.
-Older incidents without continued observations show their duration **at alert**;
+Older alerts without continued observations show their duration **at alert**;
 the dashboard does not estimate an unrecorded stay from the current clock.
 
-New incidents also appear as notification cards while another monitor workspace
+New alerts also appear as notification cards while another monitor workspace
 is open. Each card identifies the rule, trigger, camera and time, and shows its
-retained evidence. Cards offer **View incident** and **Acknowledge** actions.
-Opening a card selects its camera and retained evidence in **Incidents**.
+retained evidence. Cards offer **View alert** and **Mark as reviewed** actions.
+Opening a card selects its camera and retained evidence in **Alerts**.
 Notifications follow the selected camera group in **Live view** and **Search**.
-In **Rules**, **Incidents**, **Cameras** and **Calibration**, notifications
+In **Rules**, **Alerts**, **Cameras** and **Calibration**, notifications
 cover all cameras and the dashboard labels that scope. Initial loading does not replay
 the existing inbox as alerts; polling and workspace navigation do not repeat
-an already displayed alert. Dismissing a card leaves the incident unacknowledged
+an already displayed alert. Dismissing a card leaves the alert needing review
 in the inbox. Up to five cards are shown; a link opens the inbox when more
 alerts arrive.
 
@@ -1008,7 +1020,7 @@ tab throttling and the polling interval can delay their appearance.
 The activity panel shows each region's current and peak count, observed entries
 and exits, and mean/longest dwell among its current occupants. Line rules show
 both directional crossing totals; the selected direction controls which
-crossings create incidents. Counts cover the current tracking interval and
+crossings create alerts. Counts cover the current tracking interval and
 reset on reconnects or tracking gaps. Editing a rule starts new statistics for
 that rule revision. Offline or stale measurements are marked unavailable.
 
@@ -1018,7 +1030,7 @@ rates do not change the meaning of its intensity. It uses one-second buckets
 and prorates the oldest partial bucket. It counts time confirmed by consecutive
 observations, not time inferred during a tracking outage. This is activity
 density, not a count of unique visitors. Analytics remain in worker memory and
-are exposed through camera health; retained incidents remain in PostgreSQL.
+are exposed through camera health; retained alerts remain in PostgreSQL.
 
 All region membership uses the bounding-box centroid for both axis-aligned and
 oriented boxes; polygon boundaries count as inside. Predicted-only tracks do
@@ -1045,7 +1057,7 @@ suspend evaluation until the rules are available again.
 
 Each event retains one JPEG from the triggering frame and its trigger metadata.
 This evidence is independent of sampled-preview retention. This milestone does
-not record video clips or deliver webhooks. Incidents, including acknowledged
+not record video clips or deliver webhooks. Alerts, including reviewed
 ones, expire at the configured age or are evicted oldest-first to satisfy the
 event-count and payload-byte budgets. These are maximum retention limits;
 storage pressure can remove an event sooner. Budget for PostgreSQL indexes,
@@ -1548,7 +1560,7 @@ your storage budget; limits apply independently to each camera:
 The separate [incident overlay](#incident-rules-and-analytics) enables trigger snapshots
 with `cameraDefaults.config.incidents.retention_seconds`, `max_events` and
 `max_bytes`: seven days, 1,000 events and 128 MiB per camera by default.
-Acknowledged incidents obey the same limits; these budgets do not change
+Reviewed alerts obey the same limits; these budgets do not change
 sampled-frame, crop or attribute-result retention.
 
 Cleanup removes expired data, then the oldest eligible data until the byte

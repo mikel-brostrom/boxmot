@@ -10,9 +10,9 @@ export const pages = {
   },
   incidents: {
     path: "incidents",
-    label: "Incidents",
+    label: "Alerts",
     description:
-      "Review alerts, check the evidence and mark incidents as reviewed.",
+      "Review triggered alerts, check the evidence and mark them as reviewed.",
   },
   investigate: {
     path: "search",
@@ -52,13 +52,22 @@ export function workspaceFromHash(hash: string): WorkspaceName {
 export function Navigation({
   workspace,
   navigate,
+  alertCount,
+  alertCountUnavailable,
 }: {
   workspace: WorkspaceName;
   navigate: (workspace: WorkspaceName) => void;
+  alertCount: number | null;
+  alertCountUnavailable: boolean;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(workspace === "calibration");
   const toggle = useRef<HTMLButtonElement>(null);
+  const alertCountDescription = alertCountUnavailable
+    ? "The number of alerts needing review is unavailable. Retrying."
+    : alertCount === null
+      ? ""
+      : `${alertCount} alerts need review across all cameras.`;
   useEffect(() => {
     if (workspace === "calibration") setAdvancedOpen(true);
   }, [workspace]);
@@ -68,6 +77,10 @@ export function Navigation({
         key={name}
         href={`#${pages[name].path}`}
         aria-current={workspace === name ? "page" : undefined}
+        aria-describedby={
+          name === "incidents" ? "alert-count-description" : undefined
+        }
+        title={name === "incidents" ? alertCountDescription : undefined}
         onClick={(event) => {
           if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
             return;
@@ -77,6 +90,16 @@ export function Navigation({
         }}
       >
         {pages[name].label}
+        {name === "incidents" &&
+          (alertCountUnavailable || Boolean(alertCount)) && (
+            <span className="nav-alert-count" aria-hidden="true">
+              {alertCountUnavailable
+                ? "?"
+                : alertCount! > 99
+                  ? "99+"
+                  : alertCount}
+            </span>
+          )}
       </a>
     );
   }
@@ -144,6 +167,9 @@ export function Navigation({
             <p id="daily-use-heading">Daily use</p>
             {item("monitor")}
             {item("incidents")}
+            <span id="alert-count-description" className="visually-hidden">
+              {alertCountDescription}
+            </span>
             {item("investigate")}
           </div>
           <div

@@ -48,8 +48,12 @@ class Store:
     def delete_zone(self, camera, identity, revision):
         self.record("delete_zone", camera, (identity, revision))
 
-    def list_events(self, camera, *, state, limit):
-        self.record("list_events", camera, (state, limit))
+    def needs_review_counts(self, cameras):
+        self.record("needs_review_counts", cameras)
+        return {camera: 105 if camera == "north" else 0 for camera in cameras}
+
+    def list_events(self, camera, *, state, limit, incident_type):
+        self.record("list_events", camera, (state, limit, incident_type))
         return [self.event]
 
     def evidence(self, camera, identity):
@@ -106,6 +110,44 @@ def test_status_is_available_without_credentials(api):
     assert store.calls == []
 
 
+def test_summary_counts_configured_cameras_without_loading_events(api):
+    """The summary returns the durable total independently of the inbox limit."""
+    request, store = api
+    assert request("GET", "/api/incidents/summary") == (
+        200, {"needs_review": 105, "cameras": {"north": 105}},
+    )
+    assert store.calls == [("needs_review_counts", ["north"], None)]
+
+
+def test_summary_refreshes_camera_scope_and_keeps_zero_counts(gateway, monkeypatch):
+    """Deleted cameras leave the summary and empty camera lists remain valid."""
+    instance, store = gateway
+
+    def refresh() -> None:
+        instance.cameras = {"south": "http://south:8080"}
+
+    monkeypatch.setattr(instance, "_refresh_registry", refresh)
+    assert instance.incident_request("GET", "/api/incidents/summary") == {
+        "needs_review": 0, "cameras": {"south": 0},
+    }
+    assert store.calls == [("needs_review_counts", ["south"], None)]
+    monkeypatch.setattr(instance, "_refresh_registry", lambda: None)
+    instance.cameras = {}
+    assert instance.incident_request("GET", "/api/incidents/summary") == {"needs_review": 0, "cameras": {}}
+    assert store.calls[-1] == ("needs_review_counts", [], None)
+
+
+@pytest.mark.parametrize("state", ["open", "reviewed", "all"])
+@pytest.mark.parametrize("kind", sorted(INCIDENT_TYPES))
+def test_review_and_rule_filters_reach_storage(gateway, state, kind):
+    """Each supported rule can be filtered at every review status."""
+    instance, store = gateway
+    assert instance.incident_request(
+        "GET", f"/api/incidents/events?camera=north&state={state}&type={kind}",
+    ) == {"events": [store.event]}
+    assert store.calls == [("list_events", "north", (state, 100, kind))]
+
+
 def test_create_inspect_acknowledge_and_remove_zone_without_credentials(api):
     request, store = api
     body = {
@@ -119,7 +161,7 @@ def test_create_inspect_acknowledge_and_remove_zone_without_credentials(api):
     assert created["zone"]["notification_sound"] is True
     assert request("GET", "/api/incidents/zones?camera=north") == (200, {"zones": []})
     assert request("GET", "/api/incidents/events?camera=north&state=all")[0] == 200
-    assert store.calls[-1] == ("list_events", "north", ("all", 100))
+    assert store.calls[-1] == ("list_events", "north", ("all", 100, None))
     status, detail = request("GET", "/api/incidents/events/event-1?camera=north")
     assert status == 200 and detail["event"]["image"] == "data:image/jpeg;base64,anBlZw=="
     status, acknowledged = request(
@@ -259,6 +301,17 @@ def test_invalid_method_rules_return_actionable_client_errors(api, changes):
     "/api/incidents/events?camera=north&state=bogus", "/api/incidents/zones?camera=north&state=open",
     "/api/incidents/events/event-1?camera=north&state=open", "/api/incidents/status?camera=north",
     "/api/incidents/events?camera=north#fragment",
+    "/api/incidents/events?camera=north&state=", "/api/incidents/events?camera=north&state=acknowledged",
+    "/api/incidents/events?camera=north&type=", "/api/incidents/events?camera=north&type=unknown",
+    "/api/incidents/events?camera=north&type=region_count",
+    "/api/incidents/events?camera=north&type=dwell&type=occupancy",
+    "/api/incidents/events?camera=north&state=open&state=reviewed",
+    "/api/incidents/events?camera=north&limit=200",
+    "/api/incidents/events?state=reviewed&type=dwell",
+    "/api/incidents/zones?camera=north&type=dwell",
+    "/api/incidents/summary?camera=north", "/api/incidents/summary?state=open",
+    "/api/incidents/summary?type=dwell", "/api/incidents/summary?unknown=1",
+    "/api/incidents/summary#fragment",
 ))
 def test_invalid_query_never_reaches_storage(gateway, route):
     instance, store = gateway
@@ -305,6 +358,8 @@ def test_incidents_are_disabled_without_explicit_configuration():
         assert instance.incident_request("GET", "/api/incidents/status") == {"enabled": False}
         with pytest.raises(KeyError):
             instance.incident_request("GET", "/api/incidents/zones?camera=north")
+        with pytest.raises(KeyError):
+            instance.incident_request("GET", "/api/incidents/summary")
         with pytest.raises(KeyError):
             instance.incident_request("POST", "/api/incidents/zones", {"camera_id": "north"})
     finally:

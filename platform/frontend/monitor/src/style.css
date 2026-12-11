@@ -131,12 +131,39 @@ small {
   font-weight: 550;
 }
 .rail nav a {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 12px;
   border-radius: 7px;
   margin-block: 4px;
   font-size: 0.9rem;
   text-decoration: none;
+}
+.nav-alert-count {
+  min-width: 24px;
+  padding: 2px 6px;
+  border-radius: 12px;
+  background: #e1efe8;
+  color: #1b503a;
+  font-size: 0.75rem;
+  font-weight: 650;
+  text-align: center;
+}
+.rail nav a[aria-current="page"] .nav-alert-count {
+  background: #1b503a;
+  color: #fff;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .rail nav a:hover {
   background: #29473b;

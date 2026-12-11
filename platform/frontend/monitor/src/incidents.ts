@@ -322,7 +322,7 @@ export function incidentCondition(
   const objects = people ? "people" : `objects (${classes})`;
   const subject = people ? "a person" : `an object (${classes})`;
   if (kind === "region_count")
-    return `Count ${objects} inside the region, including entries and exits. No incident alerts.`;
+    return `Count ${objects} inside the region, including entries and exits. No alerts.`;
   if (kind === "occupancy")
     return `Notify when at least ${zone.count_threshold} ${objects} occupy the region${zone.dwell_seconds ? ` for ${zone.dwell_seconds} second${zone.dwell_seconds === 1 ? "" : "s"}` : ""}.`;
   if (kind === "line_crossing")

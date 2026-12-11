@@ -19,7 +19,7 @@ test("navigation separates daily work, setup and advanced tools", async ({
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   await expect(
     nav.getByRole("group", { name: "Daily use" }).getByRole("link"),
-  ).toHaveText(["Live view", "Incidents", "Search"]);
+  ).toHaveText(["Live view", "Alerts", "Search"]);
   await expect(
     nav.getByRole("group", { name: "Setup" }).getByRole("link"),
   ).toHaveText(["Cameras", "Rules"]);
@@ -47,15 +47,15 @@ test("page URLs survive reload and browser back and forward", async ({
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Search");
   await nav.getByRole("link", { name: "Cameras", exact: true }).click();
   await expect(page).toHaveURL(/#cameras$/);
-  await nav.getByRole("link", { name: "Incidents", exact: true }).click();
+  await nav.getByRole("link", { name: "Alerts", exact: true }).click();
   await expect(page).toHaveURL(/#incidents$/);
   await page.goBack();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Cameras");
   await expect(nav.locator('[aria-current="page"]')).toHaveText("Cameras");
   await page.goForward();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Incidents");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Alerts");
   await page.reload();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Incidents");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Alerts");
 });
 
 test("advanced tools can be opened with a keyboard and linked directly", async ({

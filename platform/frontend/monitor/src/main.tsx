@@ -40,11 +40,13 @@ import {
   AlertSoundControls,
   Notifications,
   useAlertSound,
+  useAlertSummary,
 } from "./Notifications";
 import type {
   IncidentFocus,
   NotificationStatus,
   RegionConfirmation,
+  AlertSummary,
 } from "./Notifications";
 import { CameraFeed } from "./CameraFeed";
 import { retainFrame } from "./live";
@@ -458,6 +460,13 @@ function App() {
   const sound = useAlertSound();
   const [notificationStatus, setNotificationStatus] =
     useState<NotificationStatus>({ enabled: false, error: "" });
+  const [alertRefresh, setAlertRefresh] = useState(0);
+  const refreshAlerts = useCallback(
+    () => setAlertRefresh((value) => value + 1),
+    [],
+  );
+  const { summary: alertSummary, unavailable: alertCountUnavailable } =
+    useAlertSummary(notificationStatus.enabled, alertRefresh);
   useEffect(() => {
     let active = true;
     let busy = false;
@@ -518,6 +527,9 @@ function App() {
         onEnableSound={sound.enable}
         sound={sound}
         notificationStatus={notificationStatus}
+        alertSummary={alertSummary}
+        alertCountUnavailable={alertCountUnavailable}
+        onAlertReviewed={refreshAlerts}
       />
       <Notifications
         scope={
@@ -528,6 +540,7 @@ function App() {
         sound={sound}
         confirmation={confirmation}
         onStatus={setNotificationStatus}
+        onReviewed={refreshAlerts}
         view={(event) => {
           setFocusIncident(
             event
@@ -561,6 +574,9 @@ function ObservationWorkspace({
   onEnableSound,
   sound,
   notificationStatus,
+  alertSummary,
+  alertCountUnavailable,
+  onAlertReviewed,
 }: {
   workspace: WorkspaceName;
   setWorkspace: (workspace: WorkspaceName) => void;
@@ -577,6 +593,9 @@ function ObservationWorkspace({
   onEnableSound: () => Promise<boolean>;
   sound: ReturnType<typeof useAlertSound>;
   notificationStatus: NotificationStatus;
+  alertSummary: AlertSummary | null;
+  alertCountUnavailable: boolean;
+  onAlertReviewed: () => void;
 }) {
   const [cameras, setCameras] = useState<Camera[]>([]),
     [snapshots, setSnapshots] = useState<
@@ -986,6 +1005,8 @@ function ObservationWorkspace({
     <div className="app-shell">
       <Navigation
         workspace={workspace}
+        alertCount={alertSummary?.needs_review ?? null}
+        alertCountUnavailable={alertCountUnavailable}
         navigate={(next) => {
           setWorkspace(next);
           setPlaying(false);
@@ -1046,6 +1067,8 @@ function ObservationWorkspace({
         ) : workspace === "incidents" ? (
           <Incidents
             cameras={cameras}
+            needsReview={alertSummary?.cameras}
+            onReviewed={onAlertReviewed}
             focusIncident={focusIncident}
             configureAnalytics={configureAnalytics}
             onRegionSaved={onRegionSaved}
