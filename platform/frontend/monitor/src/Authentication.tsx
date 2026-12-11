@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { Brand } from "./Brand";
 import {
   anonymousSession,
   apiFetch,
@@ -56,7 +57,7 @@ export function Authentication({ children }: { children: ReactNode }) {
     <main className="auth-page">
       <section className="auth-card" aria-label="BoxMOT sign in">
         <span className="auth-brand">
-          BM <span>BoxMOT</span>
+          <Brand />
         </span>
         <span className="eyebrow">CAMERA OPERATIONS</span>
         <h1>

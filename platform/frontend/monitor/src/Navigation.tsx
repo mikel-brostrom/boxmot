@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Brand } from "./Brand";
 
 export const pages = {
   monitor: {
@@ -92,7 +93,18 @@ export function Navigation({
         Skip to content
       </a>
       <div className="mobile-navigation">
-        <span>BoxMOT</span>
+        <a
+          href="#live"
+          className="brand"
+          aria-label="BoxMOT home"
+          onClick={(event) => {
+            event.preventDefault();
+            setMenuOpen(false);
+            navigate("monitor");
+          }}
+        >
+          <Brand />
+        </a>
         <button
           ref={toggle}
           aria-expanded={menuOpen}
@@ -121,10 +133,7 @@ export function Navigation({
             navigate("monitor");
           }}
         >
-          <span className="brand-symbol" aria-hidden="true">
-            BM
-          </span>
-          BoxMOT
+          <Brand />
         </a>
         <nav id="main-navigation" aria-label="Main navigation">
           <div
