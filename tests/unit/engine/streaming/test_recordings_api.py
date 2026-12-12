@@ -151,6 +151,45 @@ def test_materialization_selection_is_authenticated_and_path_free(api):
     assert registry.records == []  # Import never starts processing or silently registers a camera.
 
 
+def test_materialization_statistics_are_authenticated_read_only_and_path_free(api):
+    request, gateway, registry, auth = api
+    route = f"/api/materializations/{'a' * 64}/statistics"
+    assert request("GET", route)[0] == 404
+
+    class Materializations:
+        def __init__(self):
+            self.reads = []
+
+        def statistics(self, build_id):
+            self.reads.append(build_id)
+            if build_id == "b" * 64:
+                raise KeyError("Unknown materialization")
+            if build_id == "c" * 64:
+                raise ValueError("Invalid materialization metadata")
+            return {"build_id": build_id, "frame_count": 4, "detection_count": 3, "embedding_count": 0}
+
+        def close(self):
+            pass
+
+    materializations = gateway._materializations = Materializations()
+    auth.denied = 403
+    assert request("GET", route)[0] == 403
+    assert materializations.reads == []
+    auth.denied = 0
+    assert request("GET", route) == (200, {"statistics": {
+        "build_id": "a" * 64, "frame_count": 4, "detection_count": 3, "embedding_count": 0,
+    }})
+    assert request("GET", route + "?root=/tmp")[0] == 400
+    assert request("POST", route, {})[0] == 404
+    assert request("GET", "/api/materializations/../../etc/statistics")[0] == 404
+    assert request("GET", route.replace("a" * 64, "b" * 64))[0] == 404
+    assert request("GET", route.replace("a" * 64, "c" * 64)) == (
+        400, {"error": "Invalid materialization metadata"},
+    )
+    assert auth.methods[-1] == "GET"
+    assert registry.records == []
+
+
 def test_upload_camera_preview_and_reference_protection(api):
     request, gateway, registry, _ = api
     status, config = request("GET", "/api/recordings/status")

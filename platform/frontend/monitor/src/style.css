@@ -2395,6 +2395,92 @@ td {
   display: block;
   margin-top: 4px;
 }
+.materialization-statistics {
+  min-width: 0;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.materialization-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 12px 20px;
+  margin: 0 0 12px;
+}
+.materialization-metrics dt,
+.materialization-build-details dt {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.materialization-metrics dd {
+  margin: 3px 0 0;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+.materialization-metrics small {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+.materialization-details > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+.materialization-build-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px 20px;
+  margin-block: 14px;
+}
+.materialization-build-details dd {
+  margin: 3px 0 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.materialization-statistics .materialization-note {
+  margin-block: 12px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.materialization-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.materialization-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.materialization-table caption {
+  padding-block: 8px;
+  text-align: left;
+  font-weight: 600;
+}
+.materialization-table th,
+.materialization-table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.materialization-table th {
+  font-weight: 600;
+}
+.materialization-table td {
+  min-width: 85px;
+}
+.materialization-table small {
+  display: block;
+  min-width: 120px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.materialization-statistics-error {
+  margin-block: 10px;
+  font-size: 0.85rem;
+}
 .folder-upload .recording-sequence {
   min-width: 0;
   margin: 0;

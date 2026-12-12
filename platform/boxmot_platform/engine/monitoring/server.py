@@ -258,6 +258,9 @@ class MonitorGateway:
             raise KeyError("Materialized inputs are not enabled.")
         if method == "GET" and parsed.path == "/api/materializations":
             return {"builds": self._materializations.list()}
+        statistics_match = re.fullmatch(r"/api/materializations/([a-f0-9]{64})/statistics", parsed.path)
+        if method == "GET" and statistics_match:
+            return {"statistics": self._materializations.statistics(statistics_match[1])}
         match = re.fullmatch(r"/api/materializations/([a-f0-9]{64})/recordings", parsed.path)
         if method == "POST" and match:
             if not isinstance(payload, dict) or set(payload) != {"sequence_id", "split"}:

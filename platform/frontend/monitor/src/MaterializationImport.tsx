@@ -20,6 +20,193 @@ type Build = {
   available?: boolean;
   error?: string;
 };
+type SequenceStatistics = Sequence & {
+  detection_count: number;
+  mean_detections_per_frame: number;
+  empty_frame_count: number;
+  max_detections_per_frame: number;
+  duration_s: number | null;
+  width: number;
+  height: number;
+};
+type BuildStatistics = {
+  build_id: string;
+  created_at: string;
+  frame_count: number;
+  detection_count: number;
+  embedding_count: number;
+  embedding_dimension: number | null;
+  cache_size_bytes: number;
+  artifact_sizes: {
+    samples: number;
+    detections: number;
+    embeddings: number;
+    masks: number;
+  };
+  mean_detections_per_frame: number;
+  empty_frame_count: number;
+  max_detections_per_frame: number;
+  detector: string | null;
+  reid: string | null;
+  sequences: SequenceStatistics[];
+};
+
+const number = (value: number, precision = 0) =>
+  value.toLocaleString(undefined, { maximumFractionDigits: precision });
+const fps = (value: number | null) =>
+  value === null ? "Unknown" : number(value, 2);
+
+function bytes(value: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const unit = Math.min(
+    units.length - 1,
+    Math.floor(Math.log(Math.max(1, value)) / Math.log(1024)),
+  );
+  return `${number(value / 1024 ** unit, 1)} ${units[unit]}`;
+}
+
+function duration(seconds: number | null): string {
+  if (seconds === null) return "Duration unavailable";
+  if (seconds < 60) return `${number(seconds, 1)} s`;
+  const rounded = Math.round(seconds);
+  return `${number(Math.floor(rounded / 60))}m ${rounded % 60}s`;
+}
+
+/** Show cache contents separately from the speed of a future tracking run. */
+function Statistics({ statistics }: { statistics: BuildStatistics }) {
+  const playable = statistics.sequences.filter(
+    (sequence) => sequence.available !== false,
+  ).length;
+  return (
+    <section
+      className="materialization-statistics"
+      aria-label="Build statistics"
+    >
+      <dl className="materialization-metrics">
+        <div>
+          <dt>Frames</dt>
+          <dd>{number(statistics.frame_count)}</dd>
+        </div>
+        <div>
+          <dt>Detections</dt>
+          <dd>{number(statistics.detection_count)}</dd>
+        </div>
+        <div>
+          <dt>Embeddings</dt>
+          <dd>
+            {number(statistics.embedding_count)}
+            <small>
+              {statistics.embedding_dimension === null
+                ? "Not stored"
+                : `${number(statistics.embedding_dimension)} dimensions`}
+            </small>
+          </dd>
+        </div>
+        <div>
+          <dt>Cache size</dt>
+          <dd>{bytes(statistics.cache_size_bytes)}</dd>
+        </div>
+        <div>
+          <dt>Playable sequences</dt>
+          <dd>
+            {number(playable)} / {number(statistics.sequences.length)}
+          </dd>
+        </div>
+      </dl>
+      <p className="materialization-note">
+        Cache size excludes source images, model weights and database results.
+        Source FPS controls playback timing, not processing speed.
+      </p>
+      <details className="materialization-details">
+        <summary>Build and sequence details</summary>
+        <dl className="materialization-build-details">
+          <div>
+            <dt>Detector</dt>
+            <dd>{statistics.detector || "Unknown"}</dd>
+          </div>
+          <div>
+            <dt>Appearance model</dt>
+            <dd>{statistics.reid || "None"}</dd>
+          </div>
+          <div>
+            <dt>Detections per frame</dt>
+            <dd>
+              {number(statistics.mean_detections_per_frame, 1)} mean ·{" "}
+              {number(statistics.max_detections_per_frame)} peak
+            </dd>
+          </div>
+          <div>
+            <dt>Empty frames</dt>
+            <dd>{number(statistics.empty_frame_count)}</dd>
+          </div>
+          <div>
+            <dt>Data sizes</dt>
+            <dd>
+              Frame metadata {bytes(statistics.artifact_sizes.samples)} ·
+              Detections {bytes(statistics.artifact_sizes.detections)} ·{" "}
+              Embeddings {bytes(statistics.artifact_sizes.embeddings)} · Masks{" "}
+              {bytes(statistics.artifact_sizes.masks)}
+            </dd>
+          </div>
+        </dl>
+        <p className="materialization-note">
+          An object detected in several frames is counted once per frame.
+        </p>
+        {statistics.sequences.length > 0 && (
+          <div
+            className="materialization-table"
+            role="region"
+            aria-label="Sequence statistics"
+            tabIndex={0}
+          >
+            <table>
+              <caption>Detections per sequence</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Sequence</th>
+                  <th scope="col">Detections</th>
+                  <th scope="col">Mean / peak per frame</th>
+                  <th scope="col">Empty frames</th>
+                  <th scope="col">Source</th>
+                  <th scope="col">Playback</th>
+                </tr>
+              </thead>
+              <tbody>
+                {statistics.sequences.map((sequence) => (
+                  <tr key={`${sequence.split}:${sequence.sequence_id}`}>
+                    <th scope="row">
+                      {sequence.sequence_id}
+                      <small>
+                        {sequence.split} · {number(sequence.frame_count)} frames
+                      </small>
+                    </th>
+                    <td>{number(sequence.detection_count)}</td>
+                    <td>
+                      {number(sequence.mean_detections_per_frame, 1)} /{" "}
+                      {number(sequence.max_detections_per_frame)}
+                    </td>
+                    <td>{number(sequence.empty_frame_count)}</td>
+                    <td>
+                      {number(sequence.width)} × {number(sequence.height)}
+                      <small>
+                        Source FPS: {fps(sequence.fps)} ·{" "}
+                        {duration(sequence.duration_s)}
+                      </small>
+                    </td>
+                    <td>
+                      {sequence.available === false ? "Unavailable" : "Ready"}
+                      {sequence.error && <small>{sequence.error}</small>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </details>
+    </section>
+  );
+}
 
 async function request<T>(
   path: string,
@@ -64,6 +251,11 @@ export function MaterializationImport({
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [current, setCurrent] = useState("");
+  const [statistics, setStatistics] = useState<BuildStatistics | null>(null);
+  const [statisticsError, setStatisticsError] = useState("");
+  const [statisticsLoading, setStatisticsLoading] = useState(false);
+  const [statisticsRetry, setStatisticsRetry] = useState(0);
+  const statisticsRequest = useRef(0);
   // Keep the copied source if camera registration fails, allowing retry without recopying.
   const sources = useRef(new Map<string, string>());
   const active = useRef(true);
@@ -99,6 +291,49 @@ export function MaterializationImport({
       controller.abort();
     };
   }, []);
+  useEffect(() => {
+    const requestId = ++statisticsRequest.current;
+    const controller = new AbortController();
+    setStatistics(null);
+    setStatisticsError("");
+    setStatisticsLoading(Boolean(buildId));
+    if (buildId) {
+      void request<{ statistics: BuildStatistics }>(
+        `/api/materializations/${encodeURIComponent(buildId)}/statistics`,
+        undefined,
+        controller.signal,
+      )
+        .then(({ statistics: next }) => {
+          if (
+            controller.signal.aborted ||
+            statisticsRequest.current !== requestId
+          )
+            return;
+          if (next?.build_id !== buildId)
+            throw new Error("Statistics do not match the selected build.");
+          setStatistics(next);
+        })
+        .catch((reason) => {
+          if (
+            !controller.signal.aborted &&
+            statisticsRequest.current === requestId
+          )
+            setStatisticsError(
+              reason instanceof Error
+                ? reason.message
+                : "Could not load build statistics.",
+            );
+        })
+        .finally(() => {
+          if (
+            !controller.signal.aborted &&
+            statisticsRequest.current === requestId
+          )
+            setStatisticsLoading(false);
+        });
+    }
+    return () => controller.abort();
+  }, [buildId, statisticsRetry]);
   const build = builds.find((item) => item.build_id === buildId);
   const keyOf = (sequence: Sequence) =>
     `${buildId}:${sequence.split}:${sequence.sequence_id}`;
@@ -206,6 +441,25 @@ export function MaterializationImport({
               ))}
             </select>
           </label>
+          {statisticsLoading && <p role="status">Loading build statistics…</p>}
+          {statisticsError && (
+            <div className="materialization-statistics-error">
+              <p role="status">
+                Statistics unavailable: {statisticsError} You can still add
+                recordings.
+              </p>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setStatisticsRetry((value) => value + 1)}
+              >
+                Retry statistics
+              </button>
+            </div>
+          )}
+          {statistics?.build_id === buildId && (
+            <Statistics statistics={statistics} />
+          )}
           {build.available === false && (
             <p className="notice error" role="alert">
               {build.error ||
@@ -222,6 +476,13 @@ export function MaterializationImport({
             <button
               type="button"
               className="button"
+              disabled={
+                !build.sequences.some(
+                  (sequence) =>
+                    sequence.available !== false &&
+                    !added.includes(keyOf(sequence)),
+                )
+              }
               onClick={() =>
                 setSelected(
                   build.sequences
@@ -233,6 +494,9 @@ export function MaterializationImport({
             >
               Select all
             </button>
+            {!build.sequences.length && (
+              <p>This build contains no sequences.</p>
+            )}
             {build.sequences.map((sequence) => {
               const key = keyOf(sequence);
               return (
@@ -253,11 +517,8 @@ export function MaterializationImport({
                   />
                   <span>
                     {sequence.sequence_id} · {sequence.split} ·{" "}
-                    {sequence.frame_count.toLocaleString()} frames ·{" "}
-                    {sequence.fps === null
-                      ? "Unknown"
-                      : sequence.fps.toFixed(2).replace(/\.00$/, "")}{" "}
-                    FPS
+                    {sequence.frame_count.toLocaleString()} frames · Source FPS:{" "}
+                    {fps(sequence.fps)}
                     {added.includes(key) ? " · Added" : ""}
                     {sequence.error && <small>{sequence.error}</small>}
                   </span>

@@ -88,6 +88,12 @@ and estimated remaining time. Processing runs as fast as available resources all
 source FPS controls timestamps and buffered playback. **Run again** creates a
 separate run. Source images remain on the
 recordings volume; saved results have independent per-camera retention limits.
+Enable [materialization reuse](../docs/integrations/kubernetes.md#run-existing-materializations)
+to run trackers and rules on existing cached detections and embeddings. In
+**Cameras → Use materialization**, compare frame counts, detections, embeddings,
+storage size and per-sequence statistics before importing. Sources are copied for
+playback; cached arrays remain on read-only storage. Imported cameras start stopped
+so rules can be configured before processing.
 Camera tracking defaults to the `mot17/ablation-yolox-lmbn` experiment, including
 its detector, ReID, image size, confidence and class defaults. Select another
 experiment or state the default explicitly in the camera configuration:
@@ -126,7 +132,7 @@ rule type and review status to filter its inbox. Live region counts, queue dwell
 statistics and a time-weighted activity heatmap use the same observed tracks.
 The [incident overlay](deploy/helm/examples/incidents.yaml)
 sets independent per-camera age, count and byte limits; existing databases need
-the explicit schema upgrade (currently version 10).
+the explicit schema upgrade (currently version 11).
 
 <table>
   <thead>

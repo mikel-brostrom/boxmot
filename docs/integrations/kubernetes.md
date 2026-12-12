@@ -1381,6 +1381,15 @@ receive only `builds/`. Network-camera workers receive neither.
 3. Review progress in **Cameras** and play the saved overlays in **Live view**.
    **Run again** creates another tracking run using the same cached perception.
 
+The build picker shows frame, detection and embedding counts, embedding dimensions,
+and cached-data size. Sequence statistics show detections, source FPS, duration,
+resolution, and average/peak detections per frame, including frames with no
+detections. Counts include repeated observations of the same person across frames.
+Cached-data size covers published artifacts and excludes source images, model
+weights and the database. Source FPS describes playback timing; materialization
+inference speed is not recorded. Statistics are loaded on demand without reading
+embedding vectors or creating recordings.
+
 Recording storage limits also apply to imported images. Retain the referenced
 build while any camera needs to process it again. Removing a recording does not
 delete the administrator's original dataset or materialization.

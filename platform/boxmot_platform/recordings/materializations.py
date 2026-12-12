@@ -10,12 +10,13 @@ import re
 import shutil
 import statistics
 import threading
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from boxmot.datasets.manifest import DatasetManifest, sha256_file
-from boxmot.datasets.schema import SAMPLES_ARTIFACT, SAMPLES_PATH, SCHEMA_ID, SUCCESS_FILENAME
+from boxmot.datasets.schema import INSTANCES_ARTIFACT, SAMPLES_ARTIFACT, SAMPLES_PATH, SCHEMA_ID, SUCCESS_FILENAME
 from boxmot.datasets.storage import artifact_files, read_parquet_artifact
 from boxmot.datasets.validation import validate_published_build
 from boxmot.engine.config.experiments import EXPERIMENT_CONFIGS_DIR, resolve_experiment_config
@@ -33,6 +34,9 @@ from boxmot_platform.recordings.store import (
 _BUILD_ID = re.compile(r"[a-f0-9]{64}\Z")
 _MAX_BUILD_SAMPLES = 200000
 _MAX_BUILDS = 128
+_STATISTICS_CACHE_ENTRIES = 8
+_MAX_STATISTICS_BYTES = 2 * 1024 * 1024
+_MAX_STATISTICS_DETECTIONS = 100000000
 
 
 class MaterializationTimelineError(ValueError):
@@ -91,9 +95,59 @@ class MaterializationStore:
         self.root = Path(config.materializations_root) if config.materializations_root else None
         self.data_root = Path(config.materialization_data_root) if config.materialization_data_root else None
         self._imports = threading.BoundedSemaphore(1)
+        self._statistics_lock = threading.Lock()
+        self._statistics_cache: OrderedDict[str, tuple[tuple[Any, ...], dict[str, Any]]] = OrderedDict()
 
     def close(self) -> None:
         """No persistent database connection or open artifact readers are retained."""
+        with self._statistics_lock:
+            self._statistics_cache.clear()
+
+    @staticmethod
+    def _statistics_signature(path: Path, manifest: DatasetManifest) -> tuple[Any, ...]:
+        """Notice changed publications without rereading large cache payloads."""
+        paths = [path / "manifest.json", path / SUCCESS_FILENAME]
+        for artifact in manifest.artifacts:
+            paths.append(path / artifact.path)
+            paths.extend(artifact_files(path / artifact.path))
+        files = []
+        for file in paths:
+            stat = file.stat()
+            files.append((file.relative_to(path).as_posix(), stat.st_dev, stat.st_ino, stat.st_size,
+                          stat.st_mtime_ns, stat.st_ctime_ns))
+        manifest_key = hashlib.sha256(json.dumps(manifest.to_dict(), sort_keys=True).encode()).hexdigest()
+        return manifest_key, tuple(files)
+
+    def statistics(self, build_id: str) -> dict[str, Any]:
+        """Return cached observation counts with one bounded scan active at a time."""
+        from boxmot_platform.recordings.statistics import compute_materialization_statistics
+
+        if not self._statistics_lock.acquire(timeout=3):
+            raise RecordingConflict("Materialization statistics are busy; retry shortly.")
+        try:
+            path, manifest = self._build(build_id)
+            if manifest.counts[INSTANCES_ARTIFACT] > _MAX_STATISTICS_DETECTIONS:
+                raise ValueError("Materialization statistics support at most 100 million cached detections.")
+            signature = self._statistics_signature(path, manifest)
+            cached = self._statistics_cache.get(build_id)
+            if cached is not None and cached[0] == signature:
+                self._statistics_cache.move_to_end(build_id)
+                return deepcopy(cached[1])
+            self._statistics_cache.pop(build_id, None)
+            value = compute_materialization_statistics(
+                path, manifest, timeline=lambda rows: _timeline(rows, fallback_fps=manifest.metadata.get("fps")),
+            )
+            after_path, after_manifest = self._build(build_id)
+            if self._statistics_signature(after_path, after_manifest) != signature:
+                raise RecordingConflict("The materialization changed while its statistics were being read; retry.")
+            if len(json.dumps(value, allow_nan=False, separators=(",", ":")).encode()) > _MAX_STATISTICS_BYTES:
+                raise ValueError("The materialization statistics exceed the response size limit.")
+            self._statistics_cache[build_id] = signature, value
+            while len(self._statistics_cache) > _STATISTICS_CACHE_ENTRIES:
+                self._statistics_cache.popitem(last=False)
+            return deepcopy(value)
+        finally:
+            self._statistics_lock.release()
 
     def _build(self, build_id: str) -> tuple[Path, DatasetManifest]:
         if self.root is None or not self.root.is_dir() or self.root.is_symlink():
