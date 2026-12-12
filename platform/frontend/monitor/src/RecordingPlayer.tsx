@@ -7,6 +7,8 @@ import {
   recordingTime,
 } from "./recordingPlayback";
 import type { RecordingRun } from "./recordingPlayback";
+import { RecordingClock, recordingLead } from "./recordingTiming";
+import { RecordingProgress } from "./RecordingProgress";
 
 /** Play persisted results against original source frames, independently of the worker. */
 export function RecordingPlayer({
@@ -31,6 +33,7 @@ export function RecordingPlayer({
   const [index, setIndex] = useState(0);
   const [frame, setFrame] = useState<Frame | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [buffering, setBuffering] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
@@ -41,6 +44,12 @@ export function RecordingPlayer({
   const run = runs.find((value) => value.id === runId);
   const count = run?.processed_frames ?? 0;
   const runFps = run?.fps || 1;
+  const runWidth = run?.width || 1;
+  const runHeight = run?.height || 1;
+  const position = useRef(index);
+  position.current = index;
+  const availableCount = useRef(count);
+  availableCount.current = count;
 
   useEffect(() => {
     const observer = new IntersectionObserver(([entry]) =>
@@ -88,14 +97,18 @@ export function RecordingPlayer({
 
   useEffect(() => {
     const current =
-      runId && visible ? new RecordingBuffer(camera.id, runId) : null;
+      runId && visible
+        ? new RecordingBuffer(camera.id, runId, runWidth, runHeight)
+        : null;
     buffer.current = current;
-    if (!visible && frame) snapshot.current(camera.id, frame, null, true);
+    if (!visible && frame?.session_id === runId)
+      snapshot.current(camera.id, frame, null, true);
     setFrame(null);
     setPlaying(false);
+    setBuffering(false);
     setError("");
     return () => current?.dispose();
-  }, [camera.id, runId, retry, visible]);
+  }, [camera.id, runId, runWidth, runHeight, retry, visible]);
 
   useEffect(() => {
     setIndex(0);
@@ -104,22 +117,20 @@ export function RecordingPlayer({
 
   useEffect(() => {
     let active = true;
-    if (!buffer.current || !count) return;
+    if (!buffer.current || !count || playing) return;
     const current = buffer.current;
-    setError("");
+    // Paused viewing and seeking request one image, without downloading the sequence.
+    current.prefetch(index, index + 1);
     void current
       .frame(index)
       .then((next) => {
         if (!active) return;
         current.pin(index);
         setFrame(next);
-        snapshot.current(camera.id, next, null);
-        for (let ahead = 1; ahead <= 2 && index + ahead < count; ahead++)
-          void current.frame(index + ahead).catch(() => undefined);
+        snapshot.current(camera.id, next, null, true);
       })
       .catch((reason) => {
         if (!active) return;
-        setPlaying(false);
         setError(
           reason instanceof Error ? reason.message : "Playback unavailable.",
         );
@@ -127,26 +138,74 @@ export function RecordingPlayer({
     return () => {
       active = false;
     };
-  }, [camera.id, runId, index, count, retry, visible]);
+  }, [camera.id, runId, index, count, retry, visible, playing]);
 
   useEffect(() => {
-    if (
-      !playing ||
-      !frame ||
-      frame.frame_index !== index ||
-      frame.session_id !== runId
-    )
-      return;
-    if (index >= count - 1) {
-      setPlaying(false);
-      return;
-    }
-    const timer = setTimeout(
-      () => setIndex((value) => value + 1),
-      1000 / runFps / speed,
-    );
-    return () => clearTimeout(timer);
-  }, [playing, frame, index, count, runId, runFps, speed]);
+    const current = buffer.current;
+    if (!playing || !current || !visible) return;
+    let active = true;
+    let animation = 0;
+    let preparing = false;
+    let lastSnapshot = -Infinity;
+    const clock = new RecordingClock();
+    const lead = recordingLead(runFps, speed, current.capacity);
+    const publish = (next: Frame) => {
+      current.pin(next.frame_index);
+      position.current = next.frame_index;
+      setFrame(next);
+      setIndex(next.frame_index);
+      // The card stays at playback cadence; workspace tables need fewer updates.
+      if (performance.now() - lastSnapshot >= 200) {
+        lastSnapshot = performance.now();
+        snapshot.current(camera.id, next, null);
+      }
+      current.prefetch(next.frame_index, availableCount.current);
+    };
+    const prepare = async (target: number) => {
+      preparing = true;
+      setBuffering(true);
+      try {
+        await current.prepare(target, availableCount.current, lead);
+        if (!active) return;
+        const next = current.ready(target);
+        if (!next) return;
+        publish(next);
+        clock.reset(target, performance.now(), runFps, speed);
+        setBuffering(false);
+        preparing = false;
+        animation = requestAnimationFrame(tick);
+      } catch (reason) {
+        if (!active) return;
+        setPlaying(false);
+        setBuffering(false);
+        setError(
+          reason instanceof Error ? reason.message : "Playback unavailable.",
+        );
+      }
+    };
+    const tick = (now: number) => {
+      if (!active || preparing) return;
+      const target = Math.min(availableCount.current - 1, clock.frameAt(now));
+      if (target > position.current) {
+        const next = current.ready(target);
+        if (!next) {
+          void prepare(target);
+          return;
+        }
+        publish(next);
+      }
+      if (target >= availableCount.current - 1) {
+        setPlaying(false);
+        return;
+      }
+      animation = requestAnimationFrame(tick);
+    };
+    void prepare(position.current);
+    return () => {
+      active = false;
+      cancelAnimationFrame(animation);
+    };
+  }, [camera.id, runId, runFps, speed, playing, retry, visible]);
 
   useEffect(() => {
     const visibility = () => {
@@ -162,6 +221,8 @@ export function RecordingPlayer({
   const busy = available && (!frame || frame.frame_index !== index);
   const seek = (value: number) => {
     setPlaying(false);
+    setBuffering(false);
+    setError("");
     setIndex(value);
   };
   const empty = !loaded
@@ -204,13 +265,12 @@ export function RecordingPlayer({
             ))}
           </select>
         </label>
-        {run && (
-          <span className="muted">
-            {run.processed_frames.toLocaleString()} /{" "}
-            {run.frame_count.toLocaleString()} frames saved · {run.state}
-          </span>
-        )}
       </div>
+      <RecordingProgress
+        run={run ?? null}
+        loading={!loaded}
+        label={`Processing progress for ${camera.id}`}
+      />
       {run?.error && <p role="alert">{run.error}</p>}
       {(error || listError) && (
         <p role="alert">
@@ -239,7 +299,10 @@ export function RecordingPlayer({
               aria-label={`${playing ? "Pause" : "Play"} results for ${camera.id}`}
               disabled={Boolean(error)}
               onClick={() => {
-                if (!playing && index >= count - 1) setIndex(0);
+                if (!playing && index >= count - 1) {
+                  position.current = 0;
+                  setIndex(0);
+                }
                 setPlaying((value) => !value);
               }}
             >
@@ -284,7 +347,13 @@ export function RecordingPlayer({
               {recordingTime(run?.duration_s ?? 0)}
             </span>
             <span aria-live="polite">
-              {busy ? "Loading frame…" : playing ? "Playing" : "Paused"}
+              {playing
+                ? buffering
+                  ? "Buffering…"
+                  : "Playing"
+                : busy
+                  ? "Loading frame…"
+                  : "Paused"}
             </span>
           </div>
         </>
@@ -323,7 +392,11 @@ export function RecordingPlayer({
         videoMode: false,
         controls,
         trackingFps: null,
-        statusText: playing ? "Playing results" : "Saved results",
+        statusText: playing
+          ? buffering
+            ? "Buffering results"
+            : "Playing results"
+          : "Saved results",
         emptyText: empty,
       })}
     </div>

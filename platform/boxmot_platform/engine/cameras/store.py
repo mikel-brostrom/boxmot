@@ -114,6 +114,8 @@ class RegistryStore:
         self.scope = scope
         self._slots = threading.BoundedSemaphore(8)
         self._closed = threading.Event()
+        self._recording_lock = threading.Lock()
+        self._recording_db: Any | None = None
         with connect(database_url_env) as db:
             ensure_schema(db)
 
@@ -130,8 +132,12 @@ class RegistryStore:
             self._slots.release()
 
     def close(self) -> None:
-        """Stop accepting requests; no pooled or background connections remain."""
+        """Stop accepting requests and close the dedicated source-access reader."""
         self._closed.set()
+        with self._recording_lock:
+            if self._recording_db is not None:
+                self._recording_db.close()
+                self._recording_db = None
 
     def bind(self, namespace: str, resource_prefix: str) -> None:
         """Bind this registry permanently to one Kubernetes namespace and workload prefix."""
@@ -160,6 +166,34 @@ class RegistryStore:
                 (self.scope,),
             ).fetchall()
         return [_row(row) for row in rows]
+
+    def has_recording(self, recording_id: str) -> bool:
+        """Read current source access on one bounded, reusable read-only connection."""
+        if self._closed.is_set():
+            raise RuntimeError("Camera registry is closed.")
+        if not self._recording_lock.acquire(timeout=2):
+            raise RegistryConflict("Camera source access is busy; retry shortly.")
+        try:
+            if self._closed.is_set():
+                raise RuntimeError("Camera registry is closed.")
+            db = self._recording_db
+            if db is None or db.closed:
+                db = self._recording_db = connect(self.database_url_env)
+                db.execute("SET default_transaction_read_only = on")
+            # Autocommit gives every image request a fresh snapshot. Only the
+            # connection is reused: source access is never cached between frames.
+            return bool(db.execute(
+                "SELECT EXISTS(SELECT 1 FROM boxmot_attributes.camera_registry "
+                "WHERE scope=%s AND source_type='recording' AND recording_id=%s) AS referenced",
+                (self.scope, recording_id),
+            ).fetchone()["referenced"])
+        except Exception:
+            if self._recording_db is not None:
+                self._recording_db.close()
+                self._recording_db = None
+            raise
+        finally:
+            self._recording_lock.release()
 
     def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Handle registry routes within this installation's scope."""

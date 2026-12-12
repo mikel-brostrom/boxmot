@@ -180,6 +180,7 @@ async function fixture(
         source_secret: null,
         capture_backend: "ffmpeg",
         revision: 1,
+        processing_generation: 0,
         status: { phase: "disabled", message: "", observed_revision: 1 },
       };
       state.cameras.push(camera);
@@ -194,7 +195,11 @@ async function fixture(
       expect(body.revision).toBe(camera.revision);
       if (body.action === "process") {
         expect(body).toEqual({ action: "process", revision: camera.revision });
-        Object.assign(camera, { enabled: true, revision: camera.revision + 1 });
+        Object.assign(camera, {
+          enabled: true,
+          revision: camera.revision + 1,
+          processing_generation: (camera.processing_generation ?? 0) + 1,
+        });
         state.finished = false;
       } else {
         expect(body.source_type).toBe("recording");
@@ -208,6 +213,37 @@ async function fixture(
       };
       if (!camera.enabled) state.finished = false;
       return respond({ camera });
+    }
+    if (/^\/api\/cameras\/[^/]+\/recording-runs$/.test(path)) {
+      const camera = state.cameras.find(
+        (item) => item.id === path.split("/")[3],
+      );
+      const manifest =
+        state.manifests.find((item) => item.name === camera?.name) ??
+        state.manifests[0];
+      return respond({
+        runs: camera?.enabled
+          ? [
+              {
+                id: `run-${camera.processing_generation}`,
+                camera_id: camera.id,
+                recording_id: camera.recording_id,
+                state: state.finished ? "completed" : "processing",
+                created_at: "2026-12-12T12:00:00Z",
+                finished_at: state.finished ? "2026-12-12T12:00:01Z" : null,
+                processed_frames: state.finished ? 2 : 1,
+                frame_count: 2,
+                fps: manifest?.fps ?? 14,
+                width: 640,
+                height: 480,
+                duration_s: 2 / (manifest?.fps ?? 14),
+                settings: {
+                  processing_generation: camera.processing_generation,
+                },
+              },
+            ]
+          : [],
+      });
     }
     if (path === "/api/cameras")
       return respond({
@@ -298,7 +334,7 @@ test("upload a MOT folder, configure rules from the first frame and run a finish
     state.finished = true;
     await expect(
       page.getByRole("region", { name: "Camera workload" }),
-    ).toContainText("Finished", { timeout: 6000 });
+    ).toContainText("Completed", { timeout: 6000 });
     await page.getByRole("button", { name: "Run again", exact: true }).click();
     expect(state.cameras[0].revision).toBe(3);
     await page

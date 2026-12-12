@@ -22,7 +22,15 @@ const baseRun: RecordingRun = {
   settings: { detector: "yolo26n", tracker: "bytetrack" },
 };
 
-async function fixture(page: Page, initial: RecordingRun[] = [baseRun]) {
+async function fixture(
+  page: Page,
+  initial: RecordingRun[] = [baseRun],
+  options: {
+    imageDelay?: number;
+    pageSize?: number;
+    laterPageDelay?: number;
+  } = {},
+) {
   const state = {
     runs: initial,
     writes: [] as string[],
@@ -30,7 +38,10 @@ async function fixture(page: Page, initial: RecordingRun[] = [baseRun]) {
     images: [] as number[],
     errors: [] as string[],
     history: 0,
-    pageSize: 120,
+    pageSize: options.pageSize ?? 120,
+    imageDelay: options.imageDelay ?? 0,
+    activeImages: 0,
+    maxActiveImages: 0,
   };
   page.on("pageerror", (error) => state.errors.push(error.message));
   await page.route("**/api/**", async (route) => {
@@ -71,6 +82,10 @@ async function fixture(page: Page, initial: RecordingRun[] = [baseRun]) {
       const start = Number(url.searchParams.get("start"));
       const limit = Number(url.searchParams.get("limit"));
       state.pages.push({ start, limit, run: run.id });
+      if (start >= 120 && options.laterPageDelay)
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.laterPageDelay),
+        );
       const frames = Array.from(
         {
           length: Math.min(
@@ -119,7 +134,18 @@ async function fixture(page: Page, initial: RecordingRun[] = [baseRun]) {
     }
     if (/\/api\/recordings\/[^/]+\/frames\/\d+$/.test(path)) {
       state.images.push(Number(path.split("/").at(-1)));
-      return route.fulfill({ contentType: "image/png", body: png });
+      state.activeImages++;
+      state.maxActiveImages = Math.max(
+        state.maxActiveImages,
+        state.activeImages,
+      );
+      if (state.imageDelay)
+        await new Promise((resolve) => setTimeout(resolve, state.imageDelay));
+      try {
+        return await route.fulfill({ contentType: "image/png", body: png });
+      } finally {
+        state.activeImages--;
+      }
     }
     if (path.endsWith("/frame") || path.endsWith("/live")) {
       state.history++;
@@ -283,6 +309,13 @@ test("a processing run gains saved frames and enables playback", async ({
     card(page).getByRole("button", { name: "Select Person track 1" }),
   ).toBeVisible();
   await expect(next(page)).toBeDisabled();
+  state.runs[0] = { ...baseRun, state: "processing", processed_frames: 4 };
+  await expect(next(page)).toBeEnabled({ timeout: 6000 });
+  await next(page).click();
+  await expect(
+    card(page).getByRole("button", { name: "Select Person track 2" }),
+  ).toBeVisible();
+  expect(state.pages.some((value) => value.start === 2)).toBe(true);
 });
 
 test("failed source image preserves matching previous image and overlays, retry recovers", async ({
@@ -413,4 +446,226 @@ test("offscreen recording releases its images and resumes at the selected frame"
     card(page).getByRole("button", { name: "Select Person track 25" }),
   ).toBeVisible();
   expect(state.images.length).toBeGreaterThan(count);
+});
+
+test("30 FPS playback absorbs request latency without per-frame loading flicker or timer drift", async ({
+  page,
+}) => {
+  const state = await fixture(
+    page,
+    [{ ...baseRun, fps: 30, duration_s: 242 / 30 }],
+    { imageDelay: 80 },
+  );
+  await expect(
+    card(page).getByRole("group", { name: "Tracked objects in frame 1" }),
+  ).toBeVisible();
+  expect(state.images).toEqual([0]);
+  await page.getByRole("button", { name: "Play results for mot17-04" }).click();
+  await expect(card(page).locator(".recording-position")).toContainText(
+    "Playing",
+  );
+  const observed = await card(page)
+    .locator(".recording-position")
+    .evaluate(async (element) => {
+      const statuses: string[] = [];
+      const observer = new MutationObserver(() =>
+        statuses.push(element.textContent || ""),
+      );
+      observer.observe(element, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+      const started = performance.now();
+      const first = Number(
+        (
+          document.querySelector(
+            '[aria-label="Recording frame for mot17-04"]',
+          ) as HTMLInputElement
+        ).value,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const last = Number(
+        (
+          document.querySelector(
+            '[aria-label="Recording frame for mot17-04"]',
+          ) as HTMLInputElement
+        ).value,
+      );
+      observer.disconnect();
+      return { statuses, first, last, elapsed: performance.now() - started };
+    });
+  await page
+    .getByRole("button", { name: "Pause results for mot17-04" })
+    .click();
+  expect(observed.last - observed.first).toBeGreaterThanOrEqual(
+    Math.floor((observed.elapsed * 30) / 1000) - 3,
+  );
+  expect(observed.last - observed.first).toBeLessThanOrEqual(
+    Math.ceil((observed.elapsed * 30) / 1000) + 3,
+  );
+  expect(
+    observed.statuses.filter((text) => /Loading|Buffering/.test(text)),
+  ).toEqual([]);
+  expect(state.maxActiveImages).toBeLessThanOrEqual(4);
+  expect(state.images.length).toBeLessThan(observed.last + 52);
+  expect(state.pages.map((value) => value.start)).toEqual([0, 120]);
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("short completed pages stay cached throughout playback", async ({
+  page,
+}) => {
+  const state = await fixture(page, [
+    { ...baseRun, frame_count: 12, processed_frames: 12, duration_s: 1.2 },
+  ]);
+  await expect(
+    card(page).getByRole("group", { name: "Tracked objects in frame 1" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Play results for mot17-04" }).click();
+  await expect(
+    card(page).getByRole("group", { name: "Tracked objects in frame 12" }),
+  ).toBeVisible();
+  await expect(card(page).locator(".recording-position")).toContainText(
+    "Paused",
+  );
+  expect(state.pages).toHaveLength(1);
+  expect(new Set(state.images).size).toBe(12);
+  expect(state.writes).toEqual([]);
+});
+
+test("a real underrun buffers once, keeps the displayed pair and resumes without advancing through the wait", async ({
+  page,
+}) => {
+  const state = await fixture(page, [
+    { ...baseRun, fps: 30, duration_s: 242 / 30 },
+  ]);
+  await expect(
+    card(page).getByRole("group", { name: "Tracked objects in frame 1" }),
+  ).toBeVisible();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/api/recordings/recording-new/frames/*",
+    async (route) => {
+      const index = Number(
+        new URL(route.request().url()).pathname.split("/").at(-1),
+      );
+      if (index >= 12) await pending;
+      await route
+        .fulfill({ contentType: "image/png", body: png })
+        .catch(() => undefined);
+    },
+  );
+  await page.getByRole("button", { name: "Play results for mot17-04" }).click();
+  await expect(card(page).locator(".recording-position")).toContainText(
+    "Buffering…",
+  );
+  await expect(
+    card(page).getByRole("group", { name: "Tracked objects in frame 12" }),
+  ).toBeVisible();
+  const before = await page
+    .getByRole("slider", { name: "Recording frame for mot17-04" })
+    .inputValue();
+  await page.waitForTimeout(300);
+  expect(
+    await page
+      .getByRole("slider", { name: "Recording frame for mot17-04" })
+      .inputValue(),
+  ).toBe(before);
+  release();
+  await expect(card(page).locator(".recording-position")).toContainText(
+    "Playing",
+  );
+  await page
+    .getByRole("button", { name: "Pause results for mot17-04" })
+    .click();
+  const after = Number(
+    await page
+      .getByRole("slider", { name: "Recording frame for mot17-04" })
+      .inputValue(),
+  );
+  expect(after).toBeLessThan(25);
+  expect(state.errors).toEqual([]);
+});
+
+test("large source images keep a small bounded lookahead", async ({ page }) => {
+  const state = await fixture(
+    page,
+    [{ ...baseRun, width: 4096, height: 2048 }],
+    { imageDelay: 40 },
+  );
+  await expect(
+    card(page).getByRole("group", { name: "Tracked objects in frame 1" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Play results for mot17-04" }).click();
+  await expect(card(page).locator(".recording-position")).toContainText(
+    "Playing",
+  );
+  await page.waitForTimeout(500);
+  const displayed = Number(
+    await page
+      .getByRole("slider", { name: "Recording frame for mot17-04" })
+      .inputValue(),
+  );
+  expect(state.images.length).toBeLessThanOrEqual(displayed + 3);
+  expect(state.maxActiveImages).toBeLessThanOrEqual(2);
+  await page
+    .getByRole("button", { name: "Pause results for mot17-04" })
+    .click();
+  expect(state.errors).toEqual([]);
+});
+
+test("lookahead fetches slow metadata pages before playback reaches their boundary", async ({
+  page,
+}) => {
+  const state = await fixture(
+    page,
+    [{ ...baseRun, fps: 30, width: 1920, height: 1080, duration_s: 242 / 30 }],
+    { laterPageDelay: 600 },
+  );
+  await expect(
+    card(page).getByRole("group", { name: "Tracked objects in frame 1" }),
+  ).toBeVisible();
+  await seek(page, 95);
+  await expect(
+    card(page).getByRole("group", { name: "Tracked objects in frame 96" }),
+  ).toBeVisible();
+  expect(state.pages.map((value) => value.start)).toEqual([0]);
+  await page.getByRole("button", { name: "Play results for mot17-04" }).click();
+  await expect(card(page).locator(".recording-position")).toContainText(
+    "Playing",
+  );
+  const statuses = await card(page)
+    .locator(".recording-position")
+    .evaluate(async (element) => {
+      const result: string[] = [];
+      const observer = new MutationObserver(() =>
+        result.push(element.textContent || ""),
+      );
+      observer.observe(element, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      observer.disconnect();
+      return result;
+    });
+  await page
+    .getByRole("button", { name: "Pause results for mot17-04" })
+    .click();
+  const position = Number(
+    await page
+      .getByRole("slider", { name: "Recording frame for mot17-04" })
+      .inputValue(),
+  );
+  expect(position).toBeGreaterThan(125);
+  expect(statuses.filter((text) => /Buffering|Loading/.test(text))).toEqual([]);
+  expect(state.pages.filter((value) => value.start === 120)).toHaveLength(1);
+  expect(state.pages.length).toBeLessThanOrEqual(3);
+  expect(state.errors).toEqual([]);
 });

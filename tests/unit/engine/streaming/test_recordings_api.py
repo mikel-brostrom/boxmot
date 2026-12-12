@@ -23,6 +23,10 @@ class Registry:
     def list(self):
         return copy.deepcopy(self.records)
 
+    def has_recording(self, recording_id):
+        return any(record.get("source_type") == "recording" and record.get("recording_id") == recording_id
+                   for record in self.records)
+
     def request(self, method, path, payload):
         if method == "POST":
             record = {**payload, "status": {}, "revision": 1, "location": ""}
@@ -229,7 +233,7 @@ def test_completed_source_remains_completed_when_network_connection_is_closed(ap
     assert result["source_type"] == "recording" and result["recording_id"] == "a" * 32
 
 
-def test_original_frame_access_requires_a_scoped_registered_source(api):
+def test_original_frame_access_requires_a_scoped_registered_source(api, monkeypatch):
     request, gateway, registry, _auth = api
     body, data = manifest_body()
     identity = request("POST", "/api/recordings", body)[1]["recording"]["id"]
@@ -238,6 +242,7 @@ def test_original_frame_access_requires_a_scoped_registered_source(api):
     frame_path = f"/api/recordings/{identity}/frames/0"
     assert request("GET", frame_path)[0] == 404
     registry.records.append({"id": "mot17", "source_type": "recording", "recording_id": identity})
+    monkeypatch.setattr(registry, "list", lambda: pytest.fail("Frame reads must not load all camera records"))
     assert request("GET", frame_path) == (200, data)
     assert request("GET", f"/api/recordings/{identity}/frames/1")[0] == 404
     assert request("GET", frame_path + "?path=../../../etc/passwd")[0] == 400

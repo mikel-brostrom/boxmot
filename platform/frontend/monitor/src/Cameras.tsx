@@ -6,6 +6,8 @@ import type { CameraGroup } from "./groups";
 import { groupStatusLabel } from "./groups";
 import { FolderUpload } from "./FolderUpload";
 import type { RecordingLimits } from "./recordings";
+import { RecordingProgress } from "./RecordingProgress";
+import type { RecordingRun } from "./recordingPlayback";
 
 export type RegisteredCamera = {
   id: string;
@@ -17,6 +19,7 @@ export type RegisteredCamera = {
   capture_backend: "ffmpeg" | "gstreamer";
   enabled: boolean;
   revision: number;
+  processing_generation?: number;
   status: { phase: string; message: string; observed_revision: number };
 };
 type CameraDraft = Pick<
@@ -119,26 +122,38 @@ function FeedCheck({ camera }: { camera: Camera }) {
       className="cal-panel camera-feed-check"
       aria-label={`Feed check ${camera.id}`}
     >
-      <h3>Feed and tracking check</h3>
+      <h3>
+        {camera.source_type === "recording"
+          ? "Recording preview"
+          : "Feed and tracking check"}
+      </h3>
       <dl className="camera-facts">
-        <div>
-          <dt>Connection</dt>
-          <dd>{camera.status === "completed" ? "Finished" : camera.status}</dd>
-        </div>
-        <div>
-          <dt>Tracking</dt>
-          <dd>
-            {camera.status === "completed"
-              ? "Recording finished"
-              : camera.health?.ready
-                ? "Ready"
-                : "Waiting for frames"}
-          </dd>
-        </div>
-        <div>
-          <dt>Processing FPS</dt>
-          <dd>{fps === null ? "Measuring…" : fps.toFixed(1)}</dd>
-        </div>
+        {camera.source_type !== "recording" && (
+          <>
+            <div>
+              <dt>Connection</dt>
+              <dd>
+                {camera.status === "completed" ? "Finished" : camera.status}
+              </dd>
+            </div>
+            <div>
+              <dt>Tracking</dt>
+              <dd>
+                {camera.status === "completed"
+                  ? "Recording finished"
+                  : camera.health?.ready
+                    ? "Ready"
+                    : "Waiting for frames"}
+              </dd>
+            </div>
+          </>
+        )}
+        {camera.source_type !== "recording" && (
+          <div>
+            <dt>Processing FPS</dt>
+            <dd>{fps === null ? "Measuring…" : fps.toFixed(1)}</dd>
+          </div>
+        )}
         <div>
           <dt>Resolution</dt>
           <dd>
@@ -147,8 +162,8 @@ function FeedCheck({ camera }: { camera: Camera }) {
         </div>
       </dl>
       <p className="muted">
-        {camera.status === "completed"
-          ? "All recording frames have been processed."
+        {camera.source_type === "recording"
+          ? "Open saved results to play this recording with tracking overlays."
           : camera.health?.ready
             ? "Tracking is receiving frames."
             : "Enable tracking and check the connection to receive frames."}
@@ -203,6 +218,9 @@ export function Cameras({
   const [showFolderUpload, setShowFolderUpload] = useState(false);
   const [calibrationEnabled, setCalibrationEnabled] = useState(false);
   const [registered, setRegistered] = useState<RegisteredCamera[]>([]);
+  const [recordingRuns, setRecordingRuns] = useState<
+    Record<string, { runs: RecordingRun[]; loaded: boolean; error: string }>
+  >({});
   const [loaded, setLoaded] = useState(false);
   const [managedGroups, setManagedGroups] = useState<CameraGroup[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -220,6 +238,86 @@ export function Cameras({
   const record = registered.find((camera) => camera.id === selectedId);
   const managed = enabled && loaded;
   const visibleGroups = managed ? managedGroups : groups;
+  const recordingKey = registered
+    .filter((camera) => camera.source_type === "recording")
+    .map(
+      (camera) =>
+        `${camera.id}:${camera.processing_generation ?? ""}:${camera.recording_id ?? ""}`,
+    )
+    .join(",");
+
+  function progressFor(camera: RegisteredCamera) {
+    const result = recordingRuns[camera.id];
+    const runs =
+      result?.runs.filter(
+        (item) => item.recording_id === camera.recording_id,
+      ) ?? [];
+    const run =
+      runs.find(
+        (item) =>
+          camera.processing_generation === undefined ||
+          item.settings.processing_generation === camera.processing_generation,
+      ) ?? null;
+    const pending: false | "queued" | "starting" =
+      camera.enabled && !run && result?.loaded
+        ? camera.status.observed_revision !== camera.revision
+          ? ("queued" as const)
+          : ("starting" as const)
+        : false;
+    return {
+      run,
+      pending,
+      loading: !result?.loaded,
+      error: result?.error || "",
+      totalFrames: runs[0]?.frame_count,
+    };
+  }
+  const recordingProgress =
+    record?.source_type === "recording" ? progressFor(record) : null;
+  const recordingFinished =
+    recordingProgress?.run && recordingProgress.run.state !== "processing";
+
+  useEffect(() => {
+    if (!recordingKey) return;
+    const ids = recordingKey.split(",").map((value) => value.split(":")[0]);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const result = await request<{ runs: RecordingRun[] }>(
+              `/api/cameras/${encodeURIComponent(id)}/recording-runs`,
+              undefined,
+              controller.signal,
+            );
+            if (!controller.signal.aborted)
+              setRecordingRuns((current) => ({
+                ...current,
+                [id]: { runs: result.runs, loaded: true, error: "" },
+              }));
+          } catch {
+            if (!controller.signal.aborted)
+              setRecordingRuns((current) => ({
+                ...current,
+                [id]: {
+                  runs: current[id]?.runs ?? [],
+                  loaded: true,
+                  error:
+                    "Processing progress could not be refreshed. Retrying automatically.",
+                },
+              }));
+          }
+        }),
+      );
+      if (!controller.signal.aborted) timer = setTimeout(poll, 4000);
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [recordingKey]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -429,35 +527,39 @@ export function Cameras({
           {(managed ? registered : cameras).length ? (
             <div className="camera-registry-list">
               {(managed ? registered : cameras).map((camera) => (
-                <button
-                  key={camera.id}
-                  className={selectedId === camera.id ? "selected" : ""}
-                  disabled={busy}
-                  onClick={() => choose(camera.id)}
-                >
-                  <strong>{camera.name || camera.id}</strong>
-                  <span>
-                    {camera.id}
-                    {"location" in camera && camera.location
-                      ? ` · ${camera.location}`
-                      : ""}
-                  </span>
-                  <small>
-                    {"source_type" in camera &&
-                    camera.source_type === "recording"
-                      ? cameras.find((item) => item.id === camera.id)
-                          ?.status === "completed"
-                        ? "Recording · Finished"
-                        : camera.enabled
-                          ? "Recording · Replay enabled"
-                          : "Recording · Ready to process"
-                      : "enabled" in camera
-                        ? camera.enabled
-                          ? "Tracking enabled"
-                          : "Tracking disabled"
-                        : camera.status}
-                  </small>
-                </button>
+                <div key={camera.id} className="camera-registry-item">
+                  <button
+                    className={selectedId === camera.id ? "selected" : ""}
+                    disabled={busy}
+                    onClick={() => choose(camera.id)}
+                  >
+                    <strong>{camera.name || camera.id}</strong>
+                    <span>
+                      {camera.id}
+                      {"location" in camera && camera.location
+                        ? ` · ${camera.location}`
+                        : ""}
+                    </span>
+                    <small>
+                      {"source_type" in camera &&
+                      camera.source_type === "recording"
+                        ? "Recording"
+                        : "enabled" in camera
+                          ? camera.enabled
+                            ? "Tracking enabled"
+                            : "Tracking disabled"
+                          : camera.status}
+                    </small>
+                  </button>
+                  {camera.source_type === "recording" &&
+                    "source_secret" in camera && (
+                      <RecordingProgress
+                        {...progressFor(camera)}
+                        compact
+                        label={`Processing progress for ${camera.id}`}
+                      />
+                    )}
+                </div>
               ))}
             </div>
           ) : (
@@ -677,20 +779,20 @@ export function Cameras({
               <h3>
                 {record.source_type === "recording" ? "Processing" : "Tracking"}
               </h3>
-              <p>
-                <strong>
-                  {record.source_type === "recording" &&
-                  selected?.status === "completed"
-                    ? "Finished"
-                    : record.enabled
-                      ? "Enabled"
-                      : "Disabled"}
-                </strong>{" "}
-                · {record.status.phase}
-                {record.status.observed_revision !== record.revision
-                  ? " · Applying camera settings"
-                  : ""}
-              </p>
+              {recordingProgress ? (
+                <RecordingProgress
+                  {...recordingProgress}
+                  label={`Selected recording processing progress for ${record.id}`}
+                />
+              ) : (
+                <p>
+                  <strong>{record.enabled ? "Enabled" : "Disabled"}</strong> ·{" "}
+                  {record.status.phase}
+                  {record.status.observed_revision !== record.revision
+                    ? " · Applying camera settings"
+                    : ""}
+                </p>
+              )}
               {record.status.message && <p>{record.status.message}</p>}
               <dl className="camera-facts">
                 <div>
@@ -714,14 +816,14 @@ export function Cameras({
                 onClick={() =>
                   void perform(() =>
                     record.source_type === "recording" &&
-                    (!record.enabled || selected?.status === "completed")
+                    (!record.enabled || recordingFinished)
                       ? processRecording(record)
                       : changeEnabled(record),
                   )
                 }
               >
                 {record.source_type === "recording"
-                  ? selected?.status === "completed" && record.enabled
+                  ? recordingFinished
                     ? "Run again"
                     : record.enabled
                       ? "Stop processing"
@@ -732,7 +834,7 @@ export function Cameras({
               </button>
               {record.source_type === "recording" &&
                 record.enabled &&
-                selected?.status === "completed" && (
+                recordingFinished && (
                   <button
                     className="button"
                     disabled={busy}
@@ -751,9 +853,9 @@ export function Cameras({
               )}
               {record.source_type === "recording" && (
                 <p className="muted">
-                  {selected?.status === "completed"
-                    ? "Processing finished. Play saved results in Live view, or run again to create a separate result set."
-                    : "Set up rules before processing. Every frame is saved with tracking results; dwell uses the recording's frame rate. Play results separately in Live view."}
+                  {recordingFinished
+                    ? "Processing ended. Play saved results in Live view, or run again to create a separate result set."
+                    : "Set up rules before processing. Every frame is saved with tracking results. Play results separately in Live view."}
                 </p>
               )}
             </section>

@@ -833,3 +833,117 @@ test("analysis receives all-camera notifications while Live view retains its sel
   await expect(alert).toHaveCount(0);
   expect(state.errors).toEqual([]);
 });
+
+test("background alert polling leaves connection capacity for video while reading every camera", async ({
+  page,
+}) => {
+  await mockIncidents(page);
+  let active = 0;
+  let peak = 0;
+  const cameras: string[] = [];
+  await page.route("**/api/incidents/events?**", async (route) => {
+    const camera = new URL(route.request().url()).searchParams.get("camera")!;
+    cameras.push(camera);
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await route.fulfill({
+      json: { events: [incident(`saved-${camera}`, camera)] },
+    });
+    active--;
+  });
+  await page.goto("/#live");
+  await expect.poll(() => cameras.length).toBe(2);
+  expect(new Set(cameras)).toEqual(new Set(["north-gate", "south-gate"]));
+  expect(peak).toBe(1);
+});
+
+test("an exhausted alert poll continues with later cameras on the next cycle", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const native = window.fetch;
+    const state = window as typeof window & {
+      delayPolls?: boolean;
+      stalledPolls?: number;
+    };
+    window.fetch = async (input, options) => {
+      const path = String(input);
+      if (
+        state.delayPolls &&
+        path.includes("/api/incidents/events?camera=north-gate&")
+      ) {
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => {
+            clearTimeout(timer);
+            reject(new DOMException("Aborted", "AbortError"));
+          };
+          const timer = setTimeout(() => {
+            options!.signal!.removeEventListener("abort", abort);
+            resolve();
+          }, 10000);
+          options!.signal!.addEventListener("abort", abort, { once: true });
+        });
+      }
+      if (
+        state.delayPolls &&
+        path.includes("/api/incidents/events?camera=middle-gate&")
+      ) {
+        state.stalledPolls = (state.stalledPolls || 0) + 1;
+        return new Promise<Response>((_, reject) => {
+          options!.signal!.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      }
+      return native(input, options);
+    };
+  });
+  const state = await mockIncidents(page);
+  await page.route("**/api/cameras", (route) =>
+    route.fulfill({
+      json: {
+        cameras: ["north-gate", "middle-gate", "south-gate"].map((id) => ({
+          id,
+          name: id === "south-gate" ? "South camera" : id,
+          status: "offline",
+          health: null,
+          archive: null,
+        })),
+      },
+    }),
+  );
+  await page.goto("/#live");
+  await expect.poll(() => state.polls["south-gate"]).toBe(1);
+  state.events.push(incident("later-camera", "south-gate"));
+  await page.evaluate(() => {
+    (window as typeof window & { delayPolls: boolean }).delayPolls = true;
+  });
+  await page.clock.runFor(5100);
+  // The first camera consumes ten seconds, leaving only ten of the twenty-second cycle.
+  await page.clock.runFor(10100);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as typeof window & { stalledPolls: number }).stalledPolls,
+      ),
+    )
+    .toBe(1);
+  // The whole-cycle deadline interrupts camera two before its own fifteen-second timeout.
+  await page.clock.runFor(10100);
+  await expect(
+    page.getByText("Some live alerts are unavailable. Retrying…", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(state.polls["south-gate"]).toBe(1);
+  await page.clock.runFor(5100);
+  await expect.poll(() => state.polls["south-gate"]).toBe(2);
+  await expect(
+    page.getByRole("region", { name: "Alert notifications" }),
+  ).toContainText("South camera");
+  expect(state.errors).toEqual([]);
+});

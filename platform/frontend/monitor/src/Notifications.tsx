@@ -240,6 +240,7 @@ export function Notifications({
     let active = true;
     let busy = false;
     let available: boolean | undefined;
+    let nextCameraId: string | null = null;
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout>;
     let pollController: AbortController | null = null;
@@ -271,40 +272,46 @@ export function Notifications({
         if (!active) return;
         deliveries.current.retain(cameraIds);
         dispatch({ type: "scope", cameras: cameraIds });
-        // Bound parallel camera reads so large deployments do not flood the service.
-        let next = 0;
+        // Reserve browser connections for video, while continuing fairly after a timeout.
+        const start = Math.max(
+          0,
+          selected.findIndex((camera) => camera.id === nextCameraId),
+        );
         let failures = 0;
         let ring = false;
-        await Promise.all(
-          Array.from({ length: Math.min(4, selected.length) }, async () => {
-            while (next < selected.length && active) {
-              const camera = selected[next++];
-              try {
-                const { events } = await request<{ events: IncidentEvent[] }>(
-                  `/api/incidents/events?camera=${encodeURIComponent(camera.id)}&state=all`,
-                  signal,
-                );
-                if (!active) return;
-                const fresh = deliveries.current.receive(camera.id, events);
-                if (fresh.some((event) => event.zone.notification_sound))
-                  ring = true;
-                dispatch({
-                  type: "receive",
-                  latest: events.map((event) => ({
-                    event,
-                    cameraName: camera.name || camera.id,
-                  })),
-                  fresh: fresh.map((event) => ({
-                    event,
-                    cameraName: camera.name || camera.id,
-                  })),
-                });
-              } catch {
-                failures++;
-              }
-            }
-          }),
-        );
+        for (
+          let offset = 0;
+          offset < selected.length && active && !signal.aborted;
+          offset++
+        ) {
+          const position = (start + offset) % selected.length;
+          const camera = selected[position];
+          // Advance before the request so a slow camera cannot monopolize every cycle.
+          nextCameraId = selected[(position + 1) % selected.length].id;
+          try {
+            const { events } = await request<{ events: IncidentEvent[] }>(
+              `/api/incidents/events?camera=${encodeURIComponent(camera.id)}&state=all`,
+              signal,
+            );
+            if (!active) return;
+            const fresh = deliveries.current.receive(camera.id, events);
+            if (fresh.some((event) => event.zone.notification_sound))
+              ring = true;
+            dispatch({
+              type: "receive",
+              latest: events.map((event) => ({
+                event,
+                cameraName: camera.name || camera.id,
+              })),
+              fresh: fresh.map((event) => ({
+                event,
+                cameraName: camera.name || camera.id,
+              })),
+            });
+          } catch {
+            failures++;
+          }
+        }
         if (active) {
           setError(
             failures ? "Some live alerts are unavailable. Retrying…" : "",

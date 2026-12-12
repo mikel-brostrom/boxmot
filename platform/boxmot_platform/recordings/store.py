@@ -10,6 +10,7 @@ import re
 import shutil
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 from uuid import uuid4
@@ -19,6 +20,8 @@ from boxmot_platform.engine.config.recordings import RecordingsConfig
 MANIFEST_MAX_BYTES = 4 * 1024 * 1024
 _ID = re.compile(r"[a-f0-9]{32}\Z")
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
+_FRAME_CATALOG_MAX_RECORDINGS = 16
+_FRAME_CATALOG_MAX_ENTRIES = 200000
 
 
 class RecordingConflict(RuntimeError):
@@ -94,6 +97,9 @@ class RecordingStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self._uploads = threading.BoundedSemaphore(4)
+        self._frame_lock = threading.Lock()
+        self._frame_catalogs: OrderedDict[str, tuple[tuple[int, ...], tuple[str, ...]]] = OrderedDict()
+        self._frame_catalog_entries = 0
 
     def _directory(self, identity: str) -> Path:
         if not isinstance(identity, str) or not _ID.fullmatch(identity):
@@ -353,19 +359,58 @@ class RecordingStore:
 
     def frame(self, identity: str, index: int) -> tuple[bytes, str]:
         """Read an original source image by its immutable zero-based frame index."""
-        with self.lock:
-            manifest = self.ready(identity)
-            if type(index) is not int or not 0 <= index < len(manifest["frames"]):
+        directory = self._directory(identity)
+        # Finalized files are immutable. Do not serialize playback behind uploads
+        # or reparse a potentially 100,000-frame manifest for every image.
+        with self._frame_lock:
+            manifest_path = directory / "manifest.json"
+            if not manifest_path.is_file():
+                raise RecordingConflict("Finish uploading the image sequence before using it as a camera.")
+            info = manifest_path.stat(follow_symlinks=False)
+            if manifest_path.is_symlink() or info.st_size > MANIFEST_MAX_BYTES:
+                raise ValueError("Invalid recording metadata.")
+            signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            cached = self._frame_catalogs.get(identity)
+            if cached is None or cached[0] != signature:
+                if cached is not None:
+                    self._frame_catalog_entries -= len(self._frame_catalogs.pop(identity)[1])
+                manifest = _read_json(manifest_path)
+                frames = manifest.get("frames")
+                if not isinstance(frames, list) or not 1 <= len(frames) <= self.config.max_frames:
+                    raise ValueError("Invalid recording frame catalog.")
+                if any(
+                    not isinstance(frame, dict) or not isinstance(frame.get("file"), str)
+                    or not re.fullmatch(r"[0-9]{6}\.(jpg|png)", frame["file"])
+                    for frame in frames
+                ):
+                    raise ValueError("Invalid recording frame path.")
+                filenames = tuple(frame["file"] for frame in frames)
+                while self._frame_catalogs and (
+                    len(self._frame_catalogs) >= _FRAME_CATALOG_MAX_RECORDINGS
+                    or self._frame_catalog_entries + len(filenames) > _FRAME_CATALOG_MAX_ENTRIES
+                ):
+                    self._frame_catalog_entries -= len(self._frame_catalogs.popitem(last=False)[1][1])
+                self._frame_catalogs[identity] = (signature, filenames)
+                self._frame_catalog_entries += len(filenames)
+            else:
+                filenames = cached[1]
+                self._frame_catalogs.move_to_end(identity)
+            if type(index) is not int or not 0 <= index < len(filenames):
                 raise KeyError("Unknown recording frame.")
-            filename = manifest["frames"][index]["file"]
-            if not isinstance(filename, str) or not re.fullmatch(r"[0-9]{6}\.(jpg|png)", filename):
-                raise ValueError("Invalid recording frame path.")
-            path = self._directory(identity) / filename
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > self.config.max_file_bytes:
-                raise ValueError("Recording frame is unavailable.")
-            return path.read_bytes(), "image/png" if path.suffix == ".png" else "image/jpeg"
+            path = directory / filenames[index]
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > self.config.max_file_bytes:
+            raise ValueError("Recording frame is unavailable.")
+        with path.open("rb") as stream:
+            data = stream.read(self.config.max_file_bytes + 1)
+        if len(data) > self.config.max_file_bytes:
+            raise ValueError("Recording frame is unavailable.")
+        return data, "image/png" if path.suffix == ".png" else "image/jpeg"
 
     def delete(self, identity: str) -> None:
         """Remove an upload or unused recording after the gateway checks references."""
         with self.lock:
             shutil.rmtree(self._directory(identity))
+            with self._frame_lock:
+                cached = self._frame_catalogs.pop(identity, None)
+                if cached is not None:
+                    self._frame_catalog_entries -= len(cached[1])

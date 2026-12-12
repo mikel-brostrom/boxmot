@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
 from boxmot_platform.attributes.database import ensure_schema
+from boxmot_platform.engine.cameras import store as registry_storage
 from boxmot_platform.engine.cameras.store import RegistryConflict, RegistryStore, _spec
 from boxmot_platform.engine.config.cameras import RegistryConfig
 
@@ -447,3 +449,91 @@ def test_process_recording_rejects_live_camera_without_mutation(registry):
     with pytest.raises(ValueError, match="Only recorded"):
         store.request("POST", path, {"action": "process", "revision": 1})
     assert store.request("GET", path)["camera"] == record
+
+
+def test_recording_reference_lookup_is_scoped_and_changes_immediately(registry):
+    """Frame access never depends on a stale cache of source authorization."""
+    create, db = registry
+    first, other = create(), create()
+    source = "a" * 32
+    assert not first.has_recording(source)
+    record = first.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id=source, source_secret=None,
+    ))["camera"]
+    assert first.has_recording(source)
+    assert not other.has_recording(source)
+    db.execute("DELETE FROM boxmot_attributes.camera_registry WHERE scope=%s AND id=%s",
+               (first.scope, record["id"]))
+    assert not first.has_recording(source)
+
+
+def test_recording_reader_reuses_one_read_only_connection_for_concurrent_requests(registry, monkeypatch):
+    """Parallel image requests share a reader without caching access decisions."""
+    create, db = registry
+    store = create()
+    source = "a" * 32
+    record = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id=source, source_secret=None,
+    ))["camera"]
+    opened = []
+    connect = registry_storage.connect
+
+    def open_connection(environment):
+        connection = connect(environment)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(registry_storage, "connect", open_connection)
+    barrier = Barrier(8)
+
+    def read(index):
+        barrier.wait(timeout=3)
+        return store.has_recording(source if index % 2 == 0 else "b" * 32)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert list(pool.map(read, range(16))) == [index % 2 == 0 for index in range(16)]
+    assert len(opened) == 1
+    connection = opened[0]
+    assert connection.execute("SHOW default_transaction_read_only").fetchone() == {
+        "default_transaction_read_only": "on",
+    }
+    db.execute("DELETE FROM boxmot_attributes.camera_registry WHERE scope=%s AND id=%s",
+               (store.scope, record["id"]))
+    assert not store.has_recording(source)
+    assert len(opened) == 1
+    store.close()
+    assert connection.closed
+    with pytest.raises(RuntimeError, match="closed"):
+        store.has_recording(source)
+    assert len(opened) == 1
+
+
+def test_failed_recording_reader_denies_request_and_reconnects_on_the_next_request(registry):
+    """A broken reader cannot turn a previous successful authorization into access."""
+    import psycopg
+
+    create, db = registry
+    store = create()
+    source = "a" * 32
+    store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id=source, source_secret=None,
+    ))
+    assert store.has_recording(source)
+    connection = store._recording_db
+    db.execute("SELECT pg_terminate_backend(%s)", (connection.info.backend_pid,))
+    with pytest.raises(psycopg.Error):
+        store.has_recording(source)
+    assert connection.closed and store._recording_db is None
+    assert store.has_recording(source)
+    assert store._recording_db is not connection
+
+
+def test_recording_reader_wait_is_bounded(registry):
+    """Requests reject a busy reader instead of occupying threads indefinitely."""
+    create, _ = registry
+    store = create()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with store._recording_lock:
+            future = pool.submit(store.has_recording, "a" * 32)
+            with pytest.raises(RegistryConflict, match="source access is busy"):
+                future.result(timeout=3)

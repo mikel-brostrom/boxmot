@@ -1221,7 +1221,10 @@ are separate from the existing retention budgets for generated evidence.
 4. Review counts and **Alerts** as usual. Processing handles every frame in order
    and uses recording time for dwell. Each run saves its frame-by-frame tracks,
    media timestamps and processing settings in PostgreSQL, including frames
-   with no detections. Source images stay on the recordings volume.
+   with no detections. Source images stay on the recordings volume. Progress bars
+   in **Cameras** and **Live view** show saved frames against the sequence total.
+   While processing, the detail view estimates throughput and remaining time from
+   observed progress; the FPS in `seqinfo.ini` does not limit processing speed.
 5. Open **Live view** to play saved results with matching tracking overlays. Select
    a run, play or pause, seek to a frame, step forward or backward, or change
    playback speed. Playback works after processing finishes and with the camera
@@ -1233,7 +1236,11 @@ are separate from the existing retention budgets for generated evidence.
    **Run again** explicitly requests the next run.
 
 Processing speed follows available compute; playback follows the recording's
-FPS and the chosen playback speed. Saved results are separate from sampled live
+FPS and the chosen playback speed. Playback buffers a bounded window of decoded
+frames before starting. If delivery falls behind, it pauses the playback clock
+and shows **Buffering** until it can resume. A busy browser may skip displayed
+frames to keep pace; frame stepping still exposes every saved result.
+Saved results are separate from sampled live
 preview history and alert evidence. The platform retains at most 20 runs and
 256 MiB of logical result data per camera, removing the oldest finished runs as
 needed. A run that exceeds this byte budget stops with its saved frames intact.

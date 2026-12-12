@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import io
+import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
 from boxmot_platform.engine.config.recordings import RecordingsConfig
+from boxmot_platform.recordings import store as recordings
 from boxmot_platform.recordings.store import RecordingConflict, RecordingStore
 from PIL import Image
 
@@ -261,3 +264,89 @@ def test_ids_and_symlink_directories_cannot_escape_storage(store, tmp_path):
 def test_recording_config_limits(field, value):
     with pytest.raises(ConfigurationError):
         replace(RecordingsConfig(), **{field: value})
+
+
+def test_frame_catalog_is_reused_and_invalidated_without_caching_image_bytes(store, monkeypatch):
+    """Repeated playback avoids full JSON parsing while still validating changed files."""
+    identity, images = create_upload(store)
+    for index, content in enumerate(images):
+        store.upload(identity, index, io.BytesIO(content), len(content))
+    store.complete(identity)
+    reads = []
+    read_json = recordings._read_json
+
+    def read(path):
+        reads.append(path)
+        return read_json(path)
+
+    monkeypatch.setattr(recordings, "_read_json", read)
+    assert store.frame(identity, 0) == (images[0], "image/jpeg")
+    assert store.frame(identity, 1) == (images[1], "image/jpeg")
+    assert len(reads) == 1
+    updated = encoded_image(size=(9, 6))
+    (store.root / identity / "000000.jpg").write_bytes(updated)
+    assert store.frame(identity, 0)[0] == updated
+    assert len(reads) == 1
+    manifest_path = store.root / identity / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["frames"][0]["file"] = "../outside.jpg"
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="frame path"):
+        store.frame(identity, 0)
+    assert len(reads) == 2
+    assert store._frame_catalog_entries == 0
+
+
+def test_frame_cache_preserves_symlink_and_deletion_checks(store):
+    identity, images = create_upload(store)
+    for index, content in enumerate(images):
+        store.upload(identity, index, io.BytesIO(content), len(content))
+    store.complete(identity)
+    store.frame(identity, 0)
+    directory = store.root / identity
+    (directory / "000000.jpg").unlink()
+    (directory / "000000.jpg").symlink_to(directory / "000001.jpg")
+    with pytest.raises(ValueError, match="unavailable"):
+        store.frame(identity, 0)
+    manifest_path = directory / "manifest.json"
+    manifest_path.rename(directory / "original.json")
+    manifest_path.symlink_to(directory / "original.json")
+    with pytest.raises(ValueError, match="metadata"):
+        store.frame(identity, 1)
+    store.delete(identity)
+    assert store._frame_catalog_entries == 0
+    with pytest.raises(KeyError):
+        store.frame(identity, 0)
+
+
+@pytest.mark.parametrize("limit", ["recordings", "entries"])
+def test_frame_catalog_cache_has_bounded_lru_eviction(store, monkeypatch, limit):
+    if limit == "recordings":
+        monkeypatch.setattr(recordings, "_FRAME_CATALOG_MAX_RECORDINGS", 1)
+    else:
+        monkeypatch.setattr(recordings, "_FRAME_CATALOG_MAX_ENTRIES", 3)
+    identities = []
+    for _ in range(2):
+        identity, images = create_upload(store)
+        for index, content in enumerate(images):
+            store.upload(identity, index, io.BytesIO(content), len(content))
+        store.complete(identity)
+        identities.append(identity)
+    for identity in identities:
+        assert store.frame(identity, 0)[0] == images[0]
+        assert list(store._frame_catalogs) == [identity]
+        assert store._frame_catalog_entries == 2
+    assert store.frame(identities[0], 1)[0] == images[1]
+    assert list(store._frame_catalogs) == [identities[0]]
+
+
+def test_recording_playback_is_not_blocked_by_an_unrelated_upload(store):
+    """A slow upload holds the mutation lock, but ready frames stay readable."""
+    identity, images = create_upload(store)
+    for index, content in enumerate(images):
+        store.upload(identity, index, io.BytesIO(content), len(content))
+    store.complete(identity)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with store.lock:
+            result = pool.submit(store.frame, identity, 0).result(timeout=2)
+    assert result == (images[0], "image/jpeg")

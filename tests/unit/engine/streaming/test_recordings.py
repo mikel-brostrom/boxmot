@@ -172,8 +172,11 @@ def test_completed_source_remains_ready_only_while_owned_and_supervised():
     assert not health.snapshot()["ready"]
 
 
-def test_runtime_processes_each_frame_using_media_time_and_stays_finished(monkeypatch, tmp_path):
-    """Slow inference, rule refreshes and persistence cannot skip recorded frames."""
+@pytest.mark.parametrize("processing_seconds_per_frame", [0, 10])
+def test_runtime_processes_each_frame_using_media_time_and_stays_finished(
+    monkeypatch, tmp_path, processing_seconds_per_frame,
+):
+    """Fast inference is unpaced; slow inference and persistence never skip frames."""
     recording(tmp_path)
     clock = [1000.0]
     processed, lifecycle, completions, events, progress = [], [], [], [], []
@@ -257,7 +260,7 @@ def test_runtime_processes_each_frame_using_media_time_and_stays_finished(monkey
 
         def step(self, frame):
             processed.append((frame.frame_index, frame.timestamp_s))
-            clock[0] += 10  # Real processing time differs substantially from source time.
+            clock[0] += processing_seconds_per_frame  # Processing need not match the one-FPS source.
             return None
 
     class Incidents:

@@ -83,7 +83,10 @@ Enable [recording uploads](../docs/integrations/kubernetes.md#upload-recorded-im
 to import image sequences or a complete MOT dataset folder. **Process recording**
 saves every frame's tracking results in PostgreSQL. **Live view** plays the saved
 results with overlays, seeking, frame stepping and speed controls, even after the
-worker stops. **Run again** creates a separate run. Source images remain on the
+worker stops. Progress bars show saved frames, with measured processing throughput
+and estimated remaining time. Processing runs as fast as available resources allow;
+source FPS controls timestamps and buffered playback. **Run again** creates a
+separate run. Source images remain on the
 recordings volume; saved results have independent per-camera retention limits.
 The optional [Calibration workspace](../docs/integrations/kubernetes.md#camera-calibration)
 adds manual floor mapping, imported lens parameters, validation and version activation

@@ -271,13 +271,11 @@ class MonitorGateway:
         """Serve source pixels only for a recorded camera in this viewer's scope."""
         if self._recordings is None or self._registry is None:
             raise KeyError("Recorded sources are unavailable.")
-        with self._recordings.lock:
-            if not any(
-                record.get("source_type") == "recording" and record.get("recording_id") == recording_id
-                for record in self._registry.list()
-            ):
-                raise KeyError("Unknown recorded camera source.")
-            return self._recordings.frame(recording_id, index)
+        # Recheck scope on every request, but allow independent image reads and
+        # uploads to proceed without a shared storage lock or full registry scan.
+        if not self._registry.has_recording(recording_id):
+            raise KeyError("Unknown recorded camera source.")
+        return self._recordings.frame(recording_id, index)
 
     def _live_status(self, camera: str) -> dict[str, Any]:
         """Discover tiles immediately while shared health/archive refreshes run asynchronously."""
