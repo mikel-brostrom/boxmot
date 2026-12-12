@@ -169,7 +169,13 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
         raise ValueError("Camera stream configuration must be a mapping.")
     profile["capture_backend"] = capture_backend
     if recorded:
-        profile.update(source_type="recording", recording_id=camera["recording_id"], recordings_root="/recordings")
+        generation = camera.get("processing_generation", 0)
+        if type(generation) is not int or generation < 0:
+            raise ValueError("Recording processing generation must be a nonnegative integer.")
+        profile.update(
+            source_type="recording", recording_id=camera["recording_id"], recordings_root="/recordings",
+            processing_generation=generation,
+        )
         # Recordings have no synchronized capture time or live transport.
         profile["association"] = {"enabled": False}
         profile["media"] = {"enabled": False}
@@ -189,6 +195,9 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
         })
     annotations = deployment["spec"]["template"]["metadata"].setdefault("annotations", {})
     annotations["checksum/config"] = digest
+    if recorded:
+        # A new processing request must replace even a healthy completed worker.
+        annotations["boxmot.io/processing-generation"] = str(generation)
     return [desired_resource(item, config.namespace, config.scope, camera_id) for item in manifests]
 
 

@@ -52,17 +52,22 @@ class MonitorGateway:
         incidents: IncidentMonitorConfig | None = None,
         incident_store: Any | None = None,
         recordings: RecordingsConfig | None = None,
+        recording_results: Any | None = None,
     ) -> None:
         registry = registry or RegistryConfig()
         recording_settings = recordings or RecordingsConfig()
         if recording_settings.enabled and not registry.enabled:
             raise ValueError("Folder uploads require the camera registry.")
         self._recordings_config = recording_settings
+        self._recording_results = recording_results
         self._recordings = None
         if recording_settings.enabled:
+            from boxmot_platform.recordings.results import RecordingResults
             from boxmot_platform.recordings.store import RecordingStore
 
             self._recordings = RecordingStore(recording_settings)
+            if self._recording_results is None:
+                self._recording_results = RecordingResults(database_url_env)
         if registry.enabled and cameras:
             raise ValueError("Registry cameras and deployment-managed cameras are mutually exclusive.")
         if not isinstance(cameras, dict) or (not cameras and not registry.enabled) or len(cameras) > 64:
@@ -230,6 +235,49 @@ class MonitorGateway:
                 self._recordings.delete(match[1])
             return {"deleted": True}
         raise KeyError("Unknown recording route.")
+
+    def recording_results_request(self, path: str) -> dict[str, Any]:
+        """Read saved tracking independently of a camera worker's availability."""
+        parsed = urlsplit(path)
+        if parsed.fragment or len(path) > 512:
+            raise ValueError("Invalid saved recording request.")
+        match = re.fullmatch(
+            r"/api/cameras/([a-z0-9-]+)/recording-runs(?:/([A-Za-z0-9_-]{1,128})/frames)?", parsed.path,
+        )
+        if match is None or self._recordings is None or self._recording_results is None:
+            raise KeyError("Saved recording results are unavailable.")
+        self._refresh_registry()
+        record = self._camera_records.get(match[1], {})
+        if record.get("source_type") != "recording":
+            raise KeyError("Unknown recorded camera.")
+        params = parse_qs(parsed.query, max_num_fields=2, keep_blank_values=True)
+        if any(key not in {"start", "limit"} or len(values) != 1 for key, values in params.items()):
+            raise ValueError("Invalid saved recording query.")
+        if match[2] is None:
+            if params:
+                raise ValueError("Run history does not accept query parameters.")
+            return self._recording_results.list(match[1], record["recording_id"])
+        if any(not re.fullmatch(r"[0-9]{1,6}", values[0]) for values in params.values()):
+            raise ValueError("Saved frame positions must be nonnegative integers.")
+        start, limit = int(params.get("start", ["0"])[0]), int(params.get("limit", ["120"])[0])
+        if not 0 <= start <= 100000 or not 1 <= limit <= 120:
+            raise ValueError("Read up to 120 frames from a valid recording position.")
+        return self._recording_results.frames(
+            match[1], record["recording_id"], match[2],
+            start=start, limit=limit,
+        )
+
+    def recording_frame(self, recording_id: str, index: int) -> tuple[bytes, str]:
+        """Serve source pixels only for a recorded camera in this viewer's scope."""
+        if self._recordings is None or self._registry is None:
+            raise KeyError("Recorded sources are unavailable.")
+        with self._recordings.lock:
+            if not any(
+                record.get("source_type") == "recording" and record.get("recording_id") == recording_id
+                for record in self._registry.list()
+            ):
+                raise KeyError("Unknown recorded camera source.")
+            return self._recordings.frame(recording_id, index)
 
     def _live_status(self, camera: str) -> dict[str, Any]:
         """Discover tiles immediately while shared health/archive refreshes run asynchronously."""
@@ -584,6 +632,8 @@ class MonitorGateway:
             self._registry.close()
         if self._incidents is not None:
             self._incidents.close()
+        if self._recording_results is not None:
+            self._recording_results.close()
 
 
 def create_server(
@@ -668,6 +718,11 @@ def create_server(
                     raise ValueError("Recordings do not accept query parameters.")
                 upload = re.fullmatch(r"/api/recordings/([a-f0-9]{32})/files/([0-9]{1,6})", parsed.path)
                 preview = re.fullmatch(r"/api/recordings/([a-f0-9]{32})/preview", parsed.path)
+                frame = re.fullmatch(r"/api/recordings/([a-f0-9]{32})/frames/([0-9]{1,6})", parsed.path)
+                if frame and method == "GET":
+                    data, content_type = gateway.recording_frame(frame[1], int(frame[2]))
+                    self.respond(200, data, content_type)
+                    return
                 if preview and method == "GET":
                     if gateway._recordings is None:
                         raise KeyError("Folder uploads are not enabled.")
@@ -818,6 +873,18 @@ def create_server(
                 return
             if path == "/api/recordings" or path.startswith("/api/recordings/"):
                 self.recording_response("GET")
+                return
+            if re.fullmatch(r"/api/cameras/[a-z0-9-]+/recording-runs(?:/.*)?", path):
+                try:
+                    response = gateway.recording_results_request(self.path)
+                    status = 200
+                except KeyError:
+                    status, response = 404, {"error": "Saved recording results are unavailable."}
+                except ValueError as exc:
+                    status, response = 400, {"error": str(exc)}
+                except Exception:
+                    status, response = 503, {"error": "Saved recording storage is unavailable."}
+                self.respond(status, json.dumps(response, allow_nan=False).encode(), "application/json")
                 return
             if path.startswith("/api/calibration/"):
                 self.management_response("GET")

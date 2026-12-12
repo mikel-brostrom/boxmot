@@ -24,6 +24,7 @@ class StreamConfig:
     source_url_env: str = "BOXMOT_CAMERA_URL"
     source_type: str = "network"
     recording_id: str = ""
+    processing_generation: int | None = None
     recordings_root: Path = Path("/recordings")
     database_url_env: str = "BOXMOT_ATTRIBUTES_DATABASE_URL"
     attributes: Any = "person-appearance-vllm-cpu"
@@ -89,6 +90,12 @@ class StreamConfig:
             raise ConfigurationError("capture_backend must be 'ffmpeg' or 'gstreamer'.")
         if self.source_type not in ("network", "recording"):
             raise ConfigurationError("source_type must be 'network' or 'recording'.")
+        if self.processing_generation is not None and (
+            type(self.processing_generation) is not int or self.processing_generation < 0
+        ):
+            raise ConfigurationError("processing_generation must be a nonnegative integer or null.")
+        if self.processing_generation is not None and self.source_type != "recording":
+            raise ConfigurationError("processing_generation requires source_type 'recording'.")
         if self.source_type == "recording":
             if not isinstance(self.recording_id, str) or not re.fullmatch(r"[a-f0-9]{32}", self.recording_id):
                 raise ConfigurationError("recording_id must identify an uploaded recording.")

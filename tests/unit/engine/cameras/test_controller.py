@@ -406,3 +406,24 @@ def test_runtime_binds_scope_and_acquires_leadership_once_across_poll_cycles(con
     assert sum("pg_try_advisory_lock" in query for query in queries) == 1
     assert len(statuses) == 2 and len(client.writes) == 5
     assert connection.closed and clients[0].closed
+
+
+def test_processing_generation_replaces_recorded_worker_but_name_edits_do_not(config, camera):
+    """Run again changes the pod template even when the previous worker is healthy."""
+    config = replace(config, recordings_claim="recorded-frames")
+    camera = {**camera, "source_type": "recording", "source_secret": None,
+              "recording_id": "a" * 32, "processing_generation": 1}
+
+    def pod(record):
+        manifests = render_camera(config, record)
+        return next(item for item in manifests if item["kind"] == "Deployment")["spec"]["template"]
+
+    first = pod(camera)
+    renamed = pod({**camera, "name": "Renamed recording", "revision": 2})
+    rerun = pod({**camera, "processing_generation": 2, "revision": 3})
+    assert renamed == first
+    assert rerun != first
+    assert rerun["metadata"]["annotations"]["boxmot.io/processing-generation"] == "2"
+    for invalid in (-1, True, "1"):
+        with pytest.raises(ValueError, match="generation"):
+            pod({**camera, "processing_generation": invalid})

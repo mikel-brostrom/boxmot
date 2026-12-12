@@ -343,7 +343,39 @@ ALTER TABLE boxmot_attributes.camera_registry
     );
 COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:9';
 """
-SCHEMA_VERSION = "boxmot_attributes:9"
+_RECORDING_RESULTS_UPGRADE_SQL = """
+ALTER TABLE boxmot_attributes.camera_registry
+    ADD COLUMN processing_generation BIGINT NOT NULL DEFAULT 0 CHECK (processing_generation >= 0);
+CREATE TABLE boxmot_attributes.recording_runs (
+    id TEXT PRIMARY KEY,
+    camera_id TEXT NOT NULL,
+    recording_id TEXT NOT NULL CHECK (recording_id ~ '^[a-f0-9]{32}$'),
+    state TEXT NOT NULL DEFAULT 'processing' CHECK (state IN ('processing','completed','interrupted','failed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    finished_at TIMESTAMPTZ,
+    frame_count INTEGER NOT NULL CHECK (frame_count BETWEEN 1 AND 100000),
+    processed_frames INTEGER NOT NULL DEFAULT 0 CHECK (processed_frames >= 0 AND processed_frames <= frame_count),
+    fps DOUBLE PRECISION NOT NULL CHECK (fps > 0 AND fps <= 240),
+    width INTEGER NOT NULL CHECK (width BETWEEN 1 AND 8192),
+    height INTEGER NOT NULL CHECK (height BETWEEN 1 AND 8192),
+    duration_s DOUBLE PRECISION NOT NULL CHECK (duration_s > 0),
+    settings JSONB NOT NULL,
+    result_bytes BIGINT NOT NULL DEFAULT 0 CHECK (result_bytes >= 0),
+    error TEXT
+);
+CREATE INDEX recording_runs_camera ON boxmot_attributes.recording_runs(camera_id,created_at DESC,id);
+CREATE TABLE boxmot_attributes.recording_frames (
+    run_id TEXT NOT NULL REFERENCES boxmot_attributes.recording_runs(id) ON DELETE CASCADE,
+    frame_index INTEGER NOT NULL CHECK (frame_index >= 0),
+    timestamp_s DOUBLE PRECISION NOT NULL CHECK (timestamp_s >= 0),
+    captured_at_unix_s DOUBLE PRECISION NOT NULL,
+    tracks JSONB NOT NULL,
+    size INTEGER NOT NULL CHECK (size >= 0),
+    PRIMARY KEY (run_id,frame_index)
+);
+COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:10';
+"""
+SCHEMA_VERSION = "boxmot_attributes:10"
 
 
 def lock_incidents(db: Any, camera_id: str) -> None:
@@ -485,6 +517,7 @@ def ensure_schema(connection: Any, *, upgrade: bool = False) -> None:
             connection.execute(_INCIDENTS_UPGRADE_SQL, prepare=False)
             connection.execute(_CAPTURE_BACKEND_UPGRADE_SQL, prepare=False)
             connection.execute(_RECORDINGS_UPGRADE_SQL, prepare=False)
+            connection.execute(_RECORDING_RESULTS_UPGRADE_SQL, prepare=False)
         elif upgrade and row["version"] in {
             _SCHEMA_VERSION,
             "boxmot_attributes:2",
@@ -494,6 +527,7 @@ def ensure_schema(connection: Any, *, upgrade: bool = False) -> None:
             "boxmot_attributes:6",
             "boxmot_attributes:7",
             "boxmot_attributes:8",
+            "boxmot_attributes:9",
         }:
             if row["version"] == _SCHEMA_VERSION:
                 connection.execute(_UPGRADE_SQL, prepare=False)
@@ -503,15 +537,20 @@ def ensure_schema(connection: Any, *, upgrade: bool = False) -> None:
                 connection.execute(_CALIBRATION_UPGRADE_SQL, prepare=False)
             if row["version"] not in {
                 "boxmot_attributes:5", "boxmot_attributes:6", "boxmot_attributes:7", "boxmot_attributes:8",
+                "boxmot_attributes:9",
             }:
                 connection.execute(_ASSOCIATION_UPGRADE_SQL, prepare=False)
-            if row["version"] not in {"boxmot_attributes:6", "boxmot_attributes:7", "boxmot_attributes:8"}:
+            if row["version"] not in {
+                "boxmot_attributes:6", "boxmot_attributes:7", "boxmot_attributes:8", "boxmot_attributes:9",
+            }:
                 connection.execute(_CAMERA_REGISTRY_UPGRADE_SQL, prepare=False)
-            if row["version"] not in {"boxmot_attributes:7", "boxmot_attributes:8"}:
+            if row["version"] not in {"boxmot_attributes:7", "boxmot_attributes:8", "boxmot_attributes:9"}:
                 connection.execute(_INCIDENTS_UPGRADE_SQL, prepare=False)
-            if row["version"] != "boxmot_attributes:8":
+            if row["version"] not in {"boxmot_attributes:8", "boxmot_attributes:9"}:
                 connection.execute(_CAPTURE_BACKEND_UPGRADE_SQL, prepare=False)
-            connection.execute(_RECORDINGS_UPGRADE_SQL, prepare=False)
+            if row["version"] != "boxmot_attributes:9":
+                connection.execute(_RECORDINGS_UPGRADE_SQL, prepare=False)
+            connection.execute(_RECORDING_RESULTS_UPGRADE_SQL, prepare=False)
         elif row["version"] != SCHEMA_VERSION:
             raise ConfigurationError(
                 "Attribute PostgreSQL schema version is unsupported. "

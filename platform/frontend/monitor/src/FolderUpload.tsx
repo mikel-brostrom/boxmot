@@ -372,8 +372,8 @@ export function FolderUpload({
         frames are uploaded; annotation files are ignored.
       </p>
       <p className="muted">
-        The platform saves a copy. Set up rules before starting the replay; each
-        frame is processed once, in filename order.
+        The platform saves a copy. Set up rules before processing; each frame is
+        processed once, in filename order.
       </p>
       {error && (
         <p className="notice error" role="alert">

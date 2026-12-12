@@ -161,7 +161,7 @@ function FeedCheck({ camera }: { camera: Camera }) {
           />
           <figcaption>
             {frame.timestamp_source === "recording_preview" ? (
-              "First recorded frame. Set up rules before starting replay."
+              "First recorded frame. Set up rules before processing."
             ) : (
               <>
                 Latest retained frame ·{" "}
@@ -187,12 +187,14 @@ export function Cameras({
   groups,
   refreshGroups,
   configureAnalytics,
+  playRecording,
   calibrate,
 }: {
   cameras: Camera[];
   groups: CameraGroup[];
   refreshGroups: () => void;
   configureAnalytics: (cameraId: string) => void;
+  playRecording: (cameraId: string) => void;
   calibrate: (id: string) => void;
 }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -334,6 +336,16 @@ export function Cameras({
     setEditing(camera);
     setDraft(cameraDraft(camera));
   }
+  async function processRecording(camera: RegisteredCamera) {
+    const result = await request<{ camera: RegisteredCamera }>(
+      `/api/registry/cameras/${encodeURIComponent(camera.id)}`,
+      { action: "process", revision: camera.revision },
+    );
+    keep(result.camera);
+    setNotice(
+      "Processing requested. A new result run will appear in Live view; previous runs remain available.",
+    );
+  }
   async function changeEnabled(camera: RegisteredCamera) {
     const result = await request<{ camera: RegisteredCamera }>(
       `/api/registry/cameras/${encodeURIComponent(camera.id)}`,
@@ -352,8 +364,8 @@ export function Cameras({
     setNotice(
       camera.source_type === "recording"
         ? result.camera.enabled
-          ? "Replay requested. Frames will be processed once, in recording order."
-          : "Replay stopped. Start replay to begin a new run from the first frame."
+          ? "Processing requested. Frames will be processed once, in recording order."
+          : "Processing stopped. Saved results remain available in Live view."
         : result.camera.enabled
           ? "Tracking requested. Watch the connection and preview while the camera starts."
           : "Tracking disabled. Retained history remains available under its retention policy.",
@@ -438,7 +450,7 @@ export function Cameras({
                         ? "Recording · Finished"
                         : camera.enabled
                           ? "Recording · Replay enabled"
-                          : "Recording · Ready to replay"
+                          : "Recording · Ready to process"
                       : "enabled" in camera
                         ? camera.enabled
                           ? "Tracking enabled"
@@ -467,8 +479,8 @@ export function Cameras({
                 setShowFolderUpload(false);
                 setNotice(
                   count === 1
-                    ? "Folder uploaded. Set up rules, then start replay. The recording is stopped until you are ready."
-                    : `Folder uploaded. ${count} recordings added. Set up rules, then start replay for each camera.`,
+                    ? "Folder uploaded. Set up rules, then process the recording. The recording is stopped until you are ready."
+                    : `Folder uploaded. ${count} recordings added. Set up rules, then process each recording.`,
                 );
               }}
             />
@@ -663,7 +675,7 @@ export function Cameras({
           {managed && record && !showFolderUpload && (
             <section className="cal-panel" aria-label="Camera workload">
               <h3>
-                {record.source_type === "recording" ? "Replay" : "Tracking"}
+                {record.source_type === "recording" ? "Processing" : "Tracking"}
               </h3>
               <p>
                 <strong>
@@ -699,21 +711,49 @@ export function Cameras({
               <button
                 className="button"
                 disabled={busy}
-                onClick={() => void perform(() => changeEnabled(record))}
+                onClick={() =>
+                  void perform(() =>
+                    record.source_type === "recording" &&
+                    (!record.enabled || selected?.status === "completed")
+                      ? processRecording(record)
+                      : changeEnabled(record),
+                  )
+                }
               >
                 {record.source_type === "recording"
-                  ? record.enabled
-                    ? "Stop replay"
-                    : "Start replay"
+                  ? selected?.status === "completed" && record.enabled
+                    ? "Run again"
+                    : record.enabled
+                      ? "Stop processing"
+                      : "Process recording"
                   : record.enabled
                     ? "Disable tracking"
                     : "Enable tracking"}
               </button>
+              {record.source_type === "recording" &&
+                record.enabled &&
+                selected?.status === "completed" && (
+                  <button
+                    className="button"
+                    disabled={busy}
+                    onClick={() => void perform(() => changeEnabled(record))}
+                  >
+                    Stop processing
+                  </button>
+                )}
+              {record.source_type === "recording" && (
+                <button
+                  className="button"
+                  onClick={() => playRecording(record.id)}
+                >
+                  Play saved results
+                </button>
+              )}
               {record.source_type === "recording" && (
                 <p className="muted">
                   {selected?.status === "completed"
-                    ? "Recording finished. Stop replay, then start it again to begin a new run."
-                    : "Set up rules before starting. Replay processes every frame and stops at the end; dwell uses the recording's frame rate."}
+                    ? "Processing finished. Play saved results in Live view, or run again to create a separate result set."
+                    : "Set up rules before processing. Every frame is saved with tracking results; dwell uses the recording's frame rate. Play results separately in Live view."}
                 </p>
               )}
             </section>

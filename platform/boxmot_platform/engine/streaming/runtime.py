@@ -9,7 +9,8 @@ import threading
 import time
 from collections import deque
 from contextlib import ExitStack, contextmanager
-from dataclasses import replace
+from dataclasses import asdict, is_dataclass, replace
+from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
@@ -27,6 +28,7 @@ from boxmot_platform.engine.streaming.capture import CaptureDisconnected, Networ
 from boxmot_platform.engine.streaming.health import HealthServer, StreamHealth
 from boxmot_platform.engine.streaming.outputs import AttributeEventWriter, RotatingJsonl, export_events, prune_outputs
 from boxmot_platform.engine.streaming.recordings import CaptureFinished, RecordingCapture
+from boxmot_platform.recordings.results import RecordingResults
 
 
 @contextmanager
@@ -58,6 +60,69 @@ def _wait(stop: threading.Event, lease: CameraLease, health: StreamHealth, secon
         lease.check()
         health.heartbeat = time.monotonic()
         stop.wait(min(0.1, max(0, until - time.monotonic())))
+
+
+def _recording_settings(args: Any, pipeline: Any) -> dict[str, Any]:
+    """Retain resolved inference settings without source URLs, credentials or paths."""
+    def safe_value(value: Any) -> Any:
+        if isinstance(value, (str, Path)):
+            # Model identifiers may be local paths or authenticated download URLs.
+            text = str(value)
+            return (urlsplit(text).path if "://" in text else text).rsplit("/", 1)[-1]
+        if isinstance(value, dict):
+            return {key: safe_value(item) for key, item in value.items()}
+        if isinstance(value, (tuple, list)):
+            return [safe_value(item) for item in value]
+        if value is None or type(value) in (bool, int, float):
+            return value
+        return None
+
+    fields = (
+        "detector", "tracker", "reid", "device", "half", "conf", "iou", "imgsz",
+        "classes", "geometry", "tracker_backend", "per_class", "variable_dt",
+    )
+    settings = {key: safe_value(getattr(args, key)) for key in fields if hasattr(args, key)}
+    config = getattr(getattr(pipeline, "tracker", None), "config", None)
+    if is_dataclass(config) and not isinstance(config, type):
+        settings["tracker_parameters"] = safe_value(asdict(config))
+    return settings
+
+
+@contextmanager
+def _recording_finalization(
+    journal: CameraJournal,
+    run_id: str | None,
+    *,
+    completed: bool,
+    failure: BaseException | None,
+) -> Iterator[None]:
+    """Publish completion after cleanup, preserving the original processing error."""
+    if run_id is None:
+        yield
+        return
+    try:
+        yield
+        with journal.transaction() as db:
+            RecordingResults.finish(
+                db,
+                run_id=run_id,
+                state="failed" if failure is not None else "completed" if completed else "interrupted",
+                error=f"Processing failed ({type(failure).__name__})." if failure is not None else None,
+            )
+    except BaseException as error:
+        try:
+            with journal.transaction() as db:
+                RecordingResults.finish(
+                    db, run_id=run_id, state="failed",
+                    error=f"Processing failed ({type(failure or error).__name__}).",
+                )
+        except Exception:
+            # A lost lease forbids writes. The reader reports an orphaned run as
+            # interrupted once the lease/session is no longer active.
+            LOGGER.warning("Could not finalize recording results after processing stopped.")
+        if failure is None:
+            raise
+        LOGGER.warning("Recording cleanup failed; preserving the original processing error.")
 
 
 def run_stream(config: StreamConfig) -> None:
@@ -152,13 +217,35 @@ def run_stream(config: StreamConfig) -> None:
             resources.callback(media.close)
         health.owned = True
         health.ownership_lost = lease.lost
+        if recorded and config.processing_generation is not None:
+            # A Kubernetes restart is not a new processing request. Retained
+            # results remain authoritative even after attribute history expires.
+            with journal.transaction() as db:
+                saved = RecordingResults.completed(
+                    db, camera_id=config.camera_id, recording_id=config.recording_id,
+                    processing_generation=config.processing_generation,
+                )
+            if saved is not None:
+                health.initialized = True
+                health.source_state = "completed"
+                health.frames = health.received_frames = saved["processed_frames"]
+                health.recording_position_s = (saved["processed_frames"] - 1) / saved["fps"]
+                try:
+                    while not stop.is_set():
+                        _wait(stop, lease, health, 0.5)
+                finally:
+                    recording_capture.close()
+                    health.stopping = True
+                    health.owned = False
+                return
         profiler = RuntimeProfiler()
         pipeline_options = {}
         if config.association.enabled and config.association.include_embeddings:
             from boxmot.pipelines.perception import PipelineOutputs
 
             pipeline_options["outputs"] = PipelineOutputs(embeddings=True)
-        pipeline = build_tracking_pipeline(config.tracking_args(), profiler=profiler, **pipeline_options)
+        tracking_args = config.tracking_args()
+        pipeline = build_tracking_pipeline(tracking_args, profiler=profiler, **pipeline_options)
         health.initialized = True
         delay = min(1.0, config.reconnect_max_s)
         last_maintenance = last_report = last_metrics = 0.0
@@ -196,6 +283,8 @@ def run_stream(config: StreamConfig) -> None:
                 previous_processed_at = None
                 healthy_since = time.monotonic()
                 finished = False
+                result_run_id = None
+                failure = None
                 try:
                     while not stop.is_set():
                         lease.check()
@@ -226,6 +315,22 @@ def run_stream(config: StreamConfig) -> None:
                             )
                             pipeline.attributes = enricher
                             pipeline.reset()
+                            if recorded:
+                                settings = _recording_settings(tracking_args, pipeline)
+                                if config.processing_generation is not None:
+                                    settings["processing_generation"] = config.processing_generation
+                                with journal.transaction() as db:
+                                    RecordingResults.begin(
+                                        db, run_id=enricher.run_id, camera_id=config.camera_id,
+                                        recording_id=config.recording_id,
+                                        manifest={
+                                            "frame_count": capture.frame_count, "fps": capture.fps,
+                                            "width": capture.width, "height": capture.height,
+                                            "duration_s": capture.duration_s,
+                                        },
+                                        settings=settings,
+                                    )
+                                result_run_id = enricher.run_id
                             directory = camera_directory / enricher.run_id
                             tracks = RotatingJsonl(
                                 directory,
@@ -296,6 +401,20 @@ def run_stream(config: StreamConfig) -> None:
                             # The DB fence in update precedes publication; session IDs
                             # distinguish any physical file writes by an obsolete owner.
                             persistence_started = time.monotonic()
+                            if recorded:
+                                result_tracks = _json_tracks(result, include_attributes=False)
+                                names = getattr(getattr(pipeline, "detector", None), "names", {})
+                                for row in result_tracks:
+                                    if isinstance(names, dict) and row["class_id"] in names:
+                                        row["class_name"] = str(names[row["class_id"]])
+                                # Synchronous fenced writes apply backpressure: no
+                                # recorded frame, including an empty one, is sampled.
+                                with journal.transaction() as db:
+                                    RecordingResults.append(
+                                        db, run_id=enricher.run_id, frame_index=frame.frame_index,
+                                        timestamp_s=frame.timestamp_s,
+                                        captured_at_unix_s=captured.captured_wall_time, tracks=result_tracks,
+                                    )
                             tracks.write(
                                 {
                                     "camera_id": config.camera_id,
@@ -410,37 +529,44 @@ def run_stream(config: StreamConfig) -> None:
                 except CaptureDisconnected:
                     health.reconnects += 1
                     LOGGER.warning(f"Camera {config.camera_id} disconnected; starting a new session after reconnect.")
+                except BaseException as error:
+                    failure = error
+                    raise
                 finally:
-                    health.connected = False
-                    if incidents is not None:
-                        if finished:
-                            incidents.finish()
-                        else:
-                            incidents.reset()
-                    health.observe_queue({"pending_batches": 0, "queued_crop_bytes": 0, "oldest_batch_age_s": 0.0})
-                    last_metrics = 0.0
-                    capture.close()
-                    # Cleanup also has a ceiling during ordinary reconnections.
-                    cleanup = threading.Timer(20, os._exit, args=(1,))
-                    cleanup.daemon = True
-                    cleanup.start()
-                    try:
-                        with ExitStack() as closing:
-                            if tracks is not None:
-                                closing.callback(tracks.close)
-                            if enricher is not None:
-                                enricher.close()
-                                pipeline.attributes = None
-                                if incidents is not None:
-                                    # Evidence writes require an active session fence.
-                                    flushed = incidents.flush(timeout=5.0)
-                                    if finished and not flushed:
-                                        raise RuntimeError("Recording evidence did not finish writing.")
-                                journal.end_session(enricher.run_id)
-                                # Bounded pages; later pages remain durable for replay.
-                                export_events(journal, replay, on_export=observe_event)
-                    finally:
-                        cleanup.cancel()
+                    with _recording_finalization(
+                        journal, result_run_id, completed=finished, failure=failure,
+                    ):
+                        health.connected = False
+                        if incidents is not None:
+                            if finished:
+                                incidents.finish()
+                            else:
+                                incidents.reset()
+                        health.observe_queue({"pending_batches": 0, "queued_crop_bytes": 0, "oldest_batch_age_s": 0.0})
+                        last_metrics = 0.0
+                        capture.close()
+                        # Cleanup also has a ceiling during ordinary reconnections.
+                        cleanup = threading.Timer(20, os._exit, args=(1,))
+                        cleanup.daemon = True
+                        cleanup.start()
+                        try:
+                            with ExitStack() as closing:
+                                if tracks is not None:
+                                    closing.callback(tracks.close)
+                                if enricher is not None:
+                                    enricher.close()
+                                    pipeline.attributes = None
+                                    if incidents is not None:
+                                        # Evidence writes require an active session fence.
+                                        flushed = incidents.flush(timeout=5.0)
+                                        if finished and not flushed:
+                                            raise RuntimeError("Recording evidence did not finish writing.")
+                                    journal.end_session(enricher.run_id)
+                                    # Bounded pages; later pages remain durable for replay.
+                                    export_events(journal, replay, on_export=observe_event)
+                        finally:
+                            cleanup.cancel()
+
                 if finished:
                     health.source_state = "completed"
                     while not stop.is_set():

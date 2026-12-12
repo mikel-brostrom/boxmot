@@ -194,7 +194,7 @@ environment until restarted; increment `secretRevision` in `environment.yaml`
 and run the Helm upgrade again. This is credential injection, not a database
 password-rotation procedure.
 
-An existing schema version 1–7 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
+An existing schema version 1–9 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
 before camera clients start. A new database initializes automatically. The
 PostgreSQL role must be able to create the `boxmot_attributes` schema and
 read/write its tables and sequences.
@@ -477,12 +477,14 @@ and credentials are not in the chart.
 
 ## Upgrade the schema and install
 
-Schema version 8 adds the per-camera capture backend and preserves FFmpeg for
+Schema version 10 adds saved recording runs, per-frame tracking results and
+explicit processing requests. Version 9 introduced uploaded recording sources.
+Version 8 added the per-camera capture backend and preserved FFmpeg for
 existing cameras. Version 7 introduced camera zones, dwell rules, incident
 snapshots and acknowledgement records; version 6 introduced camera registration,
 controller ownership and independent group modes. The additive
 upgrade preserves runs, outcomes, sampled frames/crops, calibration and registry records.
-New databases initialize automatically; existing version 1–7 databases
+New databases initialize automatically; existing version 1–9 databases
 need an explicit additive upgrade before updated clients start, even when
 incidents, registration and association are disabled. Existing groups retain overlapping mode
 and their saved calibration. Helm never runs
@@ -521,10 +523,10 @@ helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   --set dashboard.calibration.enabled=false --set dashboard.incidents.enabled=false \
   --set dashboard.enabled=false \
   --set association.enabled=false \
-  --set migration.enabled=true --set-string migration.id=v8-001
+  --set migration.enabled=true --set-string migration.id=v10-001
 kubectl -n boxmot-helm wait --for=condition=complete \
-  job/boxmot-db-upgrade-v8-001 --timeout=900s
-kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v8-001 > schema-upgrade.log
+  job/boxmot-db-upgrade-v10-001 --timeout=900s
+kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v10-001 > schema-upgrade.log
 helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml \
   --set migration.enabled=false --wait --timeout 30m
@@ -907,7 +909,7 @@ number waiting, while dwell alerts on an individual staying too long. Use the
 detector's vehicle class IDs for a loading or parking region. These rules
 measure observed presence in the drawn area.
 
-Upgrade existing databases to [schema version 8](#upgrade-the-schema-and-install)
+Upgrade existing databases to [schema version 10](#upgrade-the-schema-and-install)
 first. Layer the incident example onto your existing camera and image settings:
 
 ```bash
@@ -1214,16 +1216,31 @@ are separate from the existing retention budgets for generated evidence.
 3. Upload the selected sequences. They upload one at a time, each becoming a
    separate stopped camera. If an upload fails or you cancel, cameras already
    created remain available; retry the remaining sequences. Open **Rules** to
-   draw regions or crossing lines on a camera's first frame, then start its replay
-   in **Cameras**.
-4. Review counts and **Alerts** as usual. A run processes every frame in order,
-   uses recording time for dwell, and becomes **Finished** at the end. Stop and
-   start it to run it again with a fresh tracking session.
+   draw regions or crossing lines on a camera's first frame, then select
+   **Process recording** in **Cameras**.
+4. Review counts and **Alerts** as usual. Processing handles every frame in order
+   and uses recording time for dwell. Each run saves its frame-by-frame tracks,
+   media timestamps and processing settings in PostgreSQL, including frames
+   with no detections. Source images stay on the recordings volume.
+5. Open **Live view** to play saved results with matching tracking overlays. Select
+   a run, play or pause, seek to a frame, step forward or backward, or change
+   playback speed. Playback works after processing finishes and with the camera
+   stopped; it does not run inference again. A processing or interrupted run
+   exposes the frames already saved.
+6. Select **Run again** to process from the first frame in a new tracking session.
+   Earlier runs remain selectable until their retention limit is reached. A
+   completed registry-managed run is not repeated when its worker restarts;
+   **Run again** explicitly requests the next run.
 
-Processing speed follows available compute; this is not a real-time player.
-Pause, seeking and video-file upload are not provided. Recorded sources do not
-participate in live cross-camera association. Evidence remains subject to the
-platform's configured sampling and retention limits.
+Processing speed follows available compute; playback follows the recording's
+FPS and the chosen playback speed. Saved results are separate from sampled live
+preview history and alert evidence. The platform retains at most 20 runs and
+256 MiB of logical result data per camera, removing the oldest finished runs as
+needed. A run that exceeds this byte budget stops with its saved frames intact.
+Results created before this feature require a new processing run; existing
+JSONL files are not imported automatically. Video-file upload is not provided.
+Recorded sources do not participate in live cross-camera association. Alert
+evidence remains subject to its configured sampling and retention limits.
 
 Default upload limits are 10,000 frames, 16 MiB per file, 2 GiB per sequence,
 10 GiB total reserved source storage, and 64 recordings. Selecting a dataset
@@ -1252,7 +1269,7 @@ before importing. When using `persistence.existingClaim`, provision or expand
 that claim separately. Keep the appropriate access mode from the recordings
 overlay for your cluster.
 
-Existing installations must upgrade to database schema 9 with the documented
+Existing installations must upgrade to database schema 10 with the documented
 `stream-db upgrade` procedure before starting the new application version.
 Network-camera records, rules and evidence are retained by the upgrade.
 
@@ -1333,7 +1350,7 @@ tracking continues independently. The optional association service below consume
 active versions. Calibration does not synchronize camera clocks or estimate lens
 parameters from a ChArUco board.
 
-Upgrade existing databases to schema version 8 using the procedure above, and
+Upgrade existing databases to schema version 10 using the procedure above, and
 build an image containing the calibration UI and backend:
 
 ```bash

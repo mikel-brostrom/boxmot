@@ -349,11 +349,20 @@ class RecordingStore:
 
     def preview(self, identity: str) -> tuple[bytes, str]:
         """Read the first validated image for source setup before playback starts."""
+        return self.frame(identity, 0)
+
+    def frame(self, identity: str, index: int) -> tuple[bytes, str]:
+        """Read an original source image by its immutable zero-based frame index."""
         with self.lock:
             manifest = self.ready(identity)
-            path = self._directory(identity) / manifest["frames"][0]["file"]
+            if type(index) is not int or not 0 <= index < len(manifest["frames"]):
+                raise KeyError("Unknown recording frame.")
+            filename = manifest["frames"][index]["file"]
+            if not isinstance(filename, str) or not re.fullmatch(r"[0-9]{6}\.(jpg|png)", filename):
+                raise ValueError("Invalid recording frame path.")
+            path = self._directory(identity) / filename
             if path.is_symlink() or not path.is_file() or path.stat().st_size > self.config.max_file_bytes:
-                raise ValueError("Recording preview is unavailable.")
+                raise ValueError("Recording frame is unavailable.")
             return path.read_bytes(), "image/png" if path.suffix == ".png" else "image/jpeg"
 
     def delete(self, identity: str) -> None:

@@ -13,7 +13,8 @@ from boxmot_platform.engine.config.cameras import dns_label
 
 _LOCK_NAMESPACE = 1128352842
 _FIELDS = (
-    "id,name,location,source_type,source_secret,recording_id,capture_backend,enabled,revision,status,created_at,updated_at"
+    "id,name,location,source_type,source_secret,recording_id,capture_backend,enabled,"
+    "processing_generation,revision,status,created_at,updated_at"
 )
 _SPEC_FIELDS = frozenset({
     "id", "name", "location", "source_type", "source_secret", "recording_id", "capture_backend", "enabled", "revision",
@@ -230,6 +231,19 @@ class RegistryStore:
             raise ValueError("Updating a camera requires its current revision.")
         if revision != current["revision"]:
             raise RegistryConflict("Camera configuration changed; reload before saving.")
+        if body.get("action") == "process":
+            if set(body) != {"action", "revision"}:
+                raise ValueError("Processing a recording accepts only action and revision.")
+            if current["source_type"] != "recording":
+                raise ValueError("Only recorded cameras support processing runs.")
+            row = db.execute(
+                "UPDATE boxmot_attributes.camera_registry SET enabled=true,"
+                "processing_generation=processing_generation+1,revision=revision+1,"
+                "status=%s,updated_at=clock_timestamp() WHERE scope=%s AND id=%s "
+                f"RETURNING {_FIELDS}",
+                (_json(self._pending()), self.scope, current["id"]),
+            ).fetchone()
+            return _row(row)
         spec = _spec(body, current)
         if spec["recording_id"] != current["recording_id"]:
             raise RegistryConflict("Register a new source to use a different recording.")

@@ -61,6 +61,11 @@ def test_finalize_sorted_frames_persists_and_publishes_only_complete_sources(sto
     assert reopened.complete(identity) == result
     assert reopened.list() == [result]
     assert reopened.preview(identity) == (images[1], "image/jpeg")
+    assert reopened.frame(identity, 0) == (images[1], "image/jpeg")
+    assert reopened.frame(identity, 1) == (images[0], "image/jpeg")
+    for index in (-1, 2, True):
+        with pytest.raises(KeyError):
+            reopened.frame(identity, index)
     with pytest.raises(RecordingConflict, match="already ready"):
         store.upload(identity, 0, io.BytesIO(images[0]), len(images[0]))
 
@@ -78,6 +83,7 @@ def test_mot_metadata_selects_fps_and_validates_geometry(store, filename, sectio
         store.upload(identity, index, io.BytesIO(content), len(content))
     assert store.complete(identity)["fps"] == 14
     assert store.ready(identity)["frames"][1]["file"] == "000001.png"
+    assert store.frame(identity, 1) == (images[1], "image/png")
 
 
 def test_case_variant_metadata_sections_are_rejected_as_ambiguous(store):

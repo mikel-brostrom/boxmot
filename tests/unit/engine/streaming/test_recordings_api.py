@@ -158,6 +158,9 @@ def test_upload_camera_preview_and_reference_protection(api):
         ("POST", "/api/recordings/" + "a" * 32 + "/files/0", b"x"),
         ("POST", "/api/recordings/" + "a" * 32 + "/complete", {}),
         ("GET", "/api/recordings/" + "a" * 32 + "/preview", None),
+        ("GET", "/api/recordings/" + "a" * 32 + "/frames/0", None),
+        ("GET", "/api/cameras/mot17/recording-runs", None),
+        ("GET", "/api/cameras/mot17/recording-runs/run/frames", None),
         ("DELETE", "/api/recordings/" + "a" * 32, None),
     ],
 )
@@ -224,3 +227,70 @@ def test_completed_source_remains_completed_when_network_connection_is_closed(ap
     result = gateway._status("mot17")
     assert result["status"] == "completed"
     assert result["source_type"] == "recording" and result["recording_id"] == "a" * 32
+
+
+def test_original_frame_access_requires_a_scoped_registered_source(api):
+    request, gateway, registry, _auth = api
+    body, data = manifest_body()
+    identity = request("POST", "/api/recordings", body)[1]["recording"]["id"]
+    request("POST", f"/api/recordings/{identity}/files/0", data, {"Content-Type": "application/octet-stream"})
+    request("POST", f"/api/recordings/{identity}/complete", {})
+    frame_path = f"/api/recordings/{identity}/frames/0"
+    assert request("GET", frame_path)[0] == 404
+    registry.records.append({"id": "mot17", "source_type": "recording", "recording_id": identity})
+    assert request("GET", frame_path) == (200, data)
+    assert request("GET", f"/api/recordings/{identity}/frames/1")[0] == 404
+    assert request("GET", frame_path + "?path=../../../etc/passwd")[0] == 400
+    assert request("GET", "/api/recordings/" + "b" * 32 + "/frames/0")[0] == 404
+    registry.records[0]["source_type"] = "network"
+    assert request("GET", frame_path)[0] == 404
+    assert gateway._recordings.list()[0]["id"] == identity
+
+
+def test_saved_result_routes_are_scoped_bounded_and_do_not_contact_worker(api, monkeypatch):
+    request, gateway, registry, _auth = api
+    source, calls = "a" * 32, []
+
+    class Results:
+        def list(self, camera, recording):
+            calls.append((camera, recording))
+            return {"runs": [{"id": "run", "state": "completed", "processed_frames": 3}]}
+
+        def frames(self, camera, recording, run, *, start, limit):
+            calls.append((camera, recording, run, start, limit))
+            if run != "run":
+                raise KeyError("Unknown recording run")
+            return {"run": {"id": run, "state": "completed"}, "frames": [{"frame_index": start, "tracks": []}]}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(gateway, "_recording_results", Results())
+    monkeypatch.setattr(gateway, "fetch", lambda *_: pytest.fail("Playback must not contact a camera worker"))
+    registry.records.extend([
+        {"id": "mot17", "source_type": "recording", "recording_id": source},
+        {"id": "live", "source_type": "network", "recording_id": None},
+    ])
+    assert request("GET", "/api/cameras/mot17/recording-runs")[1]["runs"][0]["state"] == "completed"
+    path = "/api/cameras/mot17/recording-runs/run/frames"
+    assert request("GET", path + "?start=1&limit=2")[1]["frames"] == [{"frame_index": 1, "tracks": []}]
+    assert calls == [("mot17", source), ("mot17", source, "run", 1, 2)]
+    for query in ("start=-1", "start=100001", "limit=121", "limit=0", "start=", "start=1&start=2", "path=secret"):
+        assert request("GET", path + "?" + query)[0] == 400
+    assert request("GET", "/api/cameras/mot17/recording-runs?limit=1")[0] == 400
+    assert request("GET", "/api/cameras/mot17/recording-runs/unknown/frames")[0] == 404
+    for camera in ("missing", "live"):
+        assert request("GET", f"/api/cameras/{camera}/recording-runs")[0] == 404
+        assert request("GET", f"/api/cameras/{camera}/recording-runs/run/frames")[0] == 404
+
+
+def test_saved_result_storage_errors_are_sanitized(api, monkeypatch):
+    request, gateway, registry, _auth = api
+    registry.records.append({"id": "mot17", "source_type": "recording", "recording_id": "a" * 32})
+
+    def fail(*_args):
+        raise RuntimeError("postgresql://password@private-db")
+
+    monkeypatch.setattr(gateway._recording_results, "list", fail)
+    status, response = request("GET", "/api/cameras/mot17/recording-runs")
+    assert status == 503 and "password" not in str(response) and "private-db" not in str(response)

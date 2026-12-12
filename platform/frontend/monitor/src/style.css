@@ -2413,3 +2413,68 @@ td {
 .recording-settings .cal-fields {
   margin-top: 12px;
 }
+
+.recording-player {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.recording-run-heading,
+.recording-playback-controls,
+.recording-position {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.recording-player label {
+  display: flex;
+  flex-direction: row;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.recording-run-heading {
+  margin-bottom: 10px;
+}
+.recording-run-heading label {
+  flex: 1 1 220px;
+}
+.recording-run-heading select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+.recording-player select {
+  padding: 6px 28px 6px 8px;
+  max-width: 100%;
+}
+.recording-playback-controls {
+  justify-content: flex-start;
+}
+.recording-playback-controls select {
+  width: 82px;
+  min-width: 82px;
+}
+.recording-player input[type="range"] {
+  width: 100%;
+  margin: 12px 0 4px;
+}
+.recording-position {
+  font-size: 12px;
+  color: var(--muted);
+}
+.recording-player p {
+  margin: 8px 0;
+}
+.recording-run-settings {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.recording-run-settings pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 160px;
+  overflow: auto;
+}

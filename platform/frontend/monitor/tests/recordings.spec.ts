@@ -190,10 +190,17 @@ async function fixture(
       request.method() === "POST"
     ) {
       const body = request.postDataJSON();
-      expect(body.source_type).toBe("recording");
-      expect(body.recording_id).toBe("recording-1");
       const camera = state.cameras[0];
-      Object.assign(camera, body, { revision: camera.revision + 1 });
+      expect(body.revision).toBe(camera.revision);
+      if (body.action === "process") {
+        expect(body).toEqual({ action: "process", revision: camera.revision });
+        Object.assign(camera, { enabled: true, revision: camera.revision + 1 });
+        state.finished = false;
+      } else {
+        expect(body.source_type).toBe("recording");
+        expect(body.recording_id).toBe("recording-1");
+        Object.assign(camera, body, { revision: camera.revision + 1 });
+      }
       camera.status = {
         phase: camera.enabled ? "ready" : "disabled",
         message: "",
@@ -282,23 +289,27 @@ test("upload a MOT folder, configure rules from the first frame and run a finish
     await openWorkspace(page, "Cameras");
     await page.getByRole("button", { name: /MOT17-05 mot17-05/ }).click();
     await page
-      .getByRole("button", { name: "Start replay", exact: true })
+      .getByRole("button", { name: "Process recording", exact: true })
       .click();
     await expect(
-      page.getByRole("button", { name: "Stop replay", exact: true }),
+      page.getByRole("button", { name: "Stop processing", exact: true }),
     ).toBeVisible();
     expect(state.cameras[0].enabled).toBe(true);
     state.finished = true;
     await expect(
       page.getByRole("region", { name: "Camera workload" }),
     ).toContainText("Finished", { timeout: 6000 });
+    await page.getByRole("button", { name: "Run again", exact: true }).click();
+    expect(state.cameras[0].revision).toBe(3);
     await page
-      .getByRole("button", { name: "Stop replay", exact: true })
+      .getByRole("button", { name: "Play saved results", exact: true })
       .click();
-    await page
-      .getByRole("button", { name: "Start replay", exact: true })
-      .click();
-    expect(state.cameras[0].revision).toBe(4);
+    await expect(
+      page.getByRole("heading", { name: "Live view", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("region", { name: "mot17-05", exact: true }),
+    ).toBeVisible();
     expect(state.deleted).toEqual([]);
     expect(state.errors).toEqual([]);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -514,7 +525,7 @@ test("a full MOT dataset creates a stopped camera for every train and test seque
       .click();
     await expect(
       page.getByText(
-        "Folder uploaded. 3 recordings added. Set up rules, then start replay for each camera.",
+        "Folder uploaded. 3 recordings added. Set up rules, then process each recording.",
         { exact: true },
       ),
     ).toBeVisible();

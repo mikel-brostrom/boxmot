@@ -1490,9 +1490,9 @@ function ActivityWorkspace({
               <p className="cal-notice" role="status">
                 {selectedCamera.source_type === "recording" ? (
                   selectedCamera.status === "completed" ? (
-                    "Recording finished. Review results and alerts, or stop and start replay in Cameras for a new run."
+                    "Processing finished. Play saved results in Live view, or choose Run again in Cameras."
                   ) : (
-                    "Recording stopped. Set up rules using its preview, then start replay in Cameras."
+                    "Recording stopped. Set up rules using its preview, then process the recording in Cameras."
                   )
                 ) : (
                   <>

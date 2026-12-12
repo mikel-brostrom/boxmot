@@ -49,6 +49,7 @@ import type {
   AlertSummary,
 } from "./Notifications";
 import { CameraFeed } from "./CameraFeed";
+import { recordingTime } from "./recordingPlayback";
 import { retainFrame } from "./live";
 import { AssociationStatus, GlobalIdentity } from "./Association";
 import {
@@ -227,6 +228,8 @@ function CameraView({
   videoMode,
   controls,
   trackingFps,
+  statusText,
+  emptyText,
 }: {
   camera: Camera;
   frame: Frame | null;
@@ -241,41 +244,46 @@ function CameraView({
   videoMode: boolean;
   controls: React.ReactNode;
   trackingFps: number | null;
+  statusText?: string;
+  emptyText?: string;
 }) {
-  const historical = requestedAt !== null;
+  const recording = camera.source_type === "recording";
+  const historical = !recording && requestedAt !== null;
   const gap =
     frame &&
     requestedAt !== null &&
     requestedAt - frame.captured_at_unix_s >
       Math.max(5, 3 / (camera.archive?.fps || 1));
   const age = frame ? Date.now() / 1000 - frame.captured_at_unix_s : 0;
-  const state = paused
-    ? "Paused"
-    : !historical && camera.status === "completed"
-      ? "Finished"
-      : videoMode
-        ? "Live video"
-        : historical
-          ? gap
-            ? "Recording gap"
-            : "Playback"
-          : camera.status === "offline"
-            ? "Offline"
-            : failed
-              ? "Preview unavailable"
-              : camera.status === "live" &&
-                  frame &&
-                  age > Math.max(5, 3 / (camera.archive?.fps || 1))
-                ? "Preview delayed"
-                : camera.status === "live"
-                  ? camera.source_type === "recording"
-                    ? "Replaying"
-                    : "Live"
-                  : camera.status === "offline"
-                    ? "Offline"
-                    : camera.status === "connecting"
-                      ? "Connecting"
-                      : "Metadata stale";
+  const state =
+    statusText ||
+    (paused
+      ? "Paused"
+      : !historical && camera.status === "completed"
+        ? "Finished"
+        : videoMode
+          ? "Live video"
+          : historical
+            ? gap
+              ? "Recording gap"
+              : "Playback"
+            : camera.status === "offline"
+              ? "Offline"
+              : failed
+                ? "Preview unavailable"
+                : camera.status === "live" &&
+                    frame &&
+                    age > Math.max(5, 3 / (camera.archive?.fps || 1))
+                  ? "Preview delayed"
+                  : camera.status === "live"
+                    ? camera.source_type === "recording"
+                      ? "Replaying"
+                      : "Live"
+                    : camera.status === "offline"
+                      ? "Offline"
+                      : camera.status === "connecting"
+                        ? "Connecting"
+                        : "Metadata stale");
   return (
     <section
       className={`camera-card ${enlarged ? "expanded" : ""}`}
@@ -307,7 +315,11 @@ function CameraView({
           <svg
             viewBox={`0 0 ${frame.width} ${frame.height}`}
             role="group"
-            aria-label={`Tracked objects at ${timeLabel(frame.captured_at_unix_s)}`}
+            aria-label={
+              recording
+                ? `Tracked objects in frame ${frame.frame_index + 1}`
+                : `Tracked objects at ${timeLabel(frame.captured_at_unix_s)}`
+            }
           >
             <image
               href={frame.image}
@@ -362,39 +374,48 @@ function CameraView({
           <div className="camera-empty">
             <Icon name="camera" size={34} />
             <strong>
-              {historical
-                ? "No frame at this time"
-                : camera.archive
-                  ? camera.live?.enabled
-                    ? "Waiting for a tracked frame"
-                    : "Waiting for a sampled frame"
-                  : "Preview not available"}
+              {emptyText ||
+                (historical
+                  ? "No frame at this time"
+                  : camera.archive
+                    ? camera.live?.enabled
+                      ? "Waiting for a tracked frame"
+                      : "Waiting for a sampled frame"
+                    : "Preview not available")}
             </strong>
             <p>
-              {historical
-                ? "Choose a time within this camera’s retained history."
-                : camera.status === "offline"
-                  ? "The camera worker is not reachable."
-                  : camera.live?.enabled
-                    ? "Fresh frames appear when tracking starts."
-                    : "Frames appear here when the worker starts archiving."}
+              {recording
+                ? "Saved results stay available after processing stops."
+                : historical
+                  ? "Choose a time within this camera’s retained history."
+                  : camera.status === "offline"
+                    ? "The camera worker is not reachable."
+                    : camera.live?.enabled
+                      ? "Fresh frames appear when tracking starts."
+                      : "Frames appear here when the worker starts archiving."}
             </p>
           </div>
         )}
         {!videoMode && frame && (
           <span className="frame-stamp">
-            {timeLabel(frame.captured_at_unix_s)} · {frame.tracks.length}{" "}
-            objects
+            {recording
+              ? `Frame ${frame.frame_index + 1} · ${recordingTime(frame.timestamp_s)}`
+              : timeLabel(frame.captured_at_unix_s)}{" "}
+            · {frame.tracks.length} objects
           </span>
         )}
       </div>
       <footer>
         <span>
-          {videoMode
-            ? "Direct video"
-            : !historical && camera.live?.enabled && camera.status !== "offline"
-              ? `Up to ${camera.live.fps} FPS preview`
-              : `${camera.archive?.fps || "—"} FPS sampled`}
+          {recording
+            ? "Original frames · saved tracking results"
+            : videoMode
+              ? "Direct video"
+              : !historical &&
+                  camera.live?.enabled &&
+                  camera.status !== "offline"
+                ? `Up to ${camera.live.fps} FPS preview`
+                : `${camera.archive?.fps || "—"} FPS sampled`}
         </span>
         <span>
           {videoMode
@@ -406,7 +427,8 @@ function CameraView({
                 : "Awaiting evidence"}
         </span>
       </footer>
-      {!historical &&
+      {!recording &&
+        !historical &&
         (trackingFps !== null ||
           camera.health?.latencies_s?.receipt_to_result?.p95 != null) && (
           <div className="camera-telemetry">
@@ -728,6 +750,16 @@ function ObservationWorkspace({
       setHistory([]);
       return;
     }
+    if (
+      cameras.find((camera) => camera.id === selection.camera_id)
+        ?.source_type === "recording"
+    ) {
+      setHistory([]);
+      setHistoryError(
+        "Use the recording player to step through this run's saved frames.",
+      );
+      return;
+    }
     let active = true;
     const controller = new AbortController();
     setHistoryError("");
@@ -760,11 +792,13 @@ function ObservationWorkspace({
   }, [selectionId, historyRefresh]);
   const earliest = Math.min(
     ...scopedCameras
+      .filter((c) => c.source_type !== "recording")
       .map((c) => c.archive?.earliest)
       .filter((x): x is number => x != null),
   );
   const latest = Math.max(
     ...scopedCameras
+      .filter((c) => c.source_type !== "recording")
       .map((c) => c.archive?.latest)
       .filter((x): x is number => x != null),
   );
@@ -796,6 +830,13 @@ function ObservationWorkspace({
   }
   async function jump(row: EvidenceLocation) {
     if (!scopedIds.has(row.camera_id)) return;
+    if (
+      cameras.find((camera) => camera.id === row.camera_id)?.source_type ===
+      "recording"
+    ) {
+      setError("Use the recording player to choose a saved run and frame.");
+      return;
+    }
     evidenceRequest.current?.abort();
     const controller = new AbortController();
     evidenceRequest.current = controller;
@@ -877,13 +918,21 @@ function ObservationWorkspace({
   }
   const displayedFrames: Record<string, Frame | null> = Object.fromEntries(
     Object.entries(snapshots)
-      .filter(([id, value]) => scopedIds.has(id) && value.at === at)
+      .filter(
+        ([id, value]) =>
+          scopedIds.has(id) &&
+          (cameras.find((camera) => camera.id === id)?.source_type ===
+            "recording" ||
+            value.at === at),
+      )
       .map(([id, value]) => [id, value.frame]),
   );
   const selectedLive = selection ? displayedFrames[selection.camera_id] : null;
   const matching =
     selectedLive &&
-    (at === null || selectedLive.captured_at_unix_s <= at) &&
+    (selectedLive.timestamp_source === "recording_media" ||
+      at === null ||
+      selectedLive.captured_at_unix_s <= at) &&
     selection &&
     selectedLive.session_id === selection.session_id &&
     selectedLive.generation === selection.generation &&
@@ -892,7 +941,9 @@ function ObservationWorkspace({
     ? selectedLive
     : picked &&
         scopedIds.has(picked.camera_id) &&
-        (at === null || picked.captured_at_unix_s <= at)
+        (picked.timestamp_source === "recording_media" ||
+          at === null ||
+          picked.captured_at_unix_s <= at)
       ? picked
       : null;
   const rawSelectedTrack = selectedFrame?.tracks.find(
@@ -957,7 +1008,13 @@ function ObservationWorkspace({
         )
       : undefined;
   useEffect(() => {
-    if (!evidenceKey || loadedEvidence || !selectedFrame || !selection) {
+    if (
+      !evidenceKey ||
+      loadedEvidence ||
+      !selectedFrame ||
+      !selection ||
+      selectedFrame.timestamp_source === "recording_media"
+    ) {
       setSourceEvidence(null);
       return;
     }
@@ -999,7 +1056,14 @@ function ObservationWorkspace({
           samples,
         )
       : undefined);
-  const liveCount = scopedCameras.filter((c) => c.status === "live").length;
+  const networkCameras = scopedCameras.filter(
+    (camera) => camera.source_type !== "recording",
+  );
+  const recordingsOnly =
+    scopedCameras.length > 0 && networkCameras.length === 0;
+  const liveCount = networkCameras.filter(
+    (camera) => camera.status === "live",
+  ).length;
   const visibleCameras = expanded
     ? scopedCameras.filter((c) => c.id === expanded)
     : scopedCameras;
@@ -1090,6 +1154,13 @@ function ObservationWorkspace({
             groups={groups}
             refreshGroups={retryGroups}
             configureAnalytics={configureAnalytics}
+            playRecording={(id) => {
+              setScope("all");
+              setExpanded(id);
+              setAt(null);
+              setPlaying(false);
+              setWorkspace("monitor");
+            }}
             calibrate={(id) => {
               setScope(groupScope(id));
               setWorkspace("calibration");
@@ -1180,9 +1251,13 @@ function ObservationWorkspace({
                 <Icon name="camera" />
                 <span>
                   <strong>
-                    {loading ? "—" : `${liveCount} / ${scopedCameras.length}`}
+                    {loading
+                      ? "—"
+                      : recordingsOnly
+                        ? scopedCameras.length
+                        : `${liveCount} / ${networkCameras.length}`}
                   </strong>{" "}
-                  Cameras live
+                  {recordingsOnly ? "Recordings" : "Cameras live"}
                 </span>
               </div>
               <div>
@@ -1200,10 +1275,18 @@ function ObservationWorkspace({
               <div>
                 <Icon name="clock" />
                 <span>
-                  <strong>{at === null ? "Live" : timeLabel(at)}</strong>{" "}
-                  {at === null
-                    ? "Visible camera observations"
-                    : "Playback time"}
+                  <strong>
+                    {recordingsOnly
+                      ? "Saved results"
+                      : at === null
+                        ? "Live"
+                        : timeLabel(at)}
+                  </strong>{" "}
+                  {recordingsOnly
+                    ? "Each recording has its own player"
+                    : at === null
+                      ? "Visible camera observations"
+                      : "Playback time"}
                 </span>
               </div>
               <AssociationStatus
@@ -1328,9 +1411,13 @@ function ObservationWorkspace({
                       </h2>
                       <span>
                         Exact frame overlays ·{" "}
-                        {at === null
-                          ? "offscreen views pause"
-                          : "sampled playback"}
+                        {scopedCameras.every(
+                          (camera) => camera.source_type === "recording",
+                        )
+                          ? "saved recording results"
+                          : at === null
+                            ? "offscreen views pause"
+                            : "sampled playback"}
                       </span>
                     </div>
                     <div
@@ -1349,7 +1436,9 @@ function ObservationWorkspace({
                               camera={camera}
                               selected={selection}
                               choose={choose}
-                              requestedAt={at}
+                              requestedAt={
+                                camera.source_type === "recording" ? null : at
+                              }
                               enlarged={expanded === camera.id}
                               expand={() =>
                                 setExpanded(
@@ -1467,7 +1556,11 @@ function ObservationWorkspace({
                                   )}
                                 </div>
                               </td>
-                              <td className="mono">{timeLabel(row.seen)}</td>
+                              <td className="mono">
+                                {frame?.timestamp_source === "recording_media"
+                                  ? recordingTime(row.timestamp_s)
+                                  : timeLabel(row.seen)}
+                              </td>
                               <td>
                                 {selected && (
                                   <span className="selected-label">
@@ -1502,65 +1595,69 @@ function ObservationWorkspace({
                     </div>
                   )}
                 </section>
-                <section className="timeline">
-                  <div className="timeline-top">
-                    <span>
-                      <Icon name="clock" />
-                      <strong>Shared timeline</strong>
-                      <span className="tag">Sampled history</span>
-                    </span>
-                    <span>{at === null ? "LIVE" : timeLabel(at, true)}</span>
-                  </div>
-                  <div className="timeline-controls">
-                    <button
-                      className="icon-button"
-                      aria-label={
-                        playing ? "Pause playback" : "Play sampled history"
-                      }
-                      disabled={!hasHistory}
-                      onClick={() => {
-                        if (at === null) setAt(earliest);
-                        setPlaying(!playing);
-                      }}
-                    >
-                      <Icon name={playing ? "pause" : "play"} />
-                    </button>
-                    <input
-                      aria-label="Playback time"
-                      type="range"
-                      min={hasHistory ? earliest : 0}
-                      max={hasHistory ? latest : 1}
-                      step="0.1"
-                      disabled={!hasHistory}
-                      value={
-                        hasHistory
-                          ? Math.min(latest, Math.max(earliest, at ?? latest))
-                          : 0
-                      }
-                      onChange={(e) => {
-                        setAt(Number(e.target.value));
-                        setPlaying(false);
-                      }}
-                    />
-                    <button
-                      className={`live-pill ${at === null ? "active" : ""}`}
-                      onClick={() => {
-                        setAt(null);
-                        setPlaying(false);
-                      }}
-                    >
-                      Live
-                    </button>
-                  </div>
-                  <div className="timeline-labels">
-                    <span>{timeLabel(hasHistory ? earliest : null)}</span>
-                    <span>
-                      Frames use capture receipt time; cameras may have
-                      different delays.
-                    </span>
-                    <span>{timeLabel(hasHistory ? latest : null)}</span>
-                  </div>
-                </section>
+                {scopedCameras.some(
+                  (camera) => camera.source_type !== "recording",
+                ) && (
+                  <section className="timeline">
+                    <div className="timeline-top">
+                      <span>
+                        <Icon name="clock" />
+                        <strong>Shared timeline</strong>
+                        <span className="tag">Sampled history</span>
+                      </span>
+                      <span>{at === null ? "LIVE" : timeLabel(at, true)}</span>
+                    </div>
+                    <div className="timeline-controls">
+                      <button
+                        className="icon-button"
+                        aria-label={
+                          playing ? "Pause playback" : "Play sampled history"
+                        }
+                        disabled={!hasHistory}
+                        onClick={() => {
+                          if (at === null) setAt(earliest);
+                          setPlaying(!playing);
+                        }}
+                      >
+                        <Icon name={playing ? "pause" : "play"} />
+                      </button>
+                      <input
+                        aria-label="Playback time"
+                        type="range"
+                        min={hasHistory ? earliest : 0}
+                        max={hasHistory ? latest : 1}
+                        step="0.1"
+                        disabled={!hasHistory}
+                        value={
+                          hasHistory
+                            ? Math.min(latest, Math.max(earliest, at ?? latest))
+                            : 0
+                        }
+                        onChange={(e) => {
+                          setAt(Number(e.target.value));
+                          setPlaying(false);
+                        }}
+                      />
+                      <button
+                        className={`live-pill ${at === null ? "active" : ""}`}
+                        onClick={() => {
+                          setAt(null);
+                          setPlaying(false);
+                        }}
+                      >
+                        Live
+                      </button>
+                    </div>
+                    <div className="timeline-labels">
+                      <span>{timeLabel(hasHistory ? earliest : null)}</span>
+                      <span>
+                        Frames use capture receipt time; cameras may have
+                        different delays.
+                      </span>
+                      <span>{timeLabel(hasHistory ? latest : null)}</span>
+                    </div>
+                  </section>
+                )}
               </main>
               {selection && (
                 <aside className="inspector">
@@ -1589,9 +1686,14 @@ function ObservationWorkspace({
                         <Crop frame={selectedFrame} track={selectedTrack} />
                         <span className="evidence-label">
                           {selectedFrame.retained === false
-                            ? "Live observation · "
+                            ? selectedFrame.timestamp_source ===
+                              "recording_media"
+                              ? "Recorded observation · "
+                              : "Live observation · "
                             : "Observation · "}
-                          {timeLabel(selectedFrame.captured_at_unix_s)}
+                          {selectedFrame.timestamp_source === "recording_media"
+                            ? `Frame ${selectedFrame.frame_index + 1} · ${recordingTime(selectedFrame.timestamp_s)}`
+                            : timeLabel(selectedFrame.captured_at_unix_s)}
                         </span>
                       </div>
                       <div className="object-title">
@@ -1656,6 +1758,10 @@ function ObservationWorkspace({
                                 <button
                                   className="attribute-row"
                                   key={key}
+                                  disabled={
+                                    selectedFrame.timestamp_source ===
+                                    "recording_media"
+                                  }
                                   onClick={() => {
                                     setTab("history");
                                     setHistoryRefresh((v) => v + 1);
@@ -1698,6 +1804,10 @@ function ObservationWorkspace({
                                 {attributeEvidence ? (
                                   <button
                                     className="text-button"
+                                    disabled={
+                                      selectedFrame.timestamp_source ===
+                                      "recording_media"
+                                    }
                                     onClick={() => jump(attributeEvidence)}
                                   >
                                     View supporting frame

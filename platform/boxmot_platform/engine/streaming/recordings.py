@@ -44,6 +44,7 @@ class RecordingCapture:
         if self.width * self.height * 3 > max_frame_bytes:
             raise ConfigurationError("Recording frames exceed the configured max_frame_bytes budget.")
         self.frame_count = len(self.frames)
+        self.fps = float(manifest["fps"])
         self.duration_s = float(manifest["duration_s"])
         self.name = manifest["name"]
 

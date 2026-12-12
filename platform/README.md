@@ -79,6 +79,12 @@ groups need no calibration; stream credentials remain in Kubernetes Secrets.
 Select **FFmpeg** or **GStreamer** independently for each camera. The choice is
 saved in PostgreSQL; stop tracking before editing it. Both CLI images include
 the capture dependencies, and FFmpeg remains the default.
+Enable [recording uploads](../docs/integrations/kubernetes.md#upload-recorded-image-sequences)
+to import image sequences or a complete MOT dataset folder. **Process recording**
+saves every frame's tracking results in PostgreSQL. **Live view** plays the saved
+results with overlays, seeking, frame stepping and speed controls, even after the
+worker stops. **Run again** creates a separate run. Source images remain on the
+recordings volume; saved results have independent per-camera retention limits.
 The optional [Calibration workspace](../docs/integrations/kubernetes.md#camera-calibration)
 adds manual floor mapping, imported lens parameters, validation and version activation
 independently for each group of fixed cameras.
@@ -97,7 +103,7 @@ rule type and review status to filter its inbox. Live region counts, queue dwell
 statistics and a time-weighted activity heatmap use the same observed tracks.
 The [incident overlay](deploy/helm/examples/incidents.yaml)
 sets independent per-camera age, count and byte limits; existing databases need
-the explicit schema version 8 upgrade.
+the explicit schema upgrade (currently version 10).
 
 <table>
   <thead>

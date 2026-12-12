@@ -397,6 +397,7 @@ def test_recording_upgrade_preserves_network_camera_and_incident(attribute_datab
             "capture_backend": "ffmpeg",
             "source_type": "network",
             "recording_id": None,
+            "processing_generation": 0,
         }
         assert (
             db.execute("SELECT image FROM boxmot_attributes.incidents WHERE id='saved'").fetchone()["image"] == b"jpg"
@@ -411,3 +412,38 @@ def test_recording_upgrade_preserves_network_camera_and_incident(attribute_datab
         with pytest.raises(errors.CheckViolation), db.transaction():
             db.execute("UPDATE boxmot_attributes.camera_registry SET capture_backend='other' WHERE id='door'")
         raise Rollback
+
+
+def test_process_recording_is_atomic_and_repeated_runs_have_distinct_generations(registry):
+    """Starting another run changes workload identity without a stop/start race."""
+    create, _ = registry
+    store = create()
+    record = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id="a" * 32, source_secret=None,
+    ))["camera"]
+    path = "/api/registry/cameras/" + record["id"]
+    assert record["processing_generation"] == 0
+    first = store.request("POST", path, {"action": "process", "revision": 1})["camera"]
+    assert first["enabled"] and first["processing_generation"] == 1 and first["revision"] == 2
+    with pytest.raises(RegistryConflict, match="changed"):
+        store.request("POST", path, {"action": "process", "revision": 1})
+    second = store.request("POST", path, {"action": "process", "revision": 2})["camera"]
+    assert second["enabled"] and second["processing_generation"] == 2 and second["revision"] == 3
+    renamed = store.request("POST", path, {"name": "New label", "revision": 3})["camera"]
+    assert renamed["processing_generation"] == 2
+    stopped = store.request("POST", path, {"enabled": False, "revision": 4})["camera"]
+    assert not stopped["enabled"] and stopped["processing_generation"] == 2
+    with pytest.raises(ValueError, match="only action and revision"):
+        store.request("POST", path, {"action": "process", "revision": 5, "enabled": False})
+    assert store.request("GET", path)["camera"] == stopped
+
+
+def test_process_recording_rejects_live_camera_without_mutation(registry):
+    """The recording action cannot restart a live camera accidentally."""
+    create, _ = registry
+    store = create()
+    record = store.request("POST", "/api/registry/cameras", camera_body())["camera"]
+    path = "/api/registry/cameras/" + record["id"]
+    with pytest.raises(ValueError, match="Only recorded"):
+        store.request("POST", path, {"action": "process", "revision": 1})
+    assert store.request("GET", path)["camera"] == record

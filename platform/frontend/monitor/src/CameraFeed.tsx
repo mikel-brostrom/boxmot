@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { apiFetch } from "./auth.ts";
 import type { Camera, Frame } from "./domain";
+import { RecordingPlayer } from "./RecordingPlayer";
 import { connectWhep, fetchLiveFrame, releaseFrame } from "./live";
 
 export type FeedState = {
@@ -11,6 +12,8 @@ export type FeedState = {
   videoMode: boolean;
   controls: React.ReactNode;
   trackingFps: number | null;
+  statusText?: string;
+  emptyText?: string;
 };
 
 function LiveVideo({ endpoint }: { endpoint: string }) {
@@ -86,7 +89,7 @@ function LiveVideo({ endpoint }: { endpoint: string }) {
 }
 
 /** A camera owns its own request cadence, visibility, timeout and image lifetime. */
-export function CameraFeed({
+function NetworkCameraFeed({
   camera,
   at,
   onSnapshot,
@@ -293,5 +296,16 @@ export function CameraFeed({
           ) : null,
       })}
     </div>
+  );
+}
+
+/** Recorded sources use saved results, while network cameras retain live polling. */
+export function CameraFeed(props: Parameters<typeof NetworkCameraFeed>[0]) {
+  return props.camera.source_type === "recording" ? (
+    <RecordingPlayer camera={props.camera} onSnapshot={props.onSnapshot}>
+      {props.children}
+    </RecordingPlayer>
+  ) : (
+    <NetworkCameraFeed {...props} />
   );
 }

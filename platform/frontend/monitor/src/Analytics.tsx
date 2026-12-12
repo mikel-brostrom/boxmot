@@ -63,7 +63,7 @@ export function Analytics({
           {camera.status === "completed"
             ? "Recording finished. These are the last observed results."
             : camera.source_type === "recording" && camera.status === "offline"
-              ? "Start replay in Cameras to measure this recording."
+              ? "Process the recording in Cameras to measure this recording."
               : status === "waiting"
                 ? "Waiting for tracking to start."
                 : "Tracking is unavailable. Current counts are unknown."}
