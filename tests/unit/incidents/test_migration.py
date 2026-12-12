@@ -24,7 +24,7 @@ class SchemaConnection:
         return SimpleNamespace(fetchone=lambda: {"version": self.version} if self.version is not None else None)
 
 
-@pytest.mark.parametrize("version", [6, 7])
+@pytest.mark.parametrize("version", [6, 7, 8])
 def test_active_old_clients_are_rejected_without_running_migrations(version):
     db = SchemaConnection(f"boxmot_attributes:{version}")
     with pytest.raises(ConfigurationError, match="stream-db upgrade"):
@@ -42,17 +42,31 @@ def test_explicit_v6_upgrade_applies_incidents_then_capture_backend():
     assert "DROP " not in migrations[0] and "ALTER TABLE" not in migrations[0]
     assert "boxmot_attributes:7" in migrations[0]
     assert SCHEMA_VERSION in db.statements[-1]
-    assert "ADD COLUMN capture_backend" in db.statements[-1]
+    assert "ADD COLUMN capture_backend" in db.statements[-2]
+    assert "ADD COLUMN recording_id" in db.statements[-1]
 
 
-def test_explicit_v7_upgrade_only_adds_capture_backend():
+def test_explicit_v7_upgrade_adds_capture_backend_and_recorded_sources():
     db = SchemaConnection("boxmot_attributes:7")
     ensure_schema(db, upgrade=True)
     migrations = [sql for sql in db.statements if "COMMENT ON SCHEMA" in sql]
-    assert len(migrations) == 1
+    assert len(migrations) == 2
     assert "ADD COLUMN capture_backend TEXT NOT NULL DEFAULT 'ffmpeg'" in migrations[0]
     assert "CHECK (capture_backend IN ('ffmpeg','gstreamer'))" in migrations[0]
     assert "DROP " not in migrations[0] and "CREATE TABLE" not in migrations[0]
+    assert "ADD COLUMN recording_id" in migrations[1]
+    assert SCHEMA_VERSION in migrations[1]
+
+
+def test_explicit_v8_upgrade_only_adds_recorded_sources():
+    db = SchemaConnection("boxmot_attributes:8")
+    ensure_schema(db, upgrade=True)
+    migrations = [sql for sql in db.statements if "COMMENT ON SCHEMA" in sql]
+    assert len(migrations) == 1
+    assert "ALTER COLUMN source_secret DROP NOT NULL" in migrations[0]
+    assert "ADD COLUMN source_type TEXT NOT NULL DEFAULT 'network'" in migrations[0]
+    assert "ADD COLUMN recording_id" in migrations[0]
+    assert "CREATE TABLE" not in migrations[0]
     assert SCHEMA_VERSION in migrations[0]
 
 
@@ -61,7 +75,7 @@ def test_older_versions_apply_each_remaining_schema_upgrade(version):
     db = SchemaConnection(f"boxmot_attributes:{version}")
     ensure_schema(db, upgrade=True)
     migrations = [sql for sql in db.statements if "COMMENT ON SCHEMA" in sql]
-    assert len(migrations) == 8 - version
+    assert len(migrations) == 9 - version
     for next_version, sql in enumerate(migrations, start=version + 1):
         assert f"boxmot_attributes:{next_version}'" in sql
 

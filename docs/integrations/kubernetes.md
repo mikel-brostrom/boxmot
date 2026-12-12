@@ -1192,6 +1192,42 @@ must fit the same resource budget. The implementation preserves synchronous
 track-output durability and attribute transactions; this change does not weaken
 their guarantees to improve benchmark throughput.
 
+## Upload a recorded image sequence
+
+With camera registration enabled, add the `platform/deploy/helm/examples/recordings.yaml`
+overlay to enable **Cameras → Load folder**. This creates retained storage for
+uploaded sources. The example uses `ReadWriteOnce` for single-node Minikube;
+multi-node installations need shared `ReadWriteMany` storage accessible to the
+monitor and camera workers. Workers mount recordings read-only. Source uploads
+are separate from the existing retention budgets for generated evidence.
+
+1. Open **Cameras → Load folder** and choose one sequence folder, such as
+   `MOT17-04-FRCNN` containing `seqinfo.ini` and `img1/`, or a folder of JPEG/PNG
+   frames. Ground-truth and detection files are not uploaded. Select one sequence
+   at a time.
+2. Confirm its name and camera ID. MOT metadata supplies the original FPS;
+   otherwise enter the recording's frame rate.
+3. Upload the folder. The source is registered stopped. Open **Rules** to draw
+   regions or crossing lines on its first frame, then start the replay in **Cameras**.
+4. Review counts and **Alerts** as usual. A run processes every frame in order,
+   uses recording time for dwell, and becomes **Finished** at the end. Stop and
+   start it to run it again with a fresh tracking session.
+
+Processing speed follows available compute; this is not a real-time player.
+Pause, seeking and video-file upload are not provided. Recorded sources do not
+participate in live cross-camera association. Evidence remains subject to the
+platform's configured sampling and retention limits.
+
+Default upload limits are 10,000 frames, 16 MiB per file, 2 GiB per sequence,
+10 GiB total reserved source storage, and 64 recordings. Incomplete uploads count
+toward these limits and can be removed from the upload panel. A recording in use
+by a registered camera cannot be removed. Upload endpoints use the dashboard's
+existing optional OIDC authentication and same-origin write protection.
+
+Existing installations must upgrade to database schema 9 with the documented
+`stream-db upgrade` procedure before starting the new application version.
+Network-camera records, rules and evidence are retained by the upgrade.
+
 ## Register cameras in the platform
 
 The **Cameras** workspace separates registration, groups and calibration.

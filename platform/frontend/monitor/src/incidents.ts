@@ -67,8 +67,9 @@ export type IncidentEvent = {
   dwell_seconds: number;
   visit_dwell_seconds?: number | null;
   visit_last_seen_at_unix_s?: number | null;
-  visit_status?: "active" | "ended" | "interrupted" | null;
+  visit_status?: "active" | "ended" | "interrupted" | "completed" | null;
   timestamp_s: number;
+  timing_source?: "capture_monotonic" | "recording_media";
   frame_index: number;
   sample_id: string;
   width: number;
@@ -118,6 +119,8 @@ export function incidentVisitDescription(
       return `Observed count stayed ${condition} for ${duration}, then fell below the threshold.`;
     if (event.visit_status === "interrupted")
       return `Count ${condition} observed for ${duration} (tracking interrupted).`;
+    if (event.visit_status === "completed")
+      return `Count ${condition} observed for ${duration} (recording finished).`;
     if (nowUnixS - event.visit_last_seen_at_unix_s! > 15)
       return `Count ${condition} last observed for ${duration}.`;
     return `Observed count has stayed ${condition} for ${duration}.`;
@@ -129,6 +132,8 @@ export function incidentVisitDescription(
     return `${subject} was in the region for ${duration}.`;
   if (event.visit_status === "interrupted")
     return `${subject} observed in the region for ${duration} (tracking interrupted).`;
+  if (event.visit_status === "completed")
+    return `${subject} observed in the region for ${duration} (recording finished).`;
   if (nowUnixS - event.visit_last_seen_at_unix_s! > 15)
     return `${subject} last observed in the region for ${duration}.`;
   return `${subject} has been in the region for ${duration}.`;
@@ -141,7 +146,9 @@ function hasVisitProgress(event: IncidentEvent): boolean {
     event.visit_dwell_seconds >= 0 &&
     typeof event.visit_last_seen_at_unix_s === "number" &&
     Number.isFinite(event.visit_last_seen_at_unix_s) &&
-    ["active", "ended", "interrupted"].includes(event.visit_status || "")
+    ["active", "ended", "interrupted", "completed"].includes(
+      event.visit_status || "",
+    )
   );
 }
 
@@ -156,7 +163,7 @@ export function mergeIncidentProgress(
     ...event,
     acknowledged_at: update.acknowledged_at || event.acknowledged_at,
   };
-  if (event.visit_status === "ended" || event.visit_status === "interrupted")
+  if (["ended", "interrupted", "completed"].includes(event.visit_status || ""))
     return merged;
   if (
     hasVisitProgress(update) &&

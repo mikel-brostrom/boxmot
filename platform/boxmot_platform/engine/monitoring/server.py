@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +22,7 @@ from boxmot.utils.config import ConfigurationError
 from boxmot_platform.engine.config.cameras import RegistryConfig
 from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
 from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
+from boxmot_platform.engine.config.recordings import RecordingsConfig
 from boxmot_platform.engine.monitoring.auth import OIDCAuth
 from boxmot_platform.incidents.rules import INCIDENT_TYPES
 
@@ -49,8 +51,18 @@ class MonitorGateway:
         media: MediaConfig | None = None,
         incidents: IncidentMonitorConfig | None = None,
         incident_store: Any | None = None,
+        recordings: RecordingsConfig | None = None,
     ) -> None:
         registry = registry or RegistryConfig()
+        recording_settings = recordings or RecordingsConfig()
+        if recording_settings.enabled and not registry.enabled:
+            raise ValueError("Folder uploads require the camera registry.")
+        self._recordings_config = recording_settings
+        self._recordings = None
+        if recording_settings.enabled:
+            from boxmot_platform.recordings.store import RecordingStore
+
+            self._recordings = RecordingStore(recording_settings)
         if registry.enabled and cameras:
             raise ValueError("Registry cameras and deployment-managed cameras are mutually exclusive.")
         if not isinstance(cameras, dict) or (not cameras and not registry.enabled) or len(cameras) > 64:
@@ -172,10 +184,52 @@ class MonitorGateway:
                     "invalidated" if group["invalidated_reason"] is not None else "uncalibrated"
                 )
         elif re.fullmatch(r"/api/registry/cameras(?:/[a-z0-9-]+)?", parsed.path):
-            result = self._registry.request(method, parsed.path, payload)
+            with self._recordings.lock if self._recordings is not None else nullcontext():
+                if method == "POST":
+                    camera_id = parsed.path.removeprefix("/api/registry/cameras/")
+                    desired = {**self._camera_records.get(camera_id, {}), **(payload or {})}
+                    if desired.get("source_type") == "recording":
+                        if self._recordings is None:
+                            raise ValueError("Recorded sources are not enabled for this installation.")
+                        self._recordings.ready(desired.get("recording_id"))
+                result = self._registry.request(method, parsed.path, payload)
         else:
             raise KeyError("Unknown camera management route.")
         return result
+
+    def recording_request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Manage persisted uploads while protecting camera source references."""
+        from boxmot_platform.recordings.store import RecordingConflict
+
+        parsed = urlsplit(path)
+        if parsed.query or parsed.fragment or len(path) > 256:
+            raise ValueError("Recordings do not accept query parameters.")
+        if method == "GET" and parsed.path == "/api/recordings/status":
+            return {key: value for key, value in asdict(self._recordings_config).items() if key != "root"}
+        if self._recordings is None:
+            raise KeyError("Folder uploads are not enabled.")
+        if parsed.path == "/api/recordings":
+            if method == "GET":
+                with self._recordings.lock:
+                    referenced = {record.get("recording_id") for record in self._registry.list()}
+                    return {"recordings": [
+                        {**recording, "referenced": recording["id"] in referenced}
+                        for recording in self._recordings.list()
+                    ]}
+            if method == "POST":
+                return {"recording": self._recordings.create(payload or {})}
+        match = re.fullmatch(r"/api/recordings/([a-f0-9]{32})(/complete)?", parsed.path)
+        if match and method == "POST" and match[2]:
+            if payload:
+                raise ValueError("Completing an upload accepts an empty JSON object.")
+            return {"recording": self._recordings.complete(match[1])}
+        if match and method == "DELETE" and not match[2]:
+            with self._recordings.lock:
+                if any(record.get("recording_id") == match[1] for record in self._registry.list()):
+                    raise RecordingConflict("A registered camera references this recording; it cannot be deleted.")
+                self._recordings.delete(match[1])
+            return {"deleted": True}
+        raise KeyError("Unknown recording route.")
 
     def _live_status(self, camera: str) -> dict[str, Any]:
         """Discover tiles immediately while shared health/archive refreshes run asynchronously."""
@@ -199,6 +253,7 @@ class MonitorGateway:
             if camera in self._camera_records:
                 record = self._camera_records[camera]
                 result.update({key: record[key] for key in ("name", "location", "enabled", "revision")})
+                result.update(source_type=record.get("source_type", "network"), recording_id=record.get("recording_id"))
                 result["provisioning"] = record["status"]
                 if not record["enabled"]:
                     result["status"] = "offline"
@@ -353,6 +408,8 @@ class MonitorGateway:
             status = "live" if health.get("ready") else "connecting" if not health.get("initialized") else "stale"
             if health.get("initialized") and not health.get("connected"):
                 status = "offline"
+            if health.get("source_state") == "completed":
+                status = "completed"
         result = {"id": camera, "status": status, "health": health, "archive": archive}
         policy = self._live_config
         if health is not None and policy.enabled:
@@ -371,6 +428,7 @@ class MonitorGateway:
         if camera in self._camera_records:
             record = self._camera_records[camera]
             result.update({key: record[key] for key in ("name", "location", "enabled", "revision")})
+            result.update(source_type=record.get("source_type", "network"), recording_id=record.get("recording_id"))
             result["provisioning"] = record["status"]
         return result
 
@@ -498,7 +556,21 @@ class MonitorGateway:
             }
         match = re.fullmatch(r"/api/cameras/([a-z0-9-]+)/(frame|search|crops)", parsed.path)
         if match:
-            return self.evidence(match[1], match[2], parsed.query)
+            result = self.evidence(match[1], match[2], parsed.query)
+            record = self._camera_records.get(match[1], {})
+            if (
+                match[2] == "frame" and not parsed.query and not result.get("frame")
+                and record.get("source_type") == "recording" and self._recordings is not None
+            ):
+                manifest = self._recordings.ready(record["recording_id"])
+                result = {"frame": {
+                    "id": f"recording-{manifest['id']}", "camera_id": match[1], "session_id": "",
+                    "generation": 0, "frame_index": 0, "sample_id": "", "timestamp_s": 0,
+                    "captured_at_unix_s": manifest["created_at_unix_s"], "timestamp_source": "recording_preview",
+                    "width": manifest["width"], "height": manifest["height"], "tracks": [], "retained": False,
+                    "image": f"/api/recordings/{manifest['id']}/preview",
+                }}
+            return result
         raise ValueError("Unknown endpoint.")
 
     def close(self) -> None:
@@ -545,6 +617,7 @@ def create_server(
             from boxmot_platform.engine.calibration.site_store import CalibrationConflict
             from boxmot_platform.engine.cameras.store import RegistryConflict
             from boxmot_platform.engine.incidents.store import IncidentConflict
+            from boxmot_platform.recordings.store import RecordingConflict
 
             status, payload = 200, None
             label = "Incidents" if incidents else "Camera management" if registry else "Calibration"
@@ -575,7 +648,7 @@ def create_server(
                 response = dispatch(method, self.path, payload)
             except KeyError:
                 status, response = 404, {"error": f"{label} or selected resource was not found."}
-            except (CalibrationConflict, RegistryConflict, IncidentConflict) as exc:
+            except (CalibrationConflict, RegistryConflict, IncidentConflict, RecordingConflict) as exc:
                 status, response = 409, {"error": str(exc)}
             except ConfigurationError:
                 status, response = 503, {"error": f"{label} storage or processing is unavailable."}
@@ -583,6 +656,62 @@ def create_server(
                 status, response = 400, {"error": str(exc)}
             except Exception:
                 status, response = 503, {"error": f"{label} storage or processing is unavailable."}
+            self.respond(status, json.dumps(response, allow_nan=False).encode(), "application/json")
+
+        def recording_response(self, method: str) -> None:
+            """Receive bounded file streams separately from JSON management metadata."""
+            from boxmot_platform.recordings.store import MANIFEST_MAX_BYTES, RecordingConflict
+
+            try:
+                parsed = urlsplit(self.path)
+                if parsed.query or parsed.fragment:
+                    raise ValueError("Recordings do not accept query parameters.")
+                upload = re.fullmatch(r"/api/recordings/([a-f0-9]{32})/files/([0-9]{1,6})", parsed.path)
+                preview = re.fullmatch(r"/api/recordings/([a-f0-9]{32})/preview", parsed.path)
+                if preview and method == "GET":
+                    if gateway._recordings is None:
+                        raise KeyError("Folder uploads are not enabled.")
+                    data, content_type = gateway._recordings.preview(preview[1])
+                    self.respond(200, data, content_type)
+                    return
+                payload = None
+                if method == "POST":
+                    if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                        raise ValueError("Send one bounded Content-Length without chunked transfer encoding.")
+                    length = int(self.headers.get("Content-Length", "0"))
+                    content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip()
+                    self.connection.settimeout(30)
+                    if upload:
+                        if gateway._recordings is None:
+                            raise KeyError("Folder uploads are not enabled.")
+                        if content_type != "application/octet-stream":
+                            raise ValueError("Upload file bytes as application/octet-stream.")
+                        response = {
+                            "recording": gateway._recordings.upload(upload[1], int(upload[2]), self.rfile, length)
+                        }
+                        self.respond(200, json.dumps(response, allow_nan=False).encode(), "application/json")
+                        return
+                    if content_type != "application/json" or not 1 <= length <= MANIFEST_MAX_BYTES:
+                        raise ValueError("Send a JSON upload manifest of at most 4 MiB.")
+                    raw = self.rfile.read(length)
+                    if len(raw) != length:
+                        raise ValueError("Incomplete upload request.")
+                    try:
+                        payload = json.loads(raw)
+                    except (ValueError, UnicodeError, RecursionError):
+                        raise ValueError("Invalid upload JSON.") from None
+                    if not isinstance(payload, dict):
+                        raise ValueError("Upload metadata must be a JSON object.")
+                response = gateway.recording_request(method, self.path, payload)
+                status = 200
+            except KeyError:
+                status, response = 404, {"error": "Recording or upload is unavailable."}
+            except RecordingConflict as exc:
+                status, response = 409, {"error": str(exc)}
+            except ValueError as exc:
+                status, response = 400, {"error": str(exc)}
+            except Exception:
+                status, response = 503, {"error": "Recording storage is unavailable."}
             self.respond(status, json.dumps(response, allow_nan=False).encode(), "application/json")
 
         def do_POST(self) -> None:
@@ -598,7 +727,9 @@ def create_server(
                     gateway._media.revoke_owner(binding[0])
                 self.respond(204, b"", "application/json", headers)
                 return
-            if re.fullmatch(r"/api/cameras/[a-z0-9-]+/whep", path):
+            if path == "/api/recordings" or path.startswith("/api/recordings/"):
+                self.recording_response("POST")
+            elif re.fullmatch(r"/api/cameras/[a-z0-9-]+/whep", path):
                 self.media_response("POST")
             elif path.startswith("/api/calibration/"):
                 self.management_response("POST")
@@ -612,7 +743,10 @@ def create_server(
         def do_DELETE(self) -> None:
             """Release a browser's opaque, scoped media session."""
             if self.authorized("DELETE"):
-                self.media_response("DELETE")
+                if urlsplit(self.path).path.startswith("/api/recordings/"):
+                    self.recording_response("DELETE")
+                else:
+                    self.media_response("DELETE")
 
         def media_response(self, method: str) -> None:
             """Proxy bounded SDP only to the administrator-configured relay."""
@@ -681,6 +815,9 @@ def create_server(
                 self.auth_redirect(location, headers)
                 return
             if path.startswith("/api/") and not self.authorized("GET"):
+                return
+            if path == "/api/recordings" or path.startswith("/api/recordings/"):
+                self.recording_response("GET")
                 return
             if path.startswith("/api/calibration/"):
                 self.management_response("GET")

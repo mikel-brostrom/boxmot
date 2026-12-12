@@ -426,6 +426,14 @@ function IncidentEvidence({
           <dt>Triggered</dt>
           <dd>{timeLabel(event.captured_at_unix_s, true)}</dd>
         </div>
+        {event.timing_source === "recording_media" && (
+          <div>
+            <dt>Recording position</dt>
+            <dd>
+              {dwellDuration(event.timestamp_s)} · frame {event.frame_index + 1}
+            </dd>
+          </div>
+        )}
         <div>
           <dt>Rule threshold</dt>
           <dd>
@@ -1127,7 +1135,9 @@ function CameraActivity({
                   </button>
                   {frame && (
                     <small className="cal-hint">
-                      {timeLabel(frame.captured_at_unix_s, true)}
+                      {frame.timestamp_source === "recording_preview"
+                        ? "First recorded frame · ready for rules"
+                        : timeLabel(frame.captured_at_unix_s, true)}
                     </small>
                   )}
                 </div>
@@ -1478,9 +1488,19 @@ function ActivityWorkspace({
             selectedCamera?.status !== "live" &&
             selectedCamera && (
               <p className="cal-notice" role="status">
-                This camera is {selectedCamera.status}. You can set up rules
-                with its last saved image. Live results resume when tracking
-                starts.
+                {selectedCamera.source_type === "recording" ? (
+                  selectedCamera.status === "completed" ? (
+                    "Recording finished. Review results and alerts, or stop and start replay in Cameras for a new run."
+                  ) : (
+                    "Recording stopped. Set up rules using its preview, then start replay in Cameras."
+                  )
+                ) : (
+                  <>
+                    This camera is {selectedCamera.status}. You can set up rules
+                    with its last saved image. Live results resume when tracking
+                    starts.
+                  </>
+                )}
               </p>
             )}
           {selectedCamera?.health &&

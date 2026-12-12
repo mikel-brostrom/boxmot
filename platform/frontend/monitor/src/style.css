@@ -2354,3 +2354,16 @@ td {
 .work-area.without-inspector {
   grid-template-columns: minmax(0, 1fr);
 }
+
+.folder-upload form {
+  display: grid;
+  gap: 16px;
+}
+.folder-upload input[type="file"] {
+  width: 100%;
+  min-width: 0;
+}
+.folder-upload progress {
+  width: 100%;
+  accent-color: var(--accent);
+}

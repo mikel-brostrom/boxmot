@@ -1,4 +1,4 @@
-"""Supervise one network camera with fresh sessions and fenced attribute output."""
+"""Supervise one camera or recording with fenced tracking and attribute output."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from boxmot_platform.engine.config.streams import StreamConfig
 from boxmot_platform.engine.streaming.capture import CaptureDisconnected, NetworkCapture, validate_capture_backend
 from boxmot_platform.engine.streaming.health import HealthServer, StreamHealth
 from boxmot_platform.engine.streaming.outputs import AttributeEventWriter, RotatingJsonl, export_events, prune_outputs
+from boxmot_platform.engine.streaming.recordings import CaptureFinished, RecordingCapture
 
 
 @contextmanager
@@ -61,20 +62,33 @@ def _wait(stop: threading.Event, lease: CameraLease, health: StreamHealth, secon
 
 def run_stream(config: StreamConfig) -> None:
     """Own model setup, capture recovery, metadata, and bounded shutdown."""
-    validate_capture_backend(config.capture_backend)
-    url = os.environ.get(config.source_url_env, "").strip()
-    try:
-        parts = urlsplit(url)
-        valid = parts.scheme in {"rtsp", "rtsps", "http", "https", "rtmp", "udp", "tcp"} and bool(parts.netloc)
-    except ValueError:
-        valid = False
-    if not valid:
-        raise ConfigurationError(f"{config.source_url_env} must contain a network camera URL.")
+    recorded = config.source_type == "recording"
+    recording_capture = None
+    url = ""
+    if recorded:
+        recording_capture = RecordingCapture(
+            config.recordings_root, config.recording_id, max_frame_bytes=config.max_frame_bytes
+        )
+    else:
+        validate_capture_backend(config.capture_backend)
+        url = os.environ.get(config.source_url_env, "").strip()
+        try:
+            parts = urlsplit(url)
+            valid = parts.scheme in {"rtsp", "rtsps", "http", "https", "rtmp", "udp", "tcp"} and bool(parts.netloc)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ConfigurationError(f"{config.source_url_env} must contain a network camera URL.")
     attributes = resolve_attribute_config(config.attributes)
     if config.attributes_host is not None:
         attributes = replace(attributes, host=config.attributes_host)
     stop = threading.Event()
     health = StreamHealth(config.ready_timeout_s)
+    health.source_type = config.source_type
+    if recording_capture is not None:
+        health.recording_id = config.recording_id
+        health.recording_frame_count = recording_capture.frame_count
+        health.recording_duration_s = recording_capture.duration_s
     timings: deque[dict[str, float]] = deque(maxlen=300)
     with termination(stop), ExitStack() as resources:
         server = HealthServer(health, config.health_port)
@@ -111,7 +125,9 @@ def run_stream(config: StreamConfig) -> None:
         if config.incidents.enabled:
             from boxmot_platform.engine.incidents.runtime import IncidentRecorder
 
-            incidents = IncidentRecorder(config.database_url_env, config.incidents, lease)
+            incidents = IncidentRecorder(
+                config.database_url_env, config.incidents, lease, **({"recording": True} if recorded else {})
+            )
             health.incidents = incidents
             resources.callback(incidents.close)
         else:
@@ -165,7 +181,7 @@ def run_stream(config: StreamConfig) -> None:
                         stop.wait(delay)
                         delay = min(config.reconnect_max_s, delay * 2)
                         continue
-                capture = NetworkCapture(
+                capture = recording_capture if recorded else NetworkCapture(
                     capture_url,
                     config.capture_timeout_s,
                     max_frame_bytes=config.max_frame_bytes,
@@ -179,10 +195,17 @@ def run_stream(config: StreamConfig) -> None:
                 previous_index = -1
                 previous_processed_at = None
                 healthy_since = time.monotonic()
+                finished = False
                 try:
                     while not stop.is_set():
                         lease.check()
                         health.heartbeat = time.monotonic()
+                        if recorded and incidents is not None:
+                            while not stop.is_set() and not incidents.snapshot()["rules_ready"]:
+                                health.source_state = "waiting_for_rules"
+                                _wait(stop, lease, health, 0.1)
+                            if stop.is_set():
+                                break
                         captured = capture.next()
                         if stop.is_set():
                             break
@@ -190,6 +213,7 @@ def run_stream(config: StreamConfig) -> None:
                             export_events(journal, replay, on_export=observe_event)
                             continue
                         health.connected = True
+                        health.source_state = "processing" if recorded else "live"
                         health.received_frames += max(1, captured.index - previous_index)
                         health.dropped_frames += max(0, captured.index - previous_index - 1)
                         previous_index = captured.index
@@ -214,7 +238,7 @@ def run_stream(config: StreamConfig) -> None:
                         # Session setup can itself take time. Check freshness after
                         # setup so an old first frame is never sent into inference.
                         receipt_age = max(0, time.monotonic() - captured.captured_at)
-                        if config.max_frame_age_s and receipt_age > config.max_frame_age_s:
+                        if not recorded and config.max_frame_age_s and receipt_age > config.max_frame_age_s:
                             health.stale_frames += 1
                             export_events(journal, replay, on_export=observe_event)
                             continue
@@ -230,7 +254,11 @@ def run_stream(config: StreamConfig) -> None:
                         started = time.monotonic()
                         # RGB/tensor conversion can also consume the age budget,
                         # especially under CPU contention with large frames.
-                        if config.max_frame_age_s and started - captured.captured_at > config.max_frame_age_s:
+                        if (
+                            not recorded
+                            and config.max_frame_age_s
+                            and started - captured.captured_at > config.max_frame_age_s
+                        ):
                             health.stale_frames += 1
                             export_events(journal, replay, on_export=observe_event)
                             continue
@@ -294,17 +322,32 @@ def run_stream(config: StreamConfig) -> None:
                                     height=captured.image.shape[0],
                                 )
                             if incidents is not None:
-                                incidents.submit(
-                                    captured.image,
-                                    _json_tracks(result, include_attributes=False),
-                                    session_id=enricher.run_id,
-                                    generation=1,
-                                    frame_index=frame.frame_index,
-                                    sample_id=frame.sample_id,
-                                    timestamp_s=frame.timestamp_s,
-                                    captured_at_unix_s=captured.captured_wall_time,
-                                    observed_monotonic=captured.captured_at,
-                                )
+                                while not stop.is_set():
+                                    accepted = incidents.submit(
+                                        captured.image,
+                                        _json_tracks(result, include_attributes=False),
+                                        session_id=enricher.run_id,
+                                        generation=1,
+                                        frame_index=frame.frame_index,
+                                        sample_id=frame.sample_id,
+                                        timestamp_s=frame.timestamp_s,
+                                        captured_at_unix_s=captured.captured_wall_time,
+                                        observed_monotonic=captured.timestamp_s if recorded else captured.captured_at,
+                                        timing_source="recording_media" if recorded else "capture_monotonic",
+                                    )
+                                    if not recorded or accepted:
+                                        break
+                                    # Inference may outlast a rule refresh. Retry this
+                                    # observation after recovery without advancing media time.
+                                    health.source_state = "waiting_for_rules"
+                                    _wait(stop, lease, health, 0.1)
+                                if recorded:
+                                    # Backpressure keeps the bounded evidence queue from
+                                    # dropping frames when replay outruns persistence.
+                                    while not incidents.flush(timeout=0.1) and not stop.is_set():
+                                        lease.check()
+                                        health.heartbeat = time.monotonic()
+                                    health.source_state = "processing"
                             if preview is not None:
                                 preview_tracks = _json_tracks(result, include_attributes=False)
                                 names = getattr(getattr(pipeline, "detector", None), "names", {})
@@ -338,6 +381,8 @@ def run_stream(config: StreamConfig) -> None:
                         previous_processed_at = captured.captured_at
                         health.last_frame = completed_at
                         health.frames += 1
+                        if recorded:
+                            health.recording_position_s = captured.timestamp_s
                         health.processing_seconds += completed_at - started
                         health.mean_frame_ms = sum(row["overall"] for row in timings) / len(timings)
                         health.heartbeat = time.monotonic()
@@ -359,13 +404,19 @@ def run_stream(config: StreamConfig) -> None:
                                     active=(tracks.path, replay.path),
                                 )
                             last_maintenance = time.monotonic()
+                except CaptureFinished:
+                    finished = True
+                    health.source_state = "finishing"
                 except CaptureDisconnected:
                     health.reconnects += 1
                     LOGGER.warning(f"Camera {config.camera_id} disconnected; starting a new session after reconnect.")
                 finally:
                     health.connected = False
                     if incidents is not None:
-                        incidents.reset()
+                        if finished:
+                            incidents.finish()
+                        else:
+                            incidents.reset()
                     health.observe_queue({"pending_batches": 0, "queued_crop_bytes": 0, "oldest_batch_age_s": 0.0})
                     last_metrics = 0.0
                     capture.close()
@@ -382,12 +433,20 @@ def run_stream(config: StreamConfig) -> None:
                                 pipeline.attributes = None
                                 if incidents is not None:
                                     # Evidence writes require an active session fence.
-                                    incidents.flush(timeout=5.0)
+                                    flushed = incidents.flush(timeout=5.0)
+                                    if finished and not flushed:
+                                        raise RuntimeError("Recording evidence did not finish writing.")
                                 journal.end_session(enricher.run_id)
                                 # Bounded pages; later pages remain durable for replay.
                                 export_events(journal, replay, on_export=observe_event)
                     finally:
                         cleanup.cancel()
+                if finished:
+                    health.source_state = "completed"
+                    while not stop.is_set():
+                        export_events(journal, replay, on_export=observe_event)
+                        _wait(stop, lease, health, 0.5)
+                    break
                 _wait(stop, lease, health, delay * random.uniform(0.8, 1.0))
                 delay = min(config.reconnect_max_s, delay * 2)
         finally:

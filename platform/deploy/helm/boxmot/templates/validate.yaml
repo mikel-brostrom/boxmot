@@ -1,4 +1,10 @@
 {{- $fullname := include "boxmot.fullname" . -}}
+{{- if and .Values.recordings.enabled (not (and .Values.dashboard.enabled .Values.cameraRegistry.enabled)) -}}
+{{- fail "recordings.enabled requires dashboard.enabled and cameraRegistry.enabled" -}}
+{{- end -}}
+{{- if and .Values.recordings.enabled (not (or (has "ReadWriteOnce" .Values.recordings.persistence.accessModes) (has "ReadWriteMany" .Values.recordings.persistence.accessModes))) -}}
+{{- fail "recordings storage requires ReadWriteMany, or ReadWriteOnce on a single node" -}}
+{{- end -}}
 {{- if .Values.dashboard.oidc.enabled -}}
 {{- if not .Values.dashboard.enabled -}}
 {{- fail "dashboard.oidc.enabled requires dashboard.enabled=true" -}}

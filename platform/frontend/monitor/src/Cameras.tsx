@@ -4,12 +4,16 @@ import type { Camera, Frame } from "./domain";
 import { timeLabel } from "./domain";
 import type { CameraGroup } from "./groups";
 import { groupStatusLabel } from "./groups";
+import { FolderUpload } from "./FolderUpload";
+import type { RecordingLimits } from "./recordings";
 
-type RegisteredCamera = {
+export type RegisteredCamera = {
   id: string;
   name: string;
   location: string;
-  source_secret: { name: string; key: string };
+  source_type?: "network" | "recording";
+  recording_id?: string | null;
+  source_secret: { name: string; key: string } | null;
   capture_backend: "ffmpeg" | "gstreamer";
   enabled: boolean;
   revision: number;
@@ -17,8 +21,8 @@ type RegisteredCamera = {
 };
 type CameraDraft = Pick<
   RegisteredCamera,
-  "id" | "name" | "location" | "source_secret" | "capture_backend"
->;
+  "id" | "name" | "location" | "capture_backend"
+> & { source_secret: { name: string; key: string } };
 const emptyDraft = (): CameraDraft => ({
   id: "",
   name: "",
@@ -30,7 +34,9 @@ const cameraDraft = (camera: RegisteredCamera): CameraDraft => ({
   id: camera.id,
   name: camera.name,
   location: camera.location,
-  source_secret: { ...camera.source_secret },
+  source_secret: camera.source_secret
+    ? { ...camera.source_secret }
+    : { name: "", key: "" },
   capture_backend: camera.capture_backend,
 });
 
@@ -117,11 +123,17 @@ function FeedCheck({ camera }: { camera: Camera }) {
       <dl className="camera-facts">
         <div>
           <dt>Connection</dt>
-          <dd>{camera.status}</dd>
+          <dd>{camera.status === "completed" ? "Finished" : camera.status}</dd>
         </div>
         <div>
           <dt>Tracking</dt>
-          <dd>{camera.health?.ready ? "Ready" : "Waiting for frames"}</dd>
+          <dd>
+            {camera.status === "completed"
+              ? "Recording finished"
+              : camera.health?.ready
+                ? "Ready"
+                : "Waiting for frames"}
+          </dd>
         </div>
         <div>
           <dt>Processing FPS</dt>
@@ -135,19 +147,28 @@ function FeedCheck({ camera }: { camera: Camera }) {
         </div>
       </dl>
       <p className="muted">
-        {camera.health?.ready
-          ? "Tracking is receiving frames."
-          : "Enable tracking and check the connection to receive frames."}
+        {camera.status === "completed"
+          ? "All recording frames have been processed."
+          : camera.health?.ready
+            ? "Tracking is receiving frames."
+            : "Enable tracking and check the connection to receive frames."}
       </p>
       {frame ? (
         <figure>
           <img
             src={frame.image}
-            alt={`Latest retained frame from ${camera.id}`}
+            alt={`${frame.timestamp_source === "recording_preview" ? "First recorded frame" : "Latest retained frame"} from ${camera.id}`}
           />
           <figcaption>
-            Latest retained frame · {timeLabel(frame.captured_at_unix_s, true)}.
-            A retained image does not confirm the feed is currently live.
+            {frame.timestamp_source === "recording_preview" ? (
+              "First recorded frame. Set up rules before starting replay."
+            ) : (
+              <>
+                Latest retained frame ·{" "}
+                {timeLabel(frame.captured_at_unix_s, true)}. A retained image
+                does not confirm the feed is currently live.
+              </>
+            )}
           </figcaption>
         </figure>
       ) : (
@@ -175,6 +196,9 @@ export function Cameras({
   calibrate: (id: string) => void;
 }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [recordingLimits, setRecordingLimits] =
+    useState<RecordingLimits | null>(null);
+  const [showFolderUpload, setShowFolderUpload] = useState(false);
   const [calibrationEnabled, setCalibrationEnabled] = useState(false);
   const [registered, setRegistered] = useState<RegisteredCamera[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -218,6 +242,15 @@ export function Cameras({
     )
       .then((result) => {
         if (!controller.signal.aborted) setCalibrationEnabled(result.enabled);
+      })
+      .catch(() => {});
+    void request<RecordingLimits>(
+      "/api/recordings/status",
+      undefined,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setRecordingLimits(result);
       })
       .catch(() => {});
     return () => controller.abort();
@@ -283,6 +316,7 @@ export function Cameras({
     }
   }
   function choose(id: string) {
+    setShowFolderUpload(false);
     const camera = registered.find((item) => item.id === id) || null;
     setSelectedId(id);
     setEditing(camera);
@@ -306,7 +340,9 @@ export function Cameras({
       {
         name: camera.name,
         location: camera.location,
-        source_secret: camera.source_secret,
+        ...(camera.source_type === "recording"
+          ? { source_type: "recording", recording_id: camera.recording_id }
+          : { source_secret: camera.source_secret }),
         capture_backend: camera.capture_backend,
         enabled: !camera.enabled,
         revision: camera.revision,
@@ -314,9 +350,13 @@ export function Cameras({
     );
     keep(result.camera);
     setNotice(
-      result.camera.enabled
-        ? "Tracking requested. Watch the connection and preview while the camera starts."
-        : "Tracking disabled. Retained history remains available under its retention policy.",
+      camera.source_type === "recording"
+        ? result.camera.enabled
+          ? "Replay requested. Frames will be processed once, in recording order."
+          : "Replay stopped. Start replay to begin a new run from the first frame."
+        : result.camera.enabled
+          ? "Tracking requested. Watch the connection and preview while the camera starts."
+          : "Tracking disabled. Retained history remains available under its retention policy.",
     );
   }
   async function reloadCamera(id: string) {
@@ -360,6 +400,15 @@ export function Cameras({
           <button className="button" disabled={busy} onClick={() => choose("")}>
             Register camera
           </button>
+          {recordingLimits?.enabled && (
+            <button
+              className="button"
+              disabled={busy}
+              onClick={() => setShowFolderUpload(true)}
+            >
+              Load folder
+            </button>
+          )}
         </div>
       )}
       <div className="camera-management-grid">
@@ -382,11 +431,19 @@ export function Cameras({
                       : ""}
                   </span>
                   <small>
-                    {"enabled" in camera
-                      ? camera.enabled
-                        ? "Tracking enabled"
-                        : "Tracking disabled"
-                      : camera.status}
+                    {"source_type" in camera &&
+                    camera.source_type === "recording"
+                      ? cameras.find((item) => item.id === camera.id)
+                          ?.status === "completed"
+                        ? "Recording · Finished"
+                        : camera.enabled
+                          ? "Recording · Replay enabled"
+                          : "Recording · Ready to replay"
+                      : "enabled" in camera
+                        ? camera.enabled
+                          ? "Tracking enabled"
+                          : "Tracking disabled"
+                        : camera.status}
                   </small>
                 </button>
               ))}
@@ -400,14 +457,32 @@ export function Cameras({
           )}
         </section>
         <div className="camera-management-detail">
-          {managed && (
+          {showFolderUpload && recordingLimits?.enabled && (
+            <FolderUpload
+              limits={recordingLimits}
+              cameraIds={registered.map((camera) => camera.id)}
+              onClose={() => setShowFolderUpload(false)}
+              onCreated={(camera) => {
+                keep(camera);
+                setShowFolderUpload(false);
+                setNotice(
+                  "Folder uploaded. Set up rules, then start replay. The recording is stopped until you are ready.",
+                );
+              }}
+            />
+          )}
+          {managed && !showFolderUpload && (
             <details
               key={`connection:${selectedId || "new-camera"}`}
               className="cal-panel camera-settings"
               open={!editing}
             >
               <summary>
-                {editing ? "Connection settings" : "Register a camera"}
+                {editing?.source_type === "recording"
+                  ? "Recording settings"
+                  : editing
+                    ? "Connection settings"
+                    : "Register a camera"}
               </summary>
               <form
                 aria-label="Camera settings"
@@ -420,6 +495,13 @@ export function Cameras({
                         : "/api/registry/cameras",
                       {
                         ...draft,
+                        ...(editing?.source_type === "recording"
+                          ? {
+                              source_type: "recording",
+                              recording_id: editing.recording_id,
+                              source_secret: null,
+                            }
+                          : {}),
                         enabled: editing?.enabled || false,
                         ...(editing ? { revision: editing.revision } : {}),
                       },
@@ -434,8 +516,9 @@ export function Cameras({
                 }}
               >
                 <p>
-                  Give the camera a name and choose its stream connection.
-                  Credentials stay in the referenced Kubernetes Secret.
+                  {editing?.source_type === "recording"
+                    ? "Name this recording so it is easy to find in Rules and Alerts."
+                    : "Give the camera a name and choose its stream connection. Credentials stay in the referenced Kubernetes Secret."}
                 </p>
                 <div className="cal-fields">
                   <label>
@@ -478,78 +561,82 @@ export function Cameras({
                     placeholder="Ground floor"
                   />
                 </label>
-                <div className="cal-fields">
-                  <label>
-                    Stream Secret name
-                    <input
-                      value={draft.source_secret.name}
-                      disabled={busy}
-                      required
-                      maxLength={253}
-                      autoComplete="off"
-                      spellCheck={false}
-                      onChange={(event) =>
-                        setDraft({
-                          ...draft,
-                          source_secret: {
-                            ...draft.source_secret,
-                            name: event.target.value,
-                          },
-                        })
-                      }
-                      placeholder="camera-streams"
-                    />
-                  </label>
-                  <label>
-                    Stream Secret key
-                    <input
-                      value={draft.source_secret.key}
-                      disabled={busy}
-                      required
-                      maxLength={253}
-                      autoComplete="off"
-                      spellCheck={false}
-                      onChange={(event) =>
-                        setDraft({
-                          ...draft,
-                          source_secret: {
-                            ...draft.source_secret,
-                            key: event.target.value,
-                          },
-                        })
-                      }
-                      placeholder="NORTH_GATE_URL"
-                    />
-                  </label>
-                </div>
-                <p className="muted">
-                  The Secret must already exist in the deployment namespace.
-                </p>
-                <label>
-                  Capture backend
-                  <select
-                    aria-label="Capture backend"
-                    value={draft.capture_backend}
-                    disabled={busy || Boolean(editing?.enabled)}
-                    aria-describedby={
-                      editing?.enabled ? "capture-backend-help" : undefined
-                    }
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        capture_backend: event.target
-                          .value as CameraDraft["capture_backend"],
-                      })
-                    }
-                  >
-                    <option value="ffmpeg">FFmpeg</option>
-                    <option value="gstreamer">GStreamer</option>
-                  </select>
-                </label>
-                {editing?.enabled && (
-                  <p className="muted" id="capture-backend-help">
-                    Stop tracking to change the capture backend.
-                  </p>
+                {editing?.source_type !== "recording" && (
+                  <>
+                    <div className="cal-fields">
+                      <label>
+                        Stream Secret name
+                        <input
+                          value={draft.source_secret.name}
+                          disabled={busy}
+                          required
+                          maxLength={253}
+                          autoComplete="off"
+                          spellCheck={false}
+                          onChange={(event) =>
+                            setDraft({
+                              ...draft,
+                              source_secret: {
+                                ...draft.source_secret,
+                                name: event.target.value,
+                              },
+                            })
+                          }
+                          placeholder="camera-streams"
+                        />
+                      </label>
+                      <label>
+                        Stream Secret key
+                        <input
+                          value={draft.source_secret.key}
+                          disabled={busy}
+                          required
+                          maxLength={253}
+                          autoComplete="off"
+                          spellCheck={false}
+                          onChange={(event) =>
+                            setDraft({
+                              ...draft,
+                              source_secret: {
+                                ...draft.source_secret,
+                                key: event.target.value,
+                              },
+                            })
+                          }
+                          placeholder="NORTH_GATE_URL"
+                        />
+                      </label>
+                    </div>
+                    <p className="muted">
+                      The Secret must already exist in the deployment namespace.
+                    </p>
+                    <label>
+                      Capture backend
+                      <select
+                        aria-label="Capture backend"
+                        value={draft.capture_backend}
+                        disabled={busy || Boolean(editing?.enabled)}
+                        aria-describedby={
+                          editing?.enabled ? "capture-backend-help" : undefined
+                        }
+                        onChange={(event) =>
+                          setDraft({
+                            ...draft,
+                            capture_backend: event.target
+                              .value as CameraDraft["capture_backend"],
+                          })
+                        }
+                      >
+                        <option value="ffmpeg">FFmpeg</option>
+                        <option value="gstreamer">GStreamer</option>
+                      </select>
+                    </label>
+                    {editing?.enabled && (
+                      <p className="muted" id="capture-backend-help">
+                        Stop tracking to change the capture backend.
+                      </p>
+                    )}
+                  </>
                 )}
                 <div className="cal-actions">
                   <button className="button primary" disabled={busy}>
@@ -571,12 +658,21 @@ export function Cameras({
               </form>
             </details>
           )}
-          {managed && record && (
+          {managed && record && !showFolderUpload && (
             <section className="cal-panel" aria-label="Camera workload">
-              <h3>Tracking</h3>
+              <h3>
+                {record.source_type === "recording" ? "Replay" : "Tracking"}
+              </h3>
               <p>
-                <strong>{record.enabled ? "Enabled" : "Disabled"}</strong> ·{" "}
-                {record.status.phase}
+                <strong>
+                  {record.source_type === "recording" &&
+                  selected?.status === "completed"
+                    ? "Finished"
+                    : record.enabled
+                      ? "Enabled"
+                      : "Disabled"}
+                </strong>{" "}
+                · {record.status.phase}
                 {record.status.observed_revision !== record.revision
                   ? " · Applying camera settings"
                   : ""}
@@ -584,11 +680,17 @@ export function Cameras({
               {record.status.message && <p>{record.status.message}</p>}
               <dl className="camera-facts">
                 <div>
-                  <dt>Capture backend</dt>
+                  <dt>
+                    {record.source_type === "recording"
+                      ? "Source"
+                      : "Capture backend"}
+                  </dt>
                   <dd>
-                    {record.capture_backend === "gstreamer"
-                      ? "GStreamer"
-                      : "FFmpeg"}
+                    {record.source_type === "recording"
+                      ? "Uploaded image sequence"
+                      : record.capture_backend === "gstreamer"
+                        ? "GStreamer"
+                        : "FFmpeg"}
                   </dd>
                 </div>
               </dl>
@@ -597,15 +699,26 @@ export function Cameras({
                 disabled={busy}
                 onClick={() => void perform(() => changeEnabled(record))}
               >
-                {record.enabled ? "Disable tracking" : "Enable tracking"}
+                {record.source_type === "recording"
+                  ? record.enabled
+                    ? "Stop replay"
+                    : "Start replay"
+                  : record.enabled
+                    ? "Disable tracking"
+                    : "Enable tracking"}
               </button>
+              {record.source_type === "recording" && (
+                <p className="muted">
+                  {selected?.status === "completed"
+                    ? "Recording finished. Stop replay, then start it again to begin a new run."
+                    : "Set up rules before starting. Replay processes every frame and stops at the end; dwell uses the recording's frame rate."}
+                </p>
+              )}
             </section>
           )}
-          {(record || selected) && (
+          {(record || selected) && !showFolderUpload && (
             <section className="cal-panel" aria-label="Camera rules">
-              <h3>
-                Rules for {record?.name || selected?.name || selectedId}
-              </h3>
+              <h3>Rules for {record?.name || selected?.name || selectedId}</h3>
               <p>
                 Add counting or alerts, or reuse a rule from another camera.
               </p>
@@ -617,7 +730,9 @@ export function Cameras({
               </button>
             </section>
           )}
-          {selected && <FeedCheck key={selected.id} camera={selected} />}
+          {selected && !showFolderUpload && (
+            <FeedCheck key={selected.id} camera={selected} />
+          )}
           {!selected && selectedId && (
             <section className="cal-panel">
               <p>

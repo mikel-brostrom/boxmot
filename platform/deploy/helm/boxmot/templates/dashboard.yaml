@@ -9,6 +9,11 @@ metadata:
     {{- include "boxmot.labels" $ctx | nindent 4 }}
 data:
   monitor.yaml: |
+    {{- if .Values.recordings.enabled }}
+    recordings:
+      enabled: true
+      root: /recordings
+    {{- end }}
     {{- if .Values.dashboard.oidc.enabled }}
     oidc:
       enabled: true
@@ -73,6 +78,7 @@ spec:
         checksum/live: {{ toJson .Values.dashboard.live | sha256sum }}
         checksum/media: {{ toJson .Values.mediaRelay | sha256sum }}
         checksum/oidc: {{ toJson .Values.dashboard.oidc | sha256sum }}
+        checksum/recordings: {{ toJson .Values.recordings | sha256sum }}
         boxmot.io/secret-revision: {{ .Values.secretRevision | quote }}
     spec:
       automountServiceAccountToken: false
@@ -85,6 +91,10 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         runAsNonRoot: true
+        {{- if .Values.recordings.enabled }}
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        {{- end }}
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: monitor
@@ -117,9 +127,17 @@ spec:
             httpGet: {path: /healthz, port: http}
           volumeMounts:
             - {name: config, mountPath: /etc/boxmot, readOnly: true}
+            {{- if .Values.recordings.enabled }}
+            - {name: recordings, mountPath: /recordings}
+            {{- end }}
       volumes:
         - name: config
           configMap: {name: {{ $name }}}
+        {{- if .Values.recordings.enabled }}
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: {{ include "boxmot.claimName" (dict "name" (printf "%s-recordings" (include "boxmot.fullname" .)) "persistence" .Values.recordings.persistence) }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

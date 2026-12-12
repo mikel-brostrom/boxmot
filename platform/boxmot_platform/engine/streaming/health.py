@@ -63,6 +63,12 @@ class StreamHealth:
         self.initialized = False
         self.connected = False
         self.stopping = False
+        self.source_type = "network"
+        self.source_state = "connecting"
+        self.recording_id: str | None = None
+        self.recording_frame_count: int | None = None
+        self.recording_position_s: float | None = None
+        self.recording_duration_s: float | None = None
         self.frames = 0
         self.dropped_frames = 0
         self.stale_frames = 0
@@ -87,7 +93,8 @@ class StreamHealth:
         now = time.monotonic()
         live = not self.stopping and now - self.heartbeat < max(60, self.ready_timeout_s)
         owned = self.owned and (self.ownership_lost is None or not self.ownership_lost.is_set())
-        ready = live and owned and self.connected and now - self.last_frame < self.ready_timeout_s
+        completed = self.source_type == "recording" and self.source_state == "completed"
+        ready = live and owned and (completed or (self.connected and now - self.last_frame < self.ready_timeout_s))
         with self._latency_lock:
             latencies = {stage: window.snapshot() for stage, window in self._latencies.items()}
         return {
@@ -95,6 +102,12 @@ class StreamHealth:
             "ready": ready,
             "connected": self.connected,
             "initialized": self.initialized,
+            "source_type": self.source_type,
+            "source_state": self.source_state,
+            "recording_id": self.recording_id,
+            "recording_frame_count": self.recording_frame_count,
+            "recording_position_s": self.recording_position_s,
+            "recording_duration_s": self.recording_duration_s,
             "frame_age_s": now - self.last_frame if self.last_frame else None,
             "frames": self.frames,
             "dropped_frames": self.dropped_frames,

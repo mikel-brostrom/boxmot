@@ -64,6 +64,10 @@ test("visit text distinguishes live observations, ended visits and missing or st
     incidentVisitDescription({ ...event, visit_status: "interrupted" }, 1000),
     "Person #42 observed in the region for 20s (tracking interrupted).",
   );
+  assert.equal(
+    incidentVisitDescription({ ...event, visit_status: "completed" }, 1000),
+    "Person #42 observed in the region for 20s (recording finished).",
+  );
   for (const partial of [
     { visit_dwell_seconds: undefined },
     { visit_dwell_seconds: null },
@@ -75,6 +79,29 @@ test("visit text distinguishes live observations, ended visits and missing or st
       "Person #42 · 3s at alert.",
     );
   }
+});
+
+test("completed recording visits keep their final duration through late progress polls", () => {
+  const event = {
+    id: "visit",
+    camera_id: "recording",
+    type: "occupancy",
+    count_threshold: 2,
+    visit_dwell_seconds: 12,
+    visit_last_seen_at_unix_s: 100,
+    visit_status: "completed",
+  } as IncidentEvent;
+  assert.equal(
+    incidentVisitDescription(event, 1000),
+    "Count at or above 2 observed for 12s (recording finished).",
+  );
+  const merged = mergeIncidentProgress(event, {
+    ...event,
+    visit_status: "active",
+    visit_dwell_seconds: 13,
+  });
+  assert.equal(merged.visit_status, "completed");
+  assert.equal(merged.visit_dwell_seconds, 12);
 });
 
 test("visit progress merge preserves trigger evidence and acknowledgment through out-of-order polls", () => {

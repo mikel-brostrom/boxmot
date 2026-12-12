@@ -1,4 +1,4 @@
-"""Validated authored settings for one continuous network camera."""
+"""Validated authored settings for one camera or recorded image sequence."""
 
 from __future__ import annotations
 
@@ -22,6 +22,9 @@ class StreamConfig:
 
     camera_id: str
     source_url_env: str = "BOXMOT_CAMERA_URL"
+    source_type: str = "network"
+    recording_id: str = ""
+    recordings_root: Path = Path("/recordings")
     database_url_env: str = "BOXMOT_ATTRIBUTES_DATABASE_URL"
     attributes: Any = "person-appearance-vllm-cpu"
     attributes_host: str | None = None
@@ -84,6 +87,19 @@ class StreamConfig:
             raise ConfigurationError("database_url_env must be an environment variable name.")
         if self.capture_backend not in ("ffmpeg", "gstreamer"):
             raise ConfigurationError("capture_backend must be 'ffmpeg' or 'gstreamer'.")
+        if self.source_type not in ("network", "recording"):
+            raise ConfigurationError("source_type must be 'network' or 'recording'.")
+        if self.source_type == "recording":
+            if not isinstance(self.recording_id, str) or not re.fullmatch(r"[a-f0-9]{32}", self.recording_id):
+                raise ConfigurationError("recording_id must identify an uploaded recording.")
+            if self.association.enabled or self.media.enabled:
+                raise ConfigurationError("Recordings do not support cross-camera association or live media relay.")
+            object.__setattr__(self, "timestamp_source", "media")
+        elif self.recording_id != "":
+            raise ConfigurationError("recording_id requires source_type 'recording'.")
+        if not isinstance(self.recordings_root, (str, Path)) or not str(self.recordings_root).strip():
+            raise ConfigurationError("recordings_root must be a directory path.")
+        object.__setattr__(self, "recordings_root", Path(self.recordings_root))
         if self.timestamp_source not in ("capture", "media"):
             raise ConfigurationError("timestamp_source must be 'capture' or 'media'.")
         if self.rtsp_transport not in ("auto", "tcp", "udp"):

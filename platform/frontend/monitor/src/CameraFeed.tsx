@@ -116,7 +116,9 @@ export function CameraFeed({
   snapshot.current = onSnapshot;
   const useVideo = videoMode && at === null && Boolean(camera.live?.whep_url);
   const active = visible && !hidden;
-  const live = Boolean(camera.live?.enabled && camera.status !== "offline");
+  const live = Boolean(
+    camera.live?.enabled && !["offline", "completed"].includes(camera.status),
+  );
   const fps = Math.max(0.1, Math.min(30, camera.live?.fps || 1));
   const maxAge = Math.max(0.1, camera.live?.max_age_s || 5);
 

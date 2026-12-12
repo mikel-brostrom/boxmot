@@ -13,10 +13,10 @@ import click
     "config_path",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     required=True,
-    help="Camera YAML configuration, including capture_backend (ffmpeg or gstreamer).",
+    help="Network camera or recorded-source YAML configuration.",
 )
 def stream(config_path: Path) -> None:
-    """Supervise a headless network camera and retain JSON metadata."""
+    """Process a network camera or uploaded image sequence and retain JSON metadata."""
     from boxmot.utils.config import ConfigurationError
     from boxmot_platform.engine.config.streams import load_stream_config
     from boxmot_platform.engine.streaming.runtime import run_stream

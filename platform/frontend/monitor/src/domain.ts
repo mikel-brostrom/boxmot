@@ -80,6 +80,8 @@ export type AnalysisCrop = Identity & {
 };
 export type Camera = {
   id: string;
+  source_type?: "network" | "recording";
+  recording_id?: string | null;
   name?: string;
   location?: string;
   enabled?: boolean;

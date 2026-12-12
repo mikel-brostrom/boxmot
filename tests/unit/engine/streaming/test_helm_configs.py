@@ -61,6 +61,43 @@ def test_monitor_chart_has_private_gateway_and_reachable_unready_cameras():
     render({"dashboard": {"preview": {"fps": 100}}}, valid=False)
 
 
+def test_recording_chart_shares_upload_storage_with_only_recorded_workers():
+    """The monitor owns writes; recorded workers get a read-only mount and no URL Secret."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+    from tests.ci.helm_contract import ROOT, by_name, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render recording storage.")
+    objects = render(files=(
+        ROOT / "platform/deploy/helm/examples/camera-registry.yaml",
+        ROOT / "platform/deploy/helm/examples/recordings.yaml",
+    ))
+    monitor = pod_spec(by_name(objects, "Deployment", "test-monitor"))
+    assert {"name": "recordings", "mountPath": "/recordings"} in monitor["containers"][0]["volumeMounts"]
+    assert monitor["securityContext"]["fsGroup"] == 10001
+    pvc = by_name(objects, "PersistentVolumeClaim", "test-recordings")
+    assert pvc["spec"]["accessModes"] == ["ReadWriteOnce"]
+    assert pvc["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+    config = ControllerConfig(**yaml.safe_load(
+        by_name(objects, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"]
+    ))
+    assert config.recordings_claim == "test-recordings"
+    recorded = {
+        "id": "mot17", "source_type": "recording", "recording_id": "a" * 32,
+        "source_secret": None, "enabled": False,
+    }
+    resources = render_camera(config, recorded)
+    worker = pod_spec(by_name(resources, "Deployment", "test-mot17"))
+    assert {"name": "recordings", "mountPath": "/recordings", "readOnly": True} in (
+        worker["containers"][0]["volumeMounts"]
+    )
+    assert not any(item["name"] == "BOXMOT_CAMERA_URL" for item in worker["containers"][0]["env"])
+    render({"recordings": {"enabled": True}}, valid=False)
+
+
 def test_oidc_chart_scopes_secret_and_protects_static_and_registered_workers():
     """Opt-in login receives one Secret and isolates both kinds of camera pod."""
     import shutil

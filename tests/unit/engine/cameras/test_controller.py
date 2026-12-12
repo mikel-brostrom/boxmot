@@ -153,6 +153,31 @@ def test_registration_disabled_does_not_allocate_workloads(config, camera):
     assert status["phase"] == "disabled" and client.writes == []
 
 
+def test_recording_workers_mount_only_trusted_readonly_storage(config, camera):
+    recorded = {**camera, "source_type": "recording", "source_secret": None, "recording_id": "a" * 32}
+    with pytest.raises(ValueError, match="configured recording storage"):
+        render_camera(config, recorded)
+    config = replace(config, recordings_claim="platform-recordings")
+    manifests = render_camera(config, recorded)
+    profile = yaml.safe_load(next(item for item in manifests if item["kind"] == "ConfigMap")["data"]["stream.yaml"])
+    assert profile["source_type"] == "recording" and profile["recording_id"] == "a" * 32
+    assert profile["recordings_root"] == "/recordings"
+    assert profile["association"] == profile["media"] == {"enabled": False}
+    pod = next(item for item in manifests if item["kind"] == "Deployment")["spec"]["template"]["spec"]
+    assert not any(item["name"] == "BOXMOT_CAMERA_URL" for item in pod["containers"][0]["env"])
+    assert pod["volumes"] == [{"name": "recordings", "persistentVolumeClaim": {
+        "claimName": "platform-recordings", "readOnly": True,
+    }}]
+    assert pod["containers"][0]["volumeMounts"] == [
+        {"name": "recordings", "mountPath": "/recordings", "readOnly": True}
+    ]
+    # Enabling uploads never mounts recording data into unrelated live workers.
+    assert render_camera(config, camera) == render_camera(replace(config, recordings_claim=""), camera)
+    for recording_id in ("../data", "", None):
+        with pytest.raises(ValueError):
+            render_camera(config, {**recorded, "recording_id": recording_id})
+
+
 def test_capture_backend_changes_worker_config_and_restart_checksum(config, camera):
     """The saved camera choice overrides the administrator's shared profile."""
     templates = list(yaml.safe_load_all(config.manifest_template))

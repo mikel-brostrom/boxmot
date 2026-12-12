@@ -52,6 +52,15 @@
         "urlKey"
       ]
     },
+    "recordings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "persistence": {"$ref": "#/definitions/persistence"}
+      },
+      "required": ["enabled", "persistence"]
+    },
     "cameraDefaults": {
       "type": "object",
       "additionalProperties": false,

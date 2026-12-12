@@ -45,6 +45,7 @@ class ControllerConfig:
     database_url_env: str = "BOXMOT_ATTRIBUTES_DATABASE_URL"
     poll_interval_s: float = 5
     health_port: int = 8080
+    recordings_claim: str = ""
 
     def __post_init__(self) -> None:
         for field in ("scope", "namespace", "resource_prefix"):
@@ -53,6 +54,11 @@ class ControllerConfig:
                 raise ConfigurationError(f"Controller {field} must be a DNS label.")
         if len(self.resource_prefix) > 24:
             raise ConfigurationError("Controller resource_prefix must contain at most 24 characters.")
+        if not isinstance(self.recordings_claim, str) or (self.recordings_claim and (
+            len(self.recordings_claim) > 253
+            or any(not _DNS.fullmatch(part) for part in self.recordings_claim.split("."))
+        )):
+            raise ConfigurationError("Controller recordings_claim must name an administrator-owned PVC.")
         if not isinstance(self.database_url_env, str) or not re.fullmatch(
             r"[A-Z_][A-Z0-9_]{0,127}", self.database_url_env
         ):
@@ -119,7 +125,17 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
     camera_id = camera["id"]
     if not isinstance(camera_id, str) or len(camera_id) > 20 or not _DNS.fullmatch(camera_id):
         raise ValueError("Invalid registered camera identity.")
-    secret = camera["source_secret"]
+    recorded = camera.get("source_type", "network") == "recording"
+    if camera.get("source_type", "network") not in ("network", "recording"):
+        raise ValueError("Invalid camera source type.")
+    if recorded and (
+        not config.recordings_claim
+        or not isinstance(camera.get("recording_id"), str)
+        or re.fullmatch(r"[a-f0-9]{32}", camera["recording_id"]) is None
+        or camera.get("source_secret") is not None
+    ):
+        raise ValueError("Recorded camera requires configured recording storage and a recording ID.")
+    secret = {"name": "unused", "key": "unused"} if recorded else camera["source_secret"]
     if (
         not isinstance(secret, dict)
         or not isinstance(secret.get("name"), str)
@@ -152,10 +168,25 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
     if not isinstance(profile, dict):
         raise ValueError("Camera stream configuration must be a mapping.")
     profile["capture_backend"] = capture_backend
+    if recorded:
+        profile.update(source_type="recording", recording_id=camera["recording_id"], recordings_root="/recordings")
+        # Recordings have no synchronized capture time or live transport.
+        profile["association"] = {"enabled": False}
+        profile["media"] = {"enabled": False}
     stream_config["data"]["stream.yaml"] = yaml.safe_dump(profile, sort_keys=False)
     digest = hashlib.sha256(stream_config["data"]["stream.yaml"].encode()).hexdigest()
     deployment = next(item for item in manifests if item["kind"] == "Deployment")
     deployment["spec"]["replicas"] = int(camera["enabled"])
+    if recorded:
+        pod = deployment["spec"]["template"]["spec"]
+        worker = next(container for container in pod["containers"] if container["name"] == "camera")
+        worker["env"] = [entry for entry in worker.get("env", []) if entry["name"] != "BOXMOT_CAMERA_URL"]
+        worker.setdefault("volumeMounts", []).append(
+            {"name": "recordings", "mountPath": "/recordings", "readOnly": True}
+        )
+        pod.setdefault("volumes", []).append({
+            "name": "recordings", "persistentVolumeClaim": {"claimName": config.recordings_claim, "readOnly": True},
+        })
     annotations = deployment["spec"]["template"]["metadata"].setdefault("annotations", {})
     annotations["checksum/config"] = digest
     return [desired_resource(item, config.namespace, config.scope, camera_id) for item in manifests]

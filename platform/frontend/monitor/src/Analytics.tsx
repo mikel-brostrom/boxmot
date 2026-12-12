@@ -32,16 +32,22 @@ export function Analytics({
     >
       <div className="section-heading">
         <div>
-          <h2>Live results</h2>
+          <h2>
+            {camera.source_type === "recording"
+              ? "Replay results"
+              : "Live results"}
+          </h2>
         </div>
         <span className="tag">
-          {current
-            ? "Live"
-            : status === "stale"
-              ? "Last known results"
-              : status === "waiting"
-                ? "Waiting for tracking"
-                : "Unavailable"}
+          {camera.status === "completed"
+            ? "Finished"
+            : current
+              ? "Live"
+              : status === "stale"
+                ? "Last known results"
+                : status === "waiting"
+                  ? "Waiting for tracking"
+                  : "Unavailable"}
         </span>
       </div>
       <details className="analytics-explanation">
@@ -54,9 +60,13 @@ export function Analytics({
       </details>
       {!current && (
         <p className="cal-notice" role="status">
-          {status === "waiting"
-            ? "Waiting for tracking to start."
-            : "Tracking is unavailable. Current counts are unknown."}
+          {camera.status === "completed"
+            ? "Recording finished. These are the last observed results."
+            : camera.source_type === "recording" && camera.status === "offline"
+              ? "Start replay in Cameras to measure this recording."
+              : status === "waiting"
+                ? "Waiting for tracking to start."
+                : "Tracking is unavailable. Current counts are unknown."}
           {data?.captured_at_unix_s != null &&
             ` Last observed ${timeLabel(data.captured_at_unix_s, true)}.`}
         </p>

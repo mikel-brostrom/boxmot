@@ -19,6 +19,7 @@ from boxmot_platform.engine.config.association import AssociationConfig
 from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
 from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
 from boxmot_platform.engine.config.oidc import OIDCConfig
+from boxmot_platform.engine.config.recordings import RecordingsConfig
 from boxmot_platform.engine.config.streams import load_stream_config
 
 from boxmot.attributes.config import resolve_attribute_config
@@ -60,6 +61,7 @@ def render(
             monitor_config = yaml.safe_load(obj["data"]["monitor.yaml"])
             CalibrationConfig(**monitor_config.get("calibration", {}))
             IncidentMonitorConfig(**monitor_config.get("incidents", {}))
+            RecordingsConfig(**monitor_config.get("recordings", {}))
             LiveConfig(**monitor_config.get("live", {}))
             MediaConfig(**monitor_config.get("media", {}))
             OIDCConfig(**monitor_config.get("oidc", {}))

@@ -321,8 +321,8 @@ class IncidentStore:
                 value = update.get(name)
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ValueError("Incident progress timing must be finite and nonnegative.")
-            if update.get("visit_status") not in {"active", "ended", "interrupted"}:
-                raise ValueError("Incident progress status must be active, ended or interrupted.")
+            if update.get("visit_status") not in {"active", "ended", "interrupted", "completed"}:
+                raise ValueError("Incident progress status must be active, ended, interrupted or completed.")
         fields = ("visit_dwell_seconds", "visit_last_seen_at_unix_s", "visit_status")
         camera_id = ownership.camera_id
         changed = 0

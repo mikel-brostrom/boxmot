@@ -89,6 +89,16 @@ cameraRegistry:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}
 
+# Browser uploads of one JPEG/PNG image sequence. Shared by monitor and replay workers.
+recordings:
+  enabled: false
+  persistence:
+    existingClaim: ""
+    size: 20Gi
+    storageClass: ""
+    accessModes: [ReadWriteMany]
+    retain: true
+
 # Separate CPU worker for global identities across calibrated camera groups.
 # Local detection/tracking stays in each camera pod. Uses the same PostgreSQL DB.
 association:

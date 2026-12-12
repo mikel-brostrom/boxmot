@@ -314,7 +314,10 @@ def test_changed_rule_and_expired_worker_cannot_publish(workspace, attribute_dat
     assert store.list_events(lease.camera_id) == []
 
 
-def test_visit_progress_preserves_trigger_image_and_acknowledgement_and_cannot_regress(workspace, attribute_database):
+@pytest.mark.parametrize("terminal", ["ended", "interrupted", "completed"])
+def test_visit_progress_preserves_trigger_image_and_acknowledgement_and_cannot_regress(
+    workspace, attribute_database, terminal,
+):
     store, lease, spool, _config = workspace
     zone = store.save_zone(lease.camera_id, SPEC)
     event = trigger(lease, spool, zone)
@@ -345,10 +348,10 @@ def test_visit_progress_preserves_trigger_image_and_acknowledgement_and_cannot_r
         (lease.camera_id, event["id"]),
     ).fetchone()
     assert row["size"] == len(JPEG) + len(json.dumps(row["payload"], separators=(",", ":")).encode())
-    assert store.update_progress([progress(event, status="ended")], ownership=lease) == 1
+    assert store.update_progress([progress(event, status=terminal)], ownership=lease) == 1
     assert store.update_progress([progress(event, elapsed=20)], ownership=lease) == 0
     assert store.update_progress([progress(event, elapsed=20, status="interrupted")], ownership=lease) == 0
-    assert store.get_event(lease.camera_id, event["id"])["visit_status"] == "ended"
+    assert store.get_event(lease.camera_id, event["id"])["visit_status"] == terminal
     assert len(store.list_events(lease.camera_id, state="all")) == 1
 
 

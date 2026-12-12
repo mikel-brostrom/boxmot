@@ -251,27 +251,31 @@ function CameraView({
   const age = frame ? Date.now() / 1000 - frame.captured_at_unix_s : 0;
   const state = paused
     ? "Paused"
-    : videoMode
-      ? "Live video"
-      : historical
-        ? gap
-          ? "Recording gap"
-          : "Playback"
-        : camera.status === "offline"
-          ? "Offline"
-          : failed
-            ? "Preview unavailable"
-            : camera.status === "live" &&
-                frame &&
-                age > Math.max(5, 3 / (camera.archive?.fps || 1))
-              ? "Preview delayed"
-              : camera.status === "live"
-                ? "Live"
-                : camera.status === "offline"
-                  ? "Offline"
-                  : camera.status === "connecting"
-                    ? "Connecting"
-                    : "Metadata stale";
+    : !historical && camera.status === "completed"
+      ? "Finished"
+      : videoMode
+        ? "Live video"
+        : historical
+          ? gap
+            ? "Recording gap"
+            : "Playback"
+          : camera.status === "offline"
+            ? "Offline"
+            : failed
+              ? "Preview unavailable"
+              : camera.status === "live" &&
+                  frame &&
+                  age > Math.max(5, 3 / (camera.archive?.fps || 1))
+                ? "Preview delayed"
+                : camera.status === "live"
+                  ? camera.source_type === "recording"
+                    ? "Replaying"
+                    : "Live"
+                  : camera.status === "offline"
+                    ? "Offline"
+                    : camera.status === "connecting"
+                      ? "Connecting"
+                      : "Metadata stale";
   return (
     <section
       className={`camera-card ${enlarged ? "expanded" : ""}`}

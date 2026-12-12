@@ -104,6 +104,8 @@ def test_registration_persists_disabled_and_restricts_scope(registry):
     camera = store.request("POST", "/api/registry/cameras", payload)["camera"]
     assert camera["enabled"] is False
     assert camera["capture_backend"] == "ffmpeg"
+    assert camera["source_type"] == "network"
+    assert camera["recording_id"] is None
     assert camera["revision"] == 1
     assert camera["status"]["observed_revision"] == 0
     assert camera["source_secret"] == payload["source_secret"]
@@ -117,6 +119,39 @@ def test_registration_persists_disabled_and_restricts_scope(registry):
         assert restarted.list() == [camera]
     finally:
         restarted.close()
+
+
+@pytest.mark.parametrize("update", [
+    {"source_type": "file"},
+    {"source_type": "recording", "recording_id": "../secret", "source_secret": None},
+    {"source_type": "recording", "recording_id": "a" * 32},
+    {"source_type": "recording", "source_secret": None},
+    {"recording_id": "a" * 32},
+])
+def test_recorded_source_validation_rejects_mixed_or_invalid_inputs(update):
+    with pytest.raises(ValueError):
+        _spec(camera_body(**update))
+
+
+def test_recorded_source_persists_without_network_secret(registry):
+    create, db = registry
+    store = create()
+    record = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id="a" * 32, source_secret=None,
+    ))["camera"]
+    assert record["source_secret"] is None
+    assert record["source_type"] == "recording" and record["recording_id"] == "a" * 32
+    path = "/api/registry/cameras/" + record["id"]
+    enabled = store.request("POST", path, {"revision": 1, "enabled": True})["camera"]
+    assert enabled["enabled"] and enabled["recording_id"] == record["recording_id"]
+    with pytest.raises(RegistryConflict, match="different recording"):
+        store.request("POST", path, {"revision": 2, "recording_id": "b" * 32})
+    with pytest.raises(ValueError, match="Source type cannot"):
+        store.request("POST", path, {"revision": 2, "source_type": "network"})
+    assert db.execute(
+        "SELECT source_secret IS NULL AS absent FROM boxmot_attributes.camera_registry WHERE id=%s",
+        (record["id"],),
+    ).fetchone()["absent"]
 
 
 @pytest.mark.parametrize("backend", ["ffmpeg", "gstreamer"])
@@ -308,12 +343,14 @@ def test_schema_upgrade_preserves_existing_active_calibration(attribute_database
         raise Rollback
 
 
-def test_v7_upgrade_preserves_camera_and_incident_with_ffmpeg_default(attribute_database):
-    """The additive backend column retains old desired state and saved evidence."""
+@pytest.mark.parametrize("version", [7, 8])
+def test_recording_upgrade_preserves_network_camera_and_incident(attribute_database, version):
+    """New source metadata retains old desired state and saved evidence."""
     from boxmot_platform.attributes.database import (
         _ASSOCIATION_UPGRADE_SQL,
         _CALIBRATION_UPGRADE_SQL,
         _CAMERA_REGISTRY_UPGRADE_SQL,
+        _CAPTURE_BACKEND_UPGRADE_SQL,
         _EVIDENCE_UPGRADE_SQL,
         _INCIDENTS_UPGRADE_SQL,
         _SCHEMA_SQL,
@@ -338,6 +375,8 @@ def test_v7_upgrade_preserves_camera_and_incident_with_ffmpeg_default(attribute_
             _INCIDENTS_UPGRADE_SQL,
         ):
             db.execute(definition, prepare=False)
+        if version == 8:
+            db.execute(_CAPTURE_BACKEND_UPGRADE_SQL, prepare=False)
         db.execute(
             "INSERT INTO boxmot_attributes.camera_registry(scope,id,name,source_secret,enabled,revision,status) "
             "VALUES ('old','door','Door','{}',TRUE,12,'{\"phase\":\"ready\"}')"
@@ -356,6 +395,8 @@ def test_v7_upgrade_preserves_camera_and_incident_with_ffmpeg_default(attribute_
         assert db.execute("SELECT * FROM boxmot_attributes.camera_registry WHERE id='door'").fetchone() == {
             **before,
             "capture_backend": "ffmpeg",
+            "source_type": "network",
+            "recording_id": None,
         }
         assert (
             db.execute("SELECT image FROM boxmot_attributes.incidents WHERE id='saved'").fetchone()["image"] == b"jpg"

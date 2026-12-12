@@ -56,7 +56,7 @@ def worker(monkeypatch):
 
 
 def submit(worker, now, image=None, **changes):
-    worker.submit(
+    return worker.submit(
         np.full((100, 100, 3), 123, dtype=np.uint8) if image is None else image,
         [TRACK],
         session_id="session",
@@ -124,6 +124,47 @@ def test_failed_rule_refresh_resets_elapsed_dwell(worker):
     assert worker._queue.empty()
     submit(worker, 5)
     assert worker._queue.qsize() == 1
+
+
+def test_recording_waits_for_rule_recovery_without_advancing_or_resetting_media_time(worker):
+    worker.recording = True
+    assert submit(worker, 0, timing_source="recording_media")
+    assert submit(worker, 1, timing_source="recording_media")
+    worker.store.fail = True
+    worker._refresh()
+    assert not submit(worker, 2, timing_source="recording_media")
+    assert worker._queue.empty()
+    assert worker.snapshot()["analytics"]["rules"][0]["max_dwell_seconds"] == 1
+    worker.store.fail = False
+    worker._refresh()
+    assert submit(worker, 2, timing_source="recording_media")
+    image, events = worker._queue.get_nowait()
+    worker._persist(image, events)
+    worker._queue.task_done()
+    worker._persist_progress()
+    assert events[0]["dwell_seconds"] == 2 and events[0]["timing_source"] == "recording_media"
+    assert worker.flush(timeout=0.01)
+
+
+def test_recording_completion_persists_terminal_duration_and_preserves_final_counts(worker):
+    worker.recording = True
+    for now in range(5):
+        submit(worker, now, timing_source="recording_media")
+    image, events = worker._queue.get_nowait()
+    worker._persist(image, events)
+    worker._queue.task_done()
+    before = worker.snapshot()["analytics"]
+    worker.finish()
+    worker._persist_progress()
+    assert worker.flush(timeout=0.01)
+    assert worker.store.progress[-1]["visit_status"] == "completed"
+    assert worker.store.progress[-1]["visit_dwell_seconds"] == 4
+    assert worker.snapshot()["analytics"] == before
+    worker.store.fail = True
+    worker._refresh()
+    submit(worker, 6, timing_source="recording_media")
+    assert worker.snapshot()["analytics"] == before
+    assert worker._queue.empty()
 
 
 def test_retries_preserve_identity_and_count_exhausted_failure(worker):

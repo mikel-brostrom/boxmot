@@ -23,8 +23,11 @@ class IncidentRecorder:
     overflow and exhausted retries increment visible counters.
     """
 
-    def __init__(self, database_url_env: str, config: IncidentConfig, ownership: CameraLease) -> None:
+    def __init__(
+        self, database_url_env: str, config: IncidentConfig, ownership: CameraLease, *, recording: bool = False
+    ) -> None:
         self.config, self.ownership = config, ownership
+        self.recording = recording
         self.store = IncidentStore(database_url_env)
         try:
             self.store.configure(ownership.camera_id, config, ownership=ownership)
@@ -42,6 +45,7 @@ class IncidentRecorder:
         self._progress_inflight = False
         self._flush_requested = threading.Event()
         self._stop = threading.Event()
+        self._finished = False
         self.committed = self.dropped = self.failures = 0
         self.progress_committed = self.progress_dropped = 0
         self._thread = threading.Thread(target=self._run, name="boxmot-incidents", daemon=True)
@@ -51,6 +55,14 @@ class IncidentRecorder:
         """Discard current visits on disconnect without clearing already accepted events."""
         with self._lock:
             self._evaluator.reset()
+            self._collect_progress()
+        self._flush_requested.set()
+
+    def finish(self) -> None:
+        """Finalize recording visits and retain analytics while the worker remains available."""
+        with self._lock:
+            self._finished = True
+            self._evaluator.finish()
             self._collect_progress()
         self._flush_requested.set()
 
@@ -81,14 +93,15 @@ class IncidentRecorder:
         timestamp_s: float,
         captured_at_unix_s: float,
         observed_monotonic: float,
-    ) -> None:
-        """Observe every successful frame, copying its image only when a rule fires."""
-        if self._stop.is_set() or not self.config.enabled:
-            return
+        timing_source: str = "capture_monotonic",
+    ) -> bool:
+        """Observe a frame, returning false when a recording must wait for fresh rules."""
+        if self._stop.is_set() or self._finished or not self.config.enabled:
+            return True
         if image.ndim != 3 or image.shape[2] != 3 or image.nbytes > 32 * 1024 * 1024:
             self.reset()
             self._increment("dropped")
-            return
+            return True
         metadata = {
             "session_id": session_id,
             "generation": generation,
@@ -97,14 +110,16 @@ class IncidentRecorder:
             "timestamp_s": timestamp_s,
             "captured_at_unix_s": captured_at_unix_s,
             "observed_monotonic": observed_monotonic,
+            "timing_source": timing_source,
             "width": image.shape[1],
             "height": image.shape[0],
         }
         with self._lock:
             if time.monotonic() > self._fresh_until:
-                self._evaluator.reset()
-                self._collect_progress()
-                return
+                if not self.recording and not self._finished:
+                    self._evaluator.reset()
+                    self._collect_progress()
+                return False
             events = self._evaluator.update(tracks, self._zones, metadata)
             # Enqueue the original evidence before exposing progress to the writer.
             if events:
@@ -114,6 +129,7 @@ class IncidentRecorder:
                 except queue.Full:
                     self.dropped += len(events)
             self._collect_progress()
+        return True
 
     def _increment(self, name: str, amount: int = 1) -> None:
         """Keep counters consistent across the tracking and persistence threads."""
@@ -148,8 +164,9 @@ class IncidentRecorder:
             self._increment("failures")
             with self._lock:
                 self._fresh_until = 0.0
-                self._evaluator.reset()
-                self._collect_progress()
+                if not self.recording and not self._finished:
+                    self._evaluator.reset()
+                    self._collect_progress()
         else:
             with self._lock:
                 self._zones = zones
@@ -262,7 +279,8 @@ class IncidentRecorder:
         """Drain accepted evidence within a bounded camera shutdown budget."""
         with self._lock:
             self._stop.set()
-            self._evaluator.reset()
+            if not self._finished:
+                self._evaluator.reset()
             self._collect_progress()
         self._thread.join(timeout=8)
         self.store.close()

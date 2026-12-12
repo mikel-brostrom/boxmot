@@ -93,7 +93,7 @@ class _RuleState:
 class IncidentEvaluator:
     """Evaluate rules once per tracked frame using observed box centroids.
 
-    Durations use capture monotonic time. Track loss, rule revision, reconnects,
+    Durations use the source's monotonic clock. Track loss, rule revision, reconnects,
     resolution changes and processing gaps discard continuity. No prediction,
     browser clock, or missing frame manufactures a crossing or elapsed stay.
     """
@@ -160,6 +160,14 @@ class IncidentEvaluator:
         self._states.clear()
         self._context = self._last = self._captured = self._started = None
         self._heatmap.reset()
+
+    def finish(self) -> None:
+        """Close recording observations without implying exits or erasing final counts."""
+        for state in self._states.values():
+            for visit in state.visits.values():
+                self._record_progress(visit, "completed")
+            if state.episode is not None:
+                self._record_progress(state.episode, "completed")
 
     def snapshot(self) -> dict[str, Any]:
         """Return detached current-session metrics, never advance their clocks."""
@@ -240,7 +248,7 @@ class IncidentEvaluator:
             "started_at_unix_s": visit.captured if visit else metadata["captured_at_unix_s"],
             "dwell_seconds": visit.last_observed - visit.started if visit else 0.0,
             "max_gap_s": self.max_gap_s,
-            "timing_source": "capture_monotonic",
+            "timing_source": metadata.get("timing_source", "capture_monotonic"),
             "support_point": list(point) if point is not None else None,
             **(copy.deepcopy(extra) if extra else {}),
         }

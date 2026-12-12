@@ -12,8 +12,12 @@ from boxmot_platform.attributes.database import connect, ensure_schema
 from boxmot_platform.engine.config.cameras import dns_label
 
 _LOCK_NAMESPACE = 1128352842
-_FIELDS = "id,name,location,source_secret,capture_backend,enabled,revision,status,created_at,updated_at"
-_SPEC_FIELDS = frozenset({"id", "name", "location", "source_secret", "capture_backend", "enabled", "revision"})
+_FIELDS = (
+    "id,name,location,source_type,source_secret,recording_id,capture_backend,enabled,revision,status,created_at,updated_at"
+)
+_SPEC_FIELDS = frozenset({
+    "id", "name", "location", "source_type", "source_secret", "recording_id", "capture_backend", "enabled", "revision",
+})
 _RESERVED_CAMERA_IDS = frozenset(
     {"monitor", "postgres", "vllm", "maintenance", "association", "camera-registry", "media", "media-udp"}
 )
@@ -57,7 +61,21 @@ def _spec(body: dict[str, Any], current: dict[str, Any] | None = None) -> dict[s
     if current and data["id"] != current["id"]:
         raise ValueError("Camera ID cannot be changed.")
     source = data.get("source_secret")
-    if (
+    source_type = data.get("source_type", "network")
+    recording_id = data.get("recording_id")
+    if source_type not in ("network", "recording"):
+        raise ValueError("Source type must be network or recording.")
+    if current and source_type != current.get("source_type", "network"):
+        raise ValueError("Source type cannot be changed; register a new source.")
+    if source_type == "recording":
+        if (
+            source is not None or not isinstance(recording_id, str)
+            or re.fullmatch(r"[a-f0-9]{32}", recording_id) is None
+        ):
+            raise ValueError("Recorded sources require a recording ID and no network Secret.")
+    elif recording_id is not None:
+        raise ValueError("Network sources cannot reference a recording.")
+    elif (
         not isinstance(source, dict)
         or set(source) != {"name", "key"}
         or not isinstance(source["name"], str)
@@ -77,6 +95,8 @@ def _spec(body: dict[str, Any], current: dict[str, Any] | None = None) -> dict[s
         "id": data["id"],
         "name": _text(data.get("name"), "Camera name", 100),
         "location": _text(data.get("location", ""), "Camera location", 200, empty=True),
+        "source_type": source_type,
+        "recording_id": recording_id,
         "source_secret": source,
         "capture_backend": capture_backend,
         "enabled": enabled,
@@ -181,14 +201,16 @@ class RegistryStore:
             raise RegistryConflict("This camera registry has reached its 64-camera limit.")
         row = db.execute(
             "INSERT INTO boxmot_attributes.camera_registry"
-            "(scope,id,name,location,source_secret,capture_backend,enabled,status) "
-            f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING {_FIELDS}",
+            "(scope,id,name,location,source_type,source_secret,recording_id,capture_backend,enabled,status) "
+            f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING {_FIELDS}",
             (
                 self.scope,
                 spec["id"],
                 spec["name"],
                 spec["location"],
-                _json(spec["source_secret"]),
+                spec["source_type"],
+                _json(spec["source_secret"]) if spec["source_secret"] is not None else None,
+                spec["recording_id"],
                 spec["capture_backend"],
                 spec["enabled"],
                 _json(self._pending()),
@@ -209,6 +231,8 @@ class RegistryStore:
         if revision != current["revision"]:
             raise RegistryConflict("Camera configuration changed; reload before saving.")
         spec = _spec(body, current)
+        if spec["recording_id"] != current["recording_id"]:
+            raise RegistryConflict("Register a new source to use a different recording.")
         if spec["capture_backend"] != current["capture_backend"] and current["enabled"]:
             raise RegistryConflict("Stop tracking before changing this camera's capture backend.")
         if spec["source_secret"] != current["source_secret"]:
@@ -226,7 +250,7 @@ class RegistryStore:
             (
                 spec["name"],
                 spec["location"],
-                _json(spec["source_secret"]),
+                _json(spec["source_secret"]) if spec["source_secret"] is not None else None,
                 spec["capture_backend"],
                 spec["enabled"],
                 _json(self._pending()),
