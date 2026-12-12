@@ -2374,6 +2374,27 @@ td {
   max-height: 55vh;
   overflow: auto;
 }
+.calibration-workspace .materialization-sequence {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+}
+.materialization-sequence input[type="checkbox"] {
+  flex: 0 0 17px;
+  width: 17px;
+  height: 17px;
+  min-height: 17px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.materialization-sequence span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.materialization-sequence small {
+  display: block;
+  margin-top: 4px;
+}
 .folder-upload .recording-sequence {
   min-width: 0;
   margin: 0;

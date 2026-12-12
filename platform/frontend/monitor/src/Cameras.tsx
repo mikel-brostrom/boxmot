@@ -834,7 +834,7 @@ export function Cameras({
                   </dt>
                   <dd>
                     {record.source_type === "recording"
-                      ? "Uploaded image sequence"
+                      ? "Image sequence"
                       : record.capture_backend === "gstreamer"
                         ? "GStreamer"
                         : "FFmpeg"}

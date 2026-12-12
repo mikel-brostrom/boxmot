@@ -236,7 +236,7 @@ export function MaterializationImport({
             {build.sequences.map((sequence) => {
               const key = keyOf(sequence);
               return (
-                <label key={key} className="cal-toggle">
+                <label key={key} className="materialization-sequence">
                   <input
                     type="checkbox"
                     checked={selected.includes(key)}
