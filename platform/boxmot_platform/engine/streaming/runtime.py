@@ -82,9 +82,39 @@ def _recording_settings(args: Any, pipeline: Any) -> dict[str, Any]:
         "classes", "geometry", "tracker_backend", "per_class", "variable_dt",
     )
     settings = {key: safe_value(getattr(args, key)) for key in fields if hasattr(args, key)}
-    config = getattr(getattr(pipeline, "tracker", None), "config", None)
+    for component in ("detector", "reid"):
+        profile = getattr(args, f"{component}_profile", None)
+        if profile is not None:
+            settings[component] = safe_value(profile)
+    for source, target in (
+        ("experiment_id", "experiment"),
+        ("detector_checkpoint", "detector_checkpoint"),
+        ("tracker_config", "tracker_config"),
+    ):
+        value = getattr(args, source, None)
+        if value is not None:
+            settings[target] = safe_value(value)
+    detector_spec = getattr(getattr(pipeline, "detector", None), "spec", None)
+    if detector_spec is not None:
+        if getattr(args, "detector_profile", None) is None and detector_spec.artifact is not None:
+            settings["detector"] = safe_value(detector_spec.artifact)
+        # Capture the component's effective profile values, including values
+        # inherited when the corresponding runtime option was left unset.
+        options = detector_spec.option_values()
+        for source, target in (
+            ("confidence", "conf"), ("image_size", "imgsz"), ("classes", "classes"), ("iou", "iou"),
+        ):
+            if source in options:
+                settings[target] = safe_value(options[source])
+        settings["device"] = safe_value(detector_spec.device)
+    tracker = getattr(pipeline, "tracker", None)
+    config = getattr(tracker, "config", None)
     if is_dataclass(config) and not isinstance(config, type):
         settings["tracker_parameters"] = safe_value(asdict(config))
+    kalman = getattr(tracker, "kalman_config", None)
+    if is_dataclass(kalman) and not isinstance(kalman, type):
+        settings["kalman"] = safe_value(kalman.to_dict())
+        settings["variable_dt"] = kalman.variable_dt
     return settings
 
 

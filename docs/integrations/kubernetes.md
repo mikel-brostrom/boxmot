@@ -225,10 +225,9 @@ cameras:
     sourceSecret: {name: loading-bay-camera, key: stream-url}
     config:
       tracking:
-        detector: yolo26n
+        experiment: mot17/ablation-yolox-lmbn
         tracker: bytetrack
         device: cpu
-        classes: [0]
       retention_days: 7
     resources:
       requests: {cpu: "2", memory: 2Gi}
@@ -242,6 +241,37 @@ unwanted default camera entry to `null` when layering values. The chart owns
 Other supported stream settings belong in `config`. Detector/ReID profiles and
 tracker settings use the normal engine configuration resolution; custom paths
 must already exist in the selected image.
+
+`config.tracking.experiment` selects an authored experiment from
+`boxmot/configs/experiments/`, defaulting to `mot17/ablation-yolox-lmbn` when
+omitted. It supplies detector and ReID profiles, detector
+image size and confidence, geometry, and the experiment's selected classes.
+Experiments describe the perception setup; the selected tracker uses its own
+canonical parameters from `boxmot/configs/trackers/`. Select a tuned tracker preset
+or provide parameter overrides with `config.tracking.tracker_config`.
+
+Explicit tracking settings take precedence over experiment defaults, including
+values inherited from `cameraDefaults.config.tracking`. Remove inherited
+detector, ReID or image-size overrides when switching to an experiment whose
+defaults should be used. The MOT17 example above selects YOLOX-X at 800 × 1440;
+allow more CPU time and model memory than for the small YOLO26n profile. Uploaded
+recordings process as fast as available resources allow. Their source FPS controls
+timestamps and playback, rather than throttling inference. Each saved run keeps
+its actual resolved settings; a configuration change affects future processing
+runs without altering historical results.
+
+To configure detector and ReID profiles directly, disable experiment inheritance:
+
+```yaml
+cameraDefaults:
+  config:
+    tracking:
+      experiment: null
+      detector: yolo26n
+      reid: osnet-x0-25-msmt17
+      tracker: bytetrack
+      device: cpu
+```
 
 Select capture independently for each camera with `config.capture_backend`:
 
@@ -464,9 +494,11 @@ vLLM uses `HF_HOME=/models/huggingface`. Persist these caches before admitting
 production traffic. Startup probes allow thirty minutes for loading and first
 downloads. Prepare caches using the exact images and hardware being deployed.
 
-In restricted networks, stage the checkpoints named in
-`boxmot/configs/detectors/yolo26n.yaml` and
-`boxmot/configs/reid/osnet-x0-25-msmt17.yaml` using a temporary preparation pod.
+In restricted networks, stage the checkpoints selected by the camera's experiment
+and explicit detector/ReID overrides, using a temporary preparation pod. Detector
+and ReID profiles under `boxmot/configs/detectors/` and `boxmot/configs/reid/` name
+the required files and download locations. For example, the MOT17 experiment above
+selects `yolox-x-mot17.yaml` with its `ablation` checkpoint and `lmbn-n-duke.yaml`.
 Stage the complete Hugging Face snapshot selected by `vllm.model` and
 `vllm.revision` into its cache with the serving image's `hf download` command
 and `--revision`. Use UID 10001 for camera files, and stop preparation pods

@@ -298,10 +298,23 @@ def resolve_experiment_config(
     *,
     split: str | None = None,
     mode: str | None = None,
+    include_component_paths: bool = False,
 ) -> dict[str, Any]:
-    """Resolve an experiment into a complete, validated semantic configuration."""
+    """Resolve an experiment into a complete, validated semantic configuration.
 
-    return _resolve_experiment(reference, split=split, mode=mode).config
+    Runtime adapters can request component source paths to preserve custom
+    profile-relative artifacts. Paths remain excluded from ordinary perception
+    semantics and build identities.
+    """
+
+    resolved = _resolve_experiment(reference, split=split, mode=mode)
+    config = resolved.config
+    if include_component_paths:
+        if config["detector"] is not None:
+            config["detector"]["config_path"] = resolved.detector_path
+        if config["reid"] is not None:
+            config["reid"]["config_path"] = resolved.reid_path
+    return config
 
 
 def _select_dataset_modalities(dataset: dict[str, Any], selection: Any) -> dict[str, Any]:

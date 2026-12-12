@@ -51,6 +51,7 @@ def test_stream_config_uses_typed_publisher():
     with pytest.raises(ConfigurationError, match="tracking.reid"):
         StreamConfig(
             camera_id="north",
+            tracking={"experiment": None},
             association={"enabled": True, "include_embeddings": True, "embedding_model": "encoder-v1"},
         )
     assert StreamConfig(

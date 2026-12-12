@@ -1470,6 +1470,14 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "experiment": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "Authored experiment reference supplying detector, ReID, geometry and class defaults. Defaults to mot17/ablation-yolox-lmbn when omitted; null selects direct detector/ReID configuration. Explicit tracking settings override experiment defaults."
+        },
         "detector": {
           "type": "string"
         },

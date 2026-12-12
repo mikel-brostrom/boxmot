@@ -88,6 +88,26 @@ and estimated remaining time. Processing runs as fast as available resources all
 source FPS controls timestamps and buffered playback. **Run again** creates a
 separate run. Source images remain on the
 recordings volume; saved results have independent per-camera retention limits.
+Camera tracking defaults to the `mot17/ablation-yolox-lmbn` experiment, including
+its detector, ReID, image size, confidence and class defaults. Select another
+experiment or state the default explicitly in the camera configuration:
+
+```yaml
+tracking:
+  experiment: mot17/ablation-yolox-lmbn
+  tracker: bytetrack
+  device: cpu
+```
+
+Experiments define the perception setup. The selected tracker uses its canonical
+parameters from `boxmot/configs/trackers/`; use `tracking.tracker_config` to select
+a tuned preset or supply explicit parameters. Explicit tracking settings override
+experiment defaults. This MOT17 experiment uses YOLOX-X at 800 × 1440, which can
+take longer to process on CPU; source FPS does not limit processing speed. Each
+saved run retains the settings it actually used. Changing configuration applies
+to new processing runs and does not change existing results.
+Set `tracking.experiment: null` to configure detector and ReID profiles directly.
+
 The optional [Calibration workspace](../docs/integrations/kubernetes.md#camera-calibration)
 adds manual floor mapping, imported lens parameters, validation and version activation
 independently for each group of fixed cameras.

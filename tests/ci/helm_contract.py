@@ -449,7 +449,14 @@ def check() -> None:
         # digest only for rendering; this check never pulls or starts it.
         values = yaml.safe_load(example.read_text())
         overrides = {"vllm": {"image": VLLM_GPU_IMAGE}} if values.get("vllm", {}).get("image") == "" else {}
-        check_workloads(render(overrides, files=(example,)))
+        # Recording uploads extend the registry example, which also enables the
+        # dashboard and removes the static default camera.
+        files = (
+            (example.parent / "camera-registry.yaml", example)
+            if values.get("recordings", {}).get("enabled")
+            else (example,)
+        )
+        check_workloads(render(overrides, files=files))
     print("Helm deployment contracts passed.")
 
 

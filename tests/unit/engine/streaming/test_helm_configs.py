@@ -914,3 +914,192 @@ def test_registry_can_be_suspended_for_explicit_database_maintenance():
     )
     assert by_name(objects, "Deployment", "test-camera-registry")["spec"]["replicas"] == 0
     assert any(obj["kind"] == "Job" for obj in objects)
+
+
+def _experiment_camera_config(objects, *, registered=False):
+    """Load a rendered static worker or materialize the registry's worker template."""
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+    from boxmot_platform.engine.config.streams import StreamConfig
+
+    from tests.ci.helm_contract import by_name
+
+    camera = "camera-01"
+    if registered:
+        controller = ControllerConfig(
+            **yaml.safe_load(by_name(objects, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"])
+        )
+        camera = "registered"
+        objects = render_camera(
+            controller,
+            {
+                "id": camera,
+                "source_secret": {"name": "registered-source", "key": "url"},
+                "enabled": False,
+                "revision": 1,
+            },
+        )
+    profile = yaml.safe_load(by_name(objects, "ConfigMap", f"test-{camera}-config")["data"]["stream.yaml"])
+    return StreamConfig(**profile)
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_experiment_chart_defaults_reach_static_and_registered_workers(registered):
+    """Chart defaults must not mask authored model and preprocessing settings."""
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate tracking experiment defaults.")
+    files = (ROOT / "platform/deploy/helm/examples/camera-registry.yaml",) if registered else ()
+    config = _experiment_camera_config(render(files=files), registered=registered)
+    assert not {"detector", "reid", "imgsz", "conf", "classes"}.intersection(config.tracking)
+
+    args = config.tracking_args()
+
+    assert args.experiment_id == "mot17-ablation-yolox-lmbn"
+    assert args.detector == "yolox-x-mot17/ablation"
+    assert args.reid_profile == "lmbn-n-duke"
+    assert args.imgsz == [800, 1440]
+    assert args.conf == 0.01
+
+
+def test_experiment_chart_allows_a_shared_profile_and_camera_specific_tracker():
+    """A per-camera experiment and tracker override must not mutate the shared profile."""
+    import shutil
+
+    from boxmot_platform.engine.config.streams import StreamConfig
+
+    from tests.ci.helm_contract import by_name, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate tracking experiment overrides.")
+    objects = render(
+        {
+            "cameraDefaults": {"config": {"tracking": {"experiment": "mot17/test-yolox-lmbn"}}},
+            "cameras": {
+                "south": {
+                    "sourceSecret": {"name": "south", "key": "url"},
+                    "config": {"tracking": {"experiment": "mot17/ablation-yolox-osnet", "tracker": "botsort"}},
+                }
+            },
+        }
+    )
+    shared = _experiment_camera_config(objects).tracking_args()
+    south = StreamConfig(
+        **yaml.safe_load(by_name(objects, "ConfigMap", "test-south-config")["data"]["stream.yaml"])
+    ).tracking_args()
+
+    assert shared.detector == "yolox-x-mot17/test"
+    assert shared.reid_profile == "lmbn-n-duke"
+    assert shared.tracker == "bytetrack"
+    assert south.detector == "yolox-x-mot17.yaml/ablation"
+    assert south.reid_profile == "osnet-x0-25-msmt17"
+    assert south.tracker == "botsort"
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_experiment_chart_null_opt_out_survives_layered_values(tmp_path, registered):
+    """Null must remain an explicit opt-out after Helm merges deployment overlays."""
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate tracking experiment opt-out.")
+    base = tmp_path / "experiment.yaml"
+    base.write_text(
+        yaml.safe_dump(
+            {
+                "cameraDefaults": {"config": {"tracking": {"experiment": "mot17/test-yolox-lmbn"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    files = (base,)
+    if registered:
+        files += (ROOT / "platform/deploy/helm/examples/camera-registry.yaml",)
+    objects = render(
+        {
+            "cameraDefaults": {"config": {"tracking": {"experiment": None, "detector": "yolo26n"}}},
+        },
+        files=files,
+    )
+    config = _experiment_camera_config(objects, registered=registered)
+
+    assert "experiment" in config.tracking and config.tracking["experiment"] is None
+    args = config.tracking_args()
+    assert args.detector == "yolo26n"
+    assert getattr(args, "experiment_id", None) is None
+    assert args.conf is None
+
+
+def test_experiment_chart_camera_null_opt_out_overrides_the_shared_experiment():
+    """A camera can opt out while the other cameras keep the shared experiment."""
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate camera tracking opt-out.")
+    objects = render(
+        {
+            "cameraDefaults": {"config": {"tracking": {"experiment": "mot17/test-yolox-lmbn"}}},
+            "cameras": {"camera-01": {"config": {"tracking": {"experiment": None}}}},
+        }
+    )
+
+    config = _experiment_camera_config(objects)
+
+    assert "experiment" in config.tracking and config.tracking["experiment"] is None
+    assert config.tracking_args().detector == "yolo26n"
+
+
+def test_experiment_chart_association_can_inherit_the_reid_encoder():
+    """Embedding publication validates the effective experiment encoder."""
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate association experiment configuration.")
+    objects = render(
+        {
+            "cameraDefaults": {
+                "config": {
+                    "association": {
+                        "enabled": True,
+                        "include_embeddings": True,
+                        "embedding_model": "lmbn-n-duke",
+                    }
+                }
+            }
+        }
+    )
+
+    config = _experiment_camera_config(objects)
+
+    assert config.association.include_embeddings
+    assert config.tracking_args().reid_profile == "lmbn-n-duke"
+
+
+@pytest.mark.parametrize("tracking", [{"reid": None}, {"experiment": None}])
+def test_experiment_chart_association_rejects_an_explicitly_disabled_encoder(tracking):
+    """An explicit missing encoder must fail rendering rather than run without embeddings."""
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate association experiment configuration.")
+    render(
+        {
+            "cameraDefaults": {
+                "config": {
+                    "tracking": tracking,
+                    "association": {"enabled": True, "include_embeddings": True, "embedding_model": "lmbn-n-duke"},
+                }
+            }
+        },
+        valid=False,
+    )

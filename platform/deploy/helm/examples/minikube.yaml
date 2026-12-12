@@ -18,8 +18,9 @@ postgres:
 
 cameraDefaults:
   resources:
-    requests: {cpu: "1", memory: 768Mi}
-    limits: {cpu: "2", memory: 1Gi}
+    # The default MOT17 experiment uses YOLOX-X at 800 x 1440.
+    requests: {cpu: "1", memory: 1Gi}
+    limits: {cpu: "2", memory: 4Gi}
   models:
     size: 1Gi
     accessModes: [ReadWriteOnce]

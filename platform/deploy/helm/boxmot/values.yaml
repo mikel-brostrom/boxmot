@@ -159,9 +159,10 @@ cameraDefaults:
     rtsp_transport: auto
     decoder_buffering: default
     tracking:
-      detector: yolo26n
+      # The worker defaults to experiment mot17/ablation-yolox-lmbn.
+      # Select another experiment here, or set experiment: null for direct
+      # detector/ReID configuration. Explicit values override experiment defaults.
       tracker: bytetrack
-      reid: osnet-x0-25-msmt17
       device: cpu
     retention_days: 7
     max_output_bytes: 536870912

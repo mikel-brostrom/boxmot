@@ -13,6 +13,7 @@ from boxmot.utils.config import ConfigurationError, load_yaml_mapping
 from boxmot_platform.engine.config.association import AssociationPublisherConfig
 from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
 from boxmot_platform.engine.config.monitor import PreviewConfig
+from boxmot_platform.engine.config.tracking import resolve_stream_tracking
 from boxmot_platform.incidents.config import IncidentConfig
 
 
@@ -141,6 +142,7 @@ class StreamConfig:
         if not isinstance(self.tracking, dict):
             raise ConfigurationError("tracking must be a mapping of tracking settings.")
         allowed = {
+            "experiment",
             "detector",
             "tracker",
             "reid",
@@ -161,24 +163,23 @@ class StreamConfig:
             raise ConfigurationError(f"Unsupported streaming tracking options: {', '.join(sorted(unknown))}.")
         if self.tracking.get("tracker") == "edgetam":
             raise ConfigurationError("Streaming requires a detector-driven tracker.")
-        if self.association.enabled and self.association.include_embeddings and not self.tracking.get("reid"):
-            raise ConfigurationError("Association embeddings require an explicit tracking.reid encoder.")
+        resolved_tracking = resolve_stream_tracking(self.tracking)
+        if self.association.enabled and self.association.include_embeddings and not resolved_tracking.get("reid"):
+            raise ConfigurationError("Association embeddings require a tracking.reid encoder or experiment ReID.")
         object.__setattr__(self, "output_dir", Path(self.output_dir))
 
     def tracking_args(self) -> Any:
-        """Use canonical track normalization without CLI preview defaults."""
+        """Normalize authored experiment defaults and explicit camera overrides."""
         return build_mode_namespace(
             "track",
             {
-                "detector": "yolo26n",
-                "tracker": "bytetrack",
-                "device": "cpu",
-                **self.tracking,
+                **resolve_stream_tracking(self.tracking),
                 "show": False,
                 "save": False,
                 "save_json": False,
                 "save_txt": False,
             },
+            explicit_keys=self.tracking,
         )
 
 

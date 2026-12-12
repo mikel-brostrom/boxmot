@@ -370,6 +370,48 @@ def test_recording_settings_keep_resolved_parameters_without_credentials_or_path
     assert "private" not in json.dumps(snapshot) and "secret" not in json.dumps(snapshot)
 
 
+def test_recording_settings_snapshot_effective_component_defaults_and_experiment():
+    """Saved settings describe the resolved components, not unset CLI placeholders."""
+    from boxmot.detectors.specs import DetectorSpec
+    from boxmot.trackers.bytetrack.config import ByteTrackConfig
+    from boxmot.trackers.common.motion.kalman_filters.config import KalmanConfig
+
+    args = SimpleNamespace(
+        detector={"artifact": {"uri": "https://private:secret@models.example/model.pt"}},
+        detector_profile="yolox-x-mot17", detector_checkpoint="ablation",
+        reid={"artifact": {"path": "/private/encoder.pt"}}, reid_profile="lmbn-n-duke",
+        experiment_id="mot17-ablation-yolox-lmbn", tracker="bytetrack",
+        tracker_config="/private/tracker.yaml", conf=None, imgsz=None, classes=None,
+        device="cpu", variable_dt=None,
+    )
+    spec = DetectorSpec(
+        backend="yolox", device="cpu",
+        options=(("classes", (0,)), ("confidence", 0.01), ("image_size", (800, 1440)), ("iou", 0.7)),
+    )
+    kalman = KalmanConfig(type="xyah").resolve(tracker_name="bytetrack")
+    tracker = SimpleNamespace(config=ByteTrackConfig(), kalman_config=kalman)
+    snapshot = runtime._recording_settings(args, SimpleNamespace(detector=SimpleNamespace(spec=spec), tracker=tracker))
+    assert snapshot["experiment"] == "mot17-ablation-yolox-lmbn"
+    assert snapshot["detector"] == "yolox-x-mot17" and snapshot["detector_checkpoint"] == "ablation"
+    assert snapshot["reid"] == "lmbn-n-duke"
+    assert snapshot["tracker_config"] == "tracker.yaml"
+    assert snapshot["conf"] == 0.01 and snapshot["imgsz"] == [800, 1440]
+    assert snapshot["classes"] == [0] and snapshot["iou"] == 0.7
+    assert snapshot["variable_dt"] is False and snapshot["kalman"]["type"] == "xyah"
+    assert snapshot["tracker_parameters"]["track_thresh"] == 0.6
+    assert "private" not in json.dumps(snapshot) and "secret" not in json.dumps(snapshot)
+
+
+def test_recording_settings_identify_an_explicit_named_detector_checkpoint():
+    """An explicit profile/checkpoint selector must not be reduced to 'test'."""
+    from boxmot.detectors.specs import DetectorSpec
+
+    args = SimpleNamespace(detector="yolox-x-mot17/test", tracker="bytetrack")
+    detector = SimpleNamespace(spec=DetectorSpec(backend="yolox", artifact="/models/yolox_x_MOT17_test.pt"))
+    snapshot = runtime._recording_settings(args, SimpleNamespace(detector=detector))
+    assert snapshot["detector"] == "yolox_x_MOT17_test.pt"
+
+
 @pytest.mark.parametrize("outcome", [
     "completed", "completed_generation", "interrupted", "inference_error", "write_error", "cleanup_error",
 ])

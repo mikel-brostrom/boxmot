@@ -139,8 +139,9 @@ automountServiceAccountToken: false
 {{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" (default "" $config.association.embedding_model)) -}}
 {{- fail "association.include_embeddings requires a canonical embedding_model encoder/version identifier" -}}
 {{- end -}}
-{{- if and $config.association.enabled (empty $config.tracking.reid) -}}
-{{- fail "association.include_embeddings requires an explicit config.tracking.reid encoder" -}}
+{{- $experimentReid := and (not (hasKey $config.tracking "reid")) (or (not (hasKey $config.tracking "experiment")) (not (empty $config.tracking.experiment))) -}}
+{{- if and $config.association.enabled (empty $config.tracking.reid) (not $experimentReid) -}}
+{{- fail "association.include_embeddings requires a config.tracking.reid encoder or an experiment with ReID" -}}
 {{- end -}}
 {{- end -}}
 {{- $_ := set $config "camera_id" .camera -}}
