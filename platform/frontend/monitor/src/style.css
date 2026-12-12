@@ -2374,12 +2374,16 @@ td {
   max-height: 55vh;
   overflow: auto;
 }
-.recording-sequence {
+.folder-upload .recording-sequence {
   min-width: 0;
   margin: 0;
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
+  gap: 8px;
+}
+.recording-sequence > p {
+  margin: 0;
 }
 .recording-sequence legend {
   font-weight: 600;
@@ -2387,16 +2391,20 @@ td {
 }
 .recording-sequence .recording-include {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
 }
-.recording-include input {
-  width: auto;
+.folder-upload .recording-include input {
+  width: 17px;
+  height: 17px;
+  min-height: 17px;
+  accent-color: var(--accent);
 }
 .recording-path {
   overflow-wrap: anywhere;
 }
-.recording-settings {
+.folder-upload .recording-settings {
   min-width: 0;
   border: 0;
   padding: 0;
