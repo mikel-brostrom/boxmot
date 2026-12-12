@@ -690,6 +690,8 @@ inspector; the selected local identity remains explicit.
 
 Tracking boxes and labels use a stable color per local track ID, matching the
 Python video renderer. Saved playback and alert evidence use the same colors.
+Live view labels scale with the box size and stay between 10 and 14 screen
+pixels when you resize or enlarge a camera, keeping small objects readable.
 Selection adds a thicker outline; keyboard focus also adds a dashed outline.
 Colors repeat for the same ID across cameras and sessions, so use the full
 identity when comparing objects.

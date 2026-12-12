@@ -291,6 +291,101 @@ test("track colors follow identity across frames and seeks, including OBB and in
   expect(state.errors).toEqual([]);
 });
 
+test("track labels scale with box size while staying readable in grid, enlarged and mobile views", async ({
+  page,
+}) => {
+  const geometries = [
+    [20, 0, 40, 20],
+    [90, 90, 210, 240],
+    [30, 20, 610, 460],
+    [460, 180, 60, 120, 0],
+    [460, 350, 60, 120, 0.7],
+  ];
+  const state = await fixture(page, [baseRun], {
+    tracksForFrame: () =>
+      geometries.map((geometry, track_id) => ({
+        track_id,
+        class_id: 0,
+        class_name: "Person",
+        geometry_mode: track_id >= 3 ? "obb" : "aabb",
+        geometry,
+        score: 0.9,
+        attributes: null,
+      })),
+  });
+  const labels = card(page).locator(".track-box text");
+  await expect(labels).toHaveCount(5);
+  const measurements = () =>
+    labels.evaluateAll((elements) =>
+      elements.map((element) => {
+        const text = element as SVGTextElement;
+        const scale = text.getScreenCTM()!.a;
+        const style = getComputedStyle(text);
+        const bounds = text.getBoundingClientRect();
+        const viewport = text.ownerSVGElement!.getBoundingClientRect();
+        return {
+          size: Number.parseFloat(style.fontSize) * scale,
+          top:
+            bounds.top -
+            viewport.top -
+            (Number.parseFloat(style.strokeWidth) * scale) / 2,
+        };
+      }),
+    );
+  const assertLabelSizes = async () => {
+    // ResizeObserver updates after layout. Check the rendered screen size,
+    // rather than the SVG font size expressed in source-frame coordinates.
+    await expect
+      .poll(async () =>
+        (await measurements()).every(
+          (label) =>
+            label.size >= 9.9 && label.size <= 14.1 && label.top >= -0.5,
+        ),
+      )
+      .toBe(true);
+    const sizes = (await measurements()).map((label) => label.size);
+    expect(sizes[0]).toBeLessThan(sizes[2]);
+    expect(sizes[1]).toBeGreaterThanOrEqual(sizes[0] - 0.1);
+    expect(sizes[1]).toBeLessThanOrEqual(sizes[2] + 0.1);
+    expect(sizes[3]).toBeCloseTo(sizes[4], 1);
+    await expect(labels).toHaveText([
+      "Person · 0",
+      "Person · 1",
+      "Person · 2",
+      "Person · 3",
+      "Person · 4",
+    ]);
+  };
+
+  await assertLabelSizes();
+  await page
+    .getByRole("button", { name: "Enlarge mot17-04", exact: true })
+    .click();
+  await expect(card(page)).toHaveClass(/expanded/);
+  await assertLabelSizes();
+  await page
+    .getByRole("button", { name: "Show grid mot17-04", exact: true })
+    .click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertLabelSizes();
+  await page
+    .getByRole("button", { name: "Enlarge mot17-04", exact: true })
+    .click();
+  await assertLabelSizes();
+
+  const small = card(page).getByRole("button", {
+    name: "Select Person track 0",
+    exact: true,
+  });
+  await small.focus();
+  await small.press("Enter");
+  await expect(small).toHaveAttribute("aria-pressed", "true");
+  await expect(small.locator("text")).toHaveCSS("fill", "rgb(242, 60, 60)");
+  await assertLabelSizes();
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
 test("completed recording plays offline with exact empty, AABB and OBB frames without processing writes", async ({
   page,
 }) => {

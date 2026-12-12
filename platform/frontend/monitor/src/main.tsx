@@ -248,6 +248,25 @@ function CameraView({
   statusText?: string;
   emptyText?: string;
 }) {
+  const imageRef = useRef<HTMLDivElement>(null);
+  const [imageSize, setImageSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const element = imageRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      setImageSize({
+        width: entry.contentRect.width,
+        height: entry.contentRect.height,
+      });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  // SVG images use "meet" scaling, including letterboxing in camera tiles.
+  const imageScale =
+    frame && imageSize.width > 0 && imageSize.height > 0
+      ? Math.min(imageSize.width / frame.width, imageSize.height / frame.height)
+      : 1;
   const recording = camera.source_type === "recording";
   const historical = !recording && requestedAt !== null;
   const gap =
@@ -307,7 +326,7 @@ function CameraView({
         </button>
       </header>
       {controls}
-      <div className="camera-image">
+      <div className="camera-image" ref={imageRef}>
         {videoMode ? (
           video || (
             <div className="camera-empty">Video paused while out of view.</div>
@@ -332,12 +351,38 @@ function CameraView({
                 selected &&
                 identityKey(selected) ===
                   identityKey({ ...frame, track_id: track.track_id });
-              const points = polygon(track),
-                x = Math.max(0, Math.min(...points.map((p) => p[0]))),
-                y = Math.max(
-                  frame.width / 40,
-                  Math.min(...points.map((p) => p[1])),
-                );
+              const points = polygon(track);
+              const [a, b, c, d] = track.geometry;
+              const boxWidth = Math.abs(
+                track.geometry_mode === "obb" ? c : c - a,
+              );
+              const boxHeight = Math.abs(
+                track.geometry_mode === "obb" ? d : d - b,
+              );
+              const fontSize =
+                Math.min(
+                  14,
+                  Math.max(
+                    10,
+                    Math.sqrt(boxWidth * boxHeight) * imageScale * 0.12,
+                  ),
+                ) / imageScale;
+              const padding = fontSize * 0.2;
+              const text = `${label(track)} · ${track.track_id}`;
+              const x = Math.max(
+                padding,
+                Math.min(
+                  Math.min(...points.map((point) => point[0])) + padding,
+                  frame.width - text.length * fontSize * 0.65 - padding,
+                ),
+              );
+              const y = Math.min(
+                frame.height - padding - fontSize * 0.25,
+                Math.max(
+                  fontSize + padding,
+                  Math.min(...points.map((point) => point[1])) - padding,
+                ),
+              );
               return (
                 <g
                   key={track.track_id}
@@ -365,14 +410,14 @@ function CameraView({
                     strokeWidth={Math.max(2, frame.width / 450)}
                   />
                   <text
-                    x={x + 4}
-                    y={y - 6}
-                    fontSize={frame.width / 32}
+                    x={x}
+                    y={y}
+                    fontSize={fontSize}
                     paintOrder="stroke"
                     stroke="#132321"
-                    strokeWidth="3"
+                    strokeWidth={fontSize * 0.1}
                   >
-                    {label(track)} · {track.track_id}
+                    {text}
                   </text>
                 </g>
               );
