@@ -2,6 +2,7 @@ import { openWorkspace } from "./navigation";
 import { openSession } from "./session";
 import { expect, test, type Page } from "@playwright/test";
 import type { IncidentEvent, IncidentZone } from "../src/incidents";
+import type { Track } from "../src/domain";
 
 const image =
   "data:image/svg+xml," +
@@ -67,7 +68,11 @@ function incident(
   };
 }
 
-async function mockIncidents(page: Page, initial: IncidentEvent[] = []) {
+async function mockIncidents(
+  page: Page,
+  initial: IncidentEvent[] = [],
+  tracks: Track[] = [],
+) {
   const state = {
     events: initial,
     polls: { "north-gate": 0, "south-gate": 0 } as Record<string, number>,
@@ -126,7 +131,7 @@ async function mockIncidents(page: Page, initial: IncidentEvent[] = []) {
           width: 1920,
           height: 1080,
           image,
-          tracks: [],
+          tracks,
         },
       });
     if (path === "/api/incidents/status") return respond({ enabled: true });
@@ -197,6 +202,72 @@ async function nextPoll(
   await page.clock.runFor(5100);
   await expect.poll(() => state.polls[cameraId]).toBeGreaterThan(previous);
 }
+
+test("live and incident evidence preserve distinct track colors for AABB and OBB objects", async ({
+  page,
+}) => {
+  const base = incident("colored-evidence");
+  const tracks: Track[] = [
+    { ...base.track!, track_id: 0, geometry: [200, 80, 320, 300] },
+    { ...base.track!, track_id: 1, geometry: [500, 80, 620, 300] },
+    {
+      ...base.track!,
+      track_id: 2,
+      geometry_mode: "obb",
+      geometry: [900, 220, 120, 200, 0.3],
+    },
+  ];
+  const event: IncidentEvent = {
+    ...base,
+    type: "occupancy",
+    zone: { ...base.zone, type: "occupancy", count_threshold: 2 },
+    track_id: null,
+    class_id: null,
+    track: null,
+    tracks,
+    count: 3,
+    count_threshold: 2,
+  };
+  const state = await mockIncidents(page, [event], tracks);
+  await page.goto("/");
+  const colors = ["rgb(242, 60, 60)", "rgb(60, 113, 242)", "rgb(166, 242, 60)"];
+  const live = page.getByRole("region", { name: "north-gate", exact: true });
+  await expect(live.locator(".track-box")).toHaveCount(3);
+  for (const [id, color] of colors.entries()) {
+    const track = live.getByRole("button", {
+      name: `Select Person track ${id}`,
+      exact: true,
+    });
+    await expect(track.locator("polygon")).toHaveCSS("stroke", color);
+    await expect(track.locator("text")).toHaveCSS("fill", color);
+  }
+  await openWorkspace(page, "Alerts");
+  await page
+    .locator(".incident-list")
+    .getByRole("button", { name: /Occupancy alert — Entrance/ })
+    .click();
+  const evidence = page
+    .getByRole("region", { name: "Selected alert", exact: true })
+    .getByRole("img", {
+      name: "Alert evidence for Entrance, 3 objects",
+      exact: true,
+    });
+  await expect(evidence).toBeVisible();
+  const outlines = evidence.locator(".incident-track-overlay");
+  await expect(outlines).toHaveCount(3);
+  for (const [id, color] of colors.entries()) {
+    await expect(outlines.nth(id)).toHaveCSS("color", color);
+    await expect(outlines.nth(id)).toHaveCSS("stroke", color);
+  }
+  const points = (await outlines.nth(2).getAttribute("points"))!
+    .split(" ")
+    .map((point) => point.split(",").map(Number));
+  expect(points).toHaveLength(4);
+  expect(points[0][1]).not.toBe(points[1][1]);
+  expect(state.evidence).toContain(event.id);
+  expect(state.acknowledged).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
 
 test("new dwell alerts survive navigation, open exact evidence and do not replay", async ({
   page,

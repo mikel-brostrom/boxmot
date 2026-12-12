@@ -51,6 +51,7 @@ import type {
 import { CameraFeed } from "./CameraFeed";
 import { recordingTime } from "./recordingPlayback";
 import { retainFrame } from "./live";
+import { trackColor } from "./trackColors";
 import { AssociationStatus, GlobalIdentity } from "./Association";
 import {
   associationInScope,
@@ -341,9 +342,16 @@ function CameraView({
                 <g
                   key={track.track_id}
                   className={`track-box ${active ? "selected" : ""}`}
+                  style={
+                    {
+                      color: trackColor(track.track_id),
+                      "--track-stroke-width": `${Math.max(2, frame.width / 450)}px`,
+                    } as React.CSSProperties
+                  }
                   role="button"
                   tabIndex={0}
                   aria-label={`Select ${label(track)} track ${track.track_id}`}
+                  aria-pressed={Boolean(active)}
                   onClick={() => choose(frame, track)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {

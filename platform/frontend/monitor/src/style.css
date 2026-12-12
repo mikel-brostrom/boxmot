@@ -569,25 +569,29 @@ main {
 }
 .track-box {
   cursor: pointer;
-  fill: transparent;
-  stroke: #dae6da;
+  stroke: currentColor;
+}
+.track-box polygon {
+  fill: currentColor;
+  fill-opacity: 0;
 }
 .track-box text {
-  fill: white;
+  fill: currentColor;
   stroke: #142820;
   font-weight: 500;
 }
-.track-box:hover,
-.track-box.selected {
-  stroke: #64e6b7;
-  fill: #5bcda41a;
-}
-.track-box.selected text {
-  fill: #aaf8ce;
+.track-box:hover polygon,
+.track-box.selected polygon,
+.track-box:focus-visible polygon {
+  stroke-width: calc(var(--track-stroke-width) * 1.75);
+  fill-opacity: 0.12;
 }
 .track-box:focus {
   outline: none;
-  stroke: #93ffcd;
+}
+.track-box:focus-visible polygon {
+  stroke-dasharray: calc(var(--track-stroke-width) * 3)
+    calc(var(--track-stroke-width) * 2);
 }
 .frame-stamp {
   position: absolute;
@@ -1905,7 +1909,7 @@ td {
 }
 .incident-track-overlay {
   fill: none;
-  stroke: #ffda7a;
+  stroke: currentColor;
   stroke-width: 3;
 }
 .incident-zones article {

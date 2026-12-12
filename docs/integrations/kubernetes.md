@@ -688,6 +688,12 @@ sessions do not identify the same object. Optional [cross-camera association](#c
 adds a separate global ID and links to retained camera-track sightings in the
 inspector; the selected local identity remains explicit.
 
+Tracking boxes and labels use a stable color per local track ID, matching the
+Python video renderer. Saved playback and alert evidence use the same colors.
+Selection adds a thicker outline; keyboard focus also adds a dashed outline.
+Colors repeat for the same ID across cameras and sessions, so use the full
+identity when comparing objects.
+
 Use **Camera group** to choose **All cameras**, a named group or **Ungrouped
 cameras** when available. Groups are the same saved camera sets used by the
 [Calibration workspace](#camera-calibration). The choice carries between Live view

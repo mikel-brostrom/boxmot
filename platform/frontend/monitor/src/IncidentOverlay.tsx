@@ -1,6 +1,7 @@
 import { polygon } from "./domain";
 import { incidentTracks, lineSideLabels } from "./incidents";
 import type { IncidentEvent, RuleType, ZonePoint } from "./incidents";
+import { trackColor } from "./trackColors";
 
 /** Draw normalized rule geometry on either the current frame or retained evidence. */
 export function RuleGeometry({
@@ -67,6 +68,7 @@ export function IncidentOverlay({ event }: { event: IncidentEvent }) {
           key={`${track.track_id}-${index}`}
           aria-label="Triggering tracked object"
           className="incident-track-overlay"
+          style={{ color: trackColor(track.track_id) }}
           vectorEffect="non-scaling-stroke"
           points={polygon(track)
             .map((point) => point.join(","))

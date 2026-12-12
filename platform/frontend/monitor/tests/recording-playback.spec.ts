@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openSession } from "./session";
+import type { Track } from "../src/domain";
 import type { RecordingRun } from "../src/recordingPlayback";
 
 const png = Buffer.from(
@@ -29,6 +30,7 @@ async function fixture(
     imageDelay?: number;
     pageSize?: number;
     laterPageDelay?: number;
+    tracksForFrame?: (index: number) => Track[];
   } = {},
 ) {
   const state = {
@@ -111,7 +113,8 @@ async function fixture(
             retained: false,
             image: `/api/recordings/${run.recording_id}/frames/${index}`,
             tracks:
-              index === 0
+              options.tracksForFrame?.(index) ??
+              (index === 0
                 ? []
                 : [
                     {
@@ -126,7 +129,7 @@ async function fixture(
                       score: 0.9,
                       attributes: null,
                     },
-                  ],
+                  ]),
           };
         },
       );
@@ -177,6 +180,116 @@ const seek = async (page: Page, index: number) => {
   });
   await range.fill(String(index));
 };
+
+test("track colors follow identity across frames and seeks, including OBB and interaction states", async ({
+  page,
+}) => {
+  const colors = [
+    "rgb(242, 60, 60)",
+    "rgb(60, 113, 242)",
+    "rgb(166, 242, 60)",
+    "rgb(242, 60, 219)",
+    "rgb(60, 242, 211)",
+    "rgb(242, 158, 60)",
+  ];
+  const state = await fixture(page, [baseRun], {
+    tracksForFrame(index) {
+      const shift = Math.min(index, 5);
+      const tracks: Track[] = colors.map((_, id) => ({
+        track_id: id,
+        class_id: 0,
+        class_name: "Person",
+        geometry_mode: id === 2 ? "obb" : "aabb",
+        geometry:
+          id === 2
+            ? [280 + shift, 130, 50, 90, 0.4]
+            : [
+                30 + (id % 4) * 110 + shift,
+                70 + Math.floor(id / 4) * 170,
+                95 + (id % 4) * 110 + shift,
+                170 + Math.floor(id / 4) * 170,
+              ],
+        score: 0.9,
+        attributes: null,
+      }));
+      return index % 2 ? tracks.reverse() : tracks;
+    },
+  });
+  const track = (id: number) =>
+    card(page).getByRole("button", {
+      name: `Select Person track ${id}`,
+      exact: true,
+    });
+  const assertColors = async () => {
+    await expect(card(page).locator(".track-box")).toHaveCount(6);
+    for (const [id, color] of colors.entries()) {
+      await expect(track(id)).toHaveCSS("color", color);
+      await expect(track(id).locator("polygon")).toHaveCSS("stroke", color);
+      await expect(track(id).locator("text")).toHaveCSS("fill", color);
+      await expect(track(id).locator("text")).toHaveText(`Person · ${id}`);
+    }
+  };
+  await assertColors();
+  const oriented = track(2);
+  const points = (await oriented.locator("polygon").getAttribute("points"))!
+    .split(" ")
+    .map((point) => point.split(",").map(Number));
+  expect(points).toHaveLength(4);
+  expect(points[0][1]).not.toBe(points[1][1]);
+
+  const normalWidth = await track(0)
+    .locator("polygon")
+    .evaluate((element) =>
+      Number.parseFloat(getComputedStyle(element).strokeWidth),
+    );
+  await track(0).hover();
+  await expect(track(0).locator("polygon")).toHaveCSS("stroke", colors[0]);
+  await expect(track(0).locator("text")).toHaveCSS("fill", colors[0]);
+  await expect(track(0).locator("polygon")).toHaveCSS("fill-opacity", "0.12");
+  expect(
+    await track(0)
+      .locator("polygon")
+      .evaluate((element) =>
+        Number.parseFloat(getComputedStyle(element).strokeWidth),
+      ),
+  ).toBeGreaterThan(normalWidth);
+  await page.mouse.move(0, 0);
+  await expect(track(0).locator("polygon")).toHaveCSS("fill-opacity", "0");
+
+  await track(1).focus();
+  await page.keyboard.press("Tab");
+  await expect(oriented).toBeFocused();
+  await expect(oriented.locator("polygon")).not.toHaveCSS(
+    "stroke-dasharray",
+    "none",
+  );
+  await expect(oriented.locator("polygon")).toHaveCSS("stroke", colors[2]);
+  await expect(oriented.locator("text")).toHaveCSS("fill", colors[2]);
+  await oriented.press("Enter");
+  await expect(oriented).toHaveAttribute("aria-pressed", "true");
+  await expect(oriented.locator("polygon")).toHaveCSS("fill-opacity", "0.12");
+  expect(
+    await oriented
+      .locator("polygon")
+      .evaluate((element) =>
+        Number.parseFloat(getComputedStyle(element).strokeWidth),
+      ),
+  ).toBeGreaterThan(normalWidth);
+  await assertColors();
+
+  for (const index of [1, 200, 0]) {
+    await seek(page, index);
+    await expect(
+      card(page).getByRole("group", {
+        name: `Tracked objects in frame ${index + 1}`,
+        exact: true,
+      }),
+    ).toBeVisible();
+    await assertColors();
+  }
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
 
 test("completed recording plays offline with exact empty, AABB and OBB frames without processing writes", async ({
   page,

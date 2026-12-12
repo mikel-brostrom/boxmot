@@ -387,7 +387,8 @@ function IncidentEvidence({
           </svg>
           <figcaption>
             Retained trigger image · region revision {event.zone_revision}.
-            Dashed green: rule geometry · yellow: triggering objects.
+            Dashed green: rule geometry · colored boxes: triggering objects,
+            with a stable color per track ID.
             {event.evidence_truncated &&
               " Only the first 32 objects are highlighted."}
           </figcaption>
