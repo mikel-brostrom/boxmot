@@ -30,11 +30,11 @@ live health and transient exact tracking frames independently of PostgreSQL.
 Retained history remains accessible while a camera worker is
 stopped. No camera source credentials or database URLs reach the browser.
 
-Existing schema version 1–9 databases need the guide's explicit additive
-upgrade to **schema version 10** before starting updated clients, even when
+Existing schema version 1–10 databases need the guide's explicit additive
+upgrade to **schema version 11** before starting updated clients, even when
 association is disabled. Stop every database client before upgrading, including
 the dashboard, calibration worker and association service. Use a unique migration ID such as
-`v10-001`; the chart does not run upgrade hooks. The upgrade
+`v11-001`; the chart does not run upgrade hooks. The upgrade
 preserves PostgreSQL records and does not import previous filesystem preview
 archives.
 
@@ -55,6 +55,8 @@ Examples are overlays on the chart defaults:
 | `examples/eks.yaml` | Existing PostgreSQL and RWX output claim, with a provisioned EBS storage class. |
 | `examples/gpu-vllm.yaml` | GPU model serving while camera tracking remains on CPU. |
 | `examples/camera-registry.yaml` | Camera registration and a namespace-scoped workload controller. |
+| `examples/recordings.yaml` | Shared source-image storage for folder uploads and recorded playback. |
+| `examples/materializations.yaml` | Read-only access to existing materialized builds and original datasets for recorded tracking. |
 | `examples/monitor.yaml` | Monitor/Investigate dashboard with bounded sampled imagery. |
 | `examples/oidc.yaml` | Optional OIDC sign-in for the dashboard and its APIs, using an existing identity provider. |
 | `examples/live.yaml` | Independent live tracking frames, capture freshness controls and optional WebRTC relay. |

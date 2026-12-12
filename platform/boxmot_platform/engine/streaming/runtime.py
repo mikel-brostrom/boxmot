@@ -275,7 +275,18 @@ def run_stream(config: StreamConfig) -> None:
 
             pipeline_options["outputs"] = PipelineOutputs(embeddings=True)
         tracking_args = config.tracking_args()
-        pipeline = build_tracking_pipeline(tracking_args, profiler=profiler, **pipeline_options)
+        materialized = None
+        if recording_capture is not None and recording_capture.materialization is not None:
+            from boxmot_platform.engine.streaming.materializations import MaterializedReplay
+
+            materialized = MaterializedReplay(
+                config.materializations_root, recording_capture, tracking_args,
+                profiler=profiler, **pipeline_options,
+            )
+            resources.callback(materialized.close)
+            pipeline = materialized.pipeline
+        else:
+            pipeline = build_tracking_pipeline(tracking_args, profiler=profiler, **pipeline_options)
         health.initialized = True
         delay = min(1.0, config.reconnect_max_s)
         last_maintenance = last_report = last_metrics = 0.0
@@ -347,6 +358,12 @@ def run_stream(config: StreamConfig) -> None:
                             pipeline.reset()
                             if recorded:
                                 settings = _recording_settings(tracking_args, pipeline)
+                                if materialized is not None:
+                                    if "experiment" in settings:
+                                        settings["tracker_experiment"] = settings.pop("experiment")
+                                    settings.update(materialized.settings())
+                                    settings.pop("detector_checkpoint", None)
+                                    settings.pop("half", None)
                                 if config.processing_generation is not None:
                                     settings["processing_generation"] = config.processing_generation
                                 with journal.transaction() as db:
@@ -402,18 +419,24 @@ def run_stream(config: StreamConfig) -> None:
                             with profiler.activate((frame.sample_id,)):
                                 profiler.begin_pipeline(frame.sample_id)
                                 try:
-                                    result = pipeline.step(frame)
+                                    result = (
+                                        pipeline.step_detections(frame, materialized.detections(frame))
+                                        if materialized is not None else pipeline.step(frame)
+                                    )
                                 finally:
                                     profiler.end_pipeline(frame.sample_id)
                             result_at = time.monotonic()
                             health.observe_latency("pipeline", result_at - started)
                             health.observe_latency("receipt_to_result", max(0, result_at - captured.captured_at))
                             lease.check()
+                            names = (
+                                materialized.names if materialized is not None
+                                else getattr(getattr(pipeline, "detector", None), "names", {})
+                            )
                             # Publish transient imagery after the ownership fence,
                             # before durable output I/O. It is never history evidence.
                             if live is not None and live.wants_frame():
                                 live_tracks = _json_tracks(result, include_attributes=False)
-                                names = getattr(getattr(pipeline, "detector", None), "names", {})
                                 for row in live_tracks:
                                     if isinstance(names, dict) and row["class_id"] in names:
                                         row["class_name"] = str(names[row["class_id"]])
@@ -433,7 +456,6 @@ def run_stream(config: StreamConfig) -> None:
                             persistence_started = time.monotonic()
                             if recorded:
                                 result_tracks = _json_tracks(result, include_attributes=False)
-                                names = getattr(getattr(pipeline, "detector", None), "names", {})
                                 for row in result_tracks:
                                     if isinstance(names, dict) and row["class_id"] in names:
                                         row["class_name"] = str(names[row["class_id"]])
@@ -499,7 +521,6 @@ def run_stream(config: StreamConfig) -> None:
                                     health.source_state = "processing"
                             if preview is not None:
                                 preview_tracks = _json_tracks(result, include_attributes=False)
-                                names = getattr(getattr(pipeline, "detector", None), "names", {})
                                 for row in preview_tracks:
                                     if isinstance(names, dict) and row["class_id"] in names:
                                         row["class_name"] = str(names[row["class_id"]])

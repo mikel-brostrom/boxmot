@@ -170,7 +170,7 @@ def test_stream_early_close_releases_decoder_and_files(materialized_build, monke
         original_close(self)
 
     monkeypatch.setattr(IndexedEmbeddingReader, "close", recording_close)
-    stream = CachedVisionDataset._stream_sequence(materialized_build["root"], sequence_id="seq-a", load_embeddings=True)
+    stream = CachedVisionDataset.stream_sequence(materialized_build["root"], sequence_id="seq-a", load_embeddings=True)
     iterator = iter(stream)
     first = next(iterator)
     iterator.close()
@@ -212,7 +212,7 @@ def test_many_image_files_keep_only_one_parquet_handle_open(tmp_path, monkeypatc
 @pytest.mark.parametrize("source", ["manifest.json", "_SUCCESS", "instances/part-00000.parquet"])
 def test_retained_sequence_metadata_detects_source_mutation(materialized_build, source) -> None:
     root = materialized_build["root"]
-    stream = CachedVisionDataset._stream_sequence(root, sequence_id="seq-a", load_embeddings=True)
+    stream = CachedVisionDataset.stream_sequence(root, sequence_id="seq-a", load_embeddings=True)
     assert stream.source_is_current()
     path = root / source
     path.write_bytes(path.read_bytes() + b" ")
@@ -221,7 +221,7 @@ def test_retained_sequence_metadata_detects_source_mutation(materialized_build, 
 
 def test_retained_sequence_metadata_detects_added_shards(materialized_build) -> None:
     root = materialized_build["root"]
-    stream = CachedVisionDataset._stream_sequence(root, sequence_id="seq-a")
+    stream = CachedVisionDataset.stream_sequence(root, sequence_id="seq-a")
     assert stream.source_is_current()
     path = root / "instances" / "extra.parquet"
     path.write_bytes((root / "instances" / "part-00000.parquet").read_bytes())

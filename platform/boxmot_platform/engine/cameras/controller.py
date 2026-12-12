@@ -46,6 +46,8 @@ class ControllerConfig:
     poll_interval_s: float = 5
     health_port: int = 8080
     recordings_claim: str = ""
+    materializations_claim: str = ""
+    materializations_root: str | None = None
 
     def __post_init__(self) -> None:
         for field in ("scope", "namespace", "resource_prefix"):
@@ -54,11 +56,22 @@ class ControllerConfig:
                 raise ConfigurationError(f"Controller {field} must be a DNS label.")
         if len(self.resource_prefix) > 24:
             raise ConfigurationError("Controller resource_prefix must contain at most 24 characters.")
-        if not isinstance(self.recordings_claim, str) or (self.recordings_claim and (
-            len(self.recordings_claim) > 253
-            or any(not _DNS.fullmatch(part) for part in self.recordings_claim.split("."))
-        )):
-            raise ConfigurationError("Controller recordings_claim must name an administrator-owned PVC.")
+        for field in ("recordings_claim", "materializations_claim"):
+            value = getattr(self, field)
+            if not isinstance(value, str) or (value and (
+                len(value) > 253 or any(not _DNS.fullmatch(part) for part in value.split("."))
+            )):
+                raise ConfigurationError(f"Controller {field} must name an administrator-owned PVC.")
+        if self.materializations_root is not None and (
+            not isinstance(self.materializations_root, str) or "\x00" in self.materializations_root
+            or not Path(self.materializations_root).is_absolute()
+            or ".." in Path(self.materializations_root).parts
+        ):
+            raise ConfigurationError("Controller materializations_root must be an absolute directory or null.")
+        if bool(self.materializations_claim) != (self.materializations_root is not None):
+            raise ConfigurationError("Controller materializations require a PVC and a build directory.")
+        if self.materializations_claim and not self.recordings_claim:
+            raise ConfigurationError("Controller materializations require recording storage.")
         if not isinstance(self.database_url_env, str) or not re.fullmatch(
             r"[A-Z_][A-Z0-9_]{0,127}", self.database_url_env
         ):
@@ -176,6 +189,8 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
             source_type="recording", recording_id=camera["recording_id"], recordings_root="/recordings",
             processing_generation=generation,
         )
+        if config.materializations_claim:
+            profile["materializations_root"] = config.materializations_root
         # Recordings have no synchronized capture time or live transport.
         profile["association"] = {"enabled": False}
         profile["media"] = {"enabled": False}
@@ -193,6 +208,15 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
         pod.setdefault("volumes", []).append({
             "name": "recordings", "persistentVolumeClaim": {"claimName": config.recordings_claim, "readOnly": True},
         })
+        if config.materializations_claim:
+            worker["volumeMounts"].append({
+                "name": "materializations", "mountPath": config.materializations_root,
+                "subPath": "builds", "readOnly": True,
+            })
+            pod["volumes"].append({
+                "name": "materializations",
+                "persistentVolumeClaim": {"claimName": config.materializations_claim, "readOnly": True},
+            })
     annotations = deployment["spec"]["template"]["metadata"].setdefault("annotations", {})
     annotations["checksum/config"] = digest
     if recorded:

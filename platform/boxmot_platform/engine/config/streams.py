@@ -27,6 +27,7 @@ class StreamConfig:
     recording_id: str = ""
     processing_generation: int | None = None
     recordings_root: Path = Path("/recordings")
+    materializations_root: Path | None = None
     database_url_env: str = "BOXMOT_ATTRIBUTES_DATABASE_URL"
     attributes: Any = "person-appearance-vllm-cpu"
     attributes_host: str | None = None
@@ -108,6 +109,15 @@ class StreamConfig:
         if not isinstance(self.recordings_root, (str, Path)) or not str(self.recordings_root).strip():
             raise ConfigurationError("recordings_root must be a directory path.")
         object.__setattr__(self, "recordings_root", Path(self.recordings_root))
+        if self.materializations_root is not None:
+            if (
+                not isinstance(self.materializations_root, (str, Path))
+                or "\x00" in str(self.materializations_root)
+                or not Path(self.materializations_root).is_absolute()
+                or ".." in Path(self.materializations_root).parts
+            ):
+                raise ConfigurationError("materializations_root must be an absolute directory or null.")
+            object.__setattr__(self, "materializations_root", Path(self.materializations_root))
         if self.timestamp_source not in ("capture", "media"):
             raise ConfigurationError("timestamp_source must be 'capture' or 'media'.")
         if self.rtsp_transport not in ("auto", "tcp", "udp"):

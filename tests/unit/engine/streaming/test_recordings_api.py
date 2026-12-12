@@ -113,6 +113,44 @@ def manifest_body():
     }, data
 
 
+def test_materialization_selection_is_authenticated_and_path_free(api):
+    request, gateway, registry, auth = api
+    assert request("GET", "/api/materializations")[0] == 404
+
+    class Materializations:
+        def __init__(self):
+            self.imports = []
+
+        def list(self):
+            return [{"build_id": "a" * 64, "sequences": [{"sequence_id": "MOT17-02", "split": "train"}]}]
+
+        def import_sequence(self, build_id, *, sequence_id, split):
+            self.imports.append((build_id, sequence_id, split))
+            return {"id": "b" * 32, "state": "ready"}
+
+        def close(self):
+            pass
+
+    materializations = gateway._materializations = Materializations()
+    status, config = request("GET", "/api/recordings/status")
+    assert status == 200 and config["materializations_enabled"]
+    assert not {"root", "materializations_root", "materialization_data_root"} & set(config)
+    assert request("GET", "/api/materializations")[1]["builds"] == materializations.list()
+    route = f"/api/materializations/{'a' * 64}/recordings"
+    payload = {"sequence_id": "MOT17-02", "split": "train"}
+    auth.denied = 403
+    assert request("POST", route, payload)[0] == 403
+    assert materializations.imports == []
+    auth.denied = 0
+    assert request("POST", route, {**payload, "path": "/tmp/private"})[0] == 400
+    assert request("POST", route, {"sequence_id": {}, "split": "train"})[0] == 400
+    assert request("GET", "/api/materializations?root=/tmp")[0] == 400
+    assert request("POST", "/api/materializations/../../etc/recordings", payload)[0] == 404
+    assert request("POST", route, payload) == (200, {"recording": {"id": "b" * 32, "state": "ready"}})
+    assert materializations.imports == [("a" * 64, "MOT17-02", "train")]
+    assert registry.records == []  # Import never starts processing or silently registers a camera.
+
+
 def test_upload_camera_preview_and_reference_protection(api):
     request, gateway, registry, _ = api
     status, config = request("GET", "/api/recordings/status")

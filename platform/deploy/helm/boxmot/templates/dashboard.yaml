@@ -13,6 +13,10 @@ data:
     recordings:
       enabled: true
       root: /recordings
+      {{- if .Values.materializations.enabled }}
+      materializations_root: {{ printf "%s/builds" .Values.materializations.mountPath | quote }}
+      materialization_data_root: {{ printf "%s/datasets" .Values.materializations.mountPath | quote }}
+      {{- end }}
       max_upload_bytes: {{ int64 .Values.recordings.maxUploadBytes }}
       max_total_bytes: {{ int64 .Values.recordings.maxTotalBytes }}
     {{- end }}
@@ -81,6 +85,7 @@ spec:
         checksum/media: {{ toJson .Values.mediaRelay | sha256sum }}
         checksum/oidc: {{ toJson .Values.dashboard.oidc | sha256sum }}
         checksum/recordings: {{ toJson .Values.recordings | sha256sum }}
+        checksum/materializations: {{ toJson .Values.materializations | sha256sum }}
         boxmot.io/secret-revision: {{ .Values.secretRevision | quote }}
     spec:
       automountServiceAccountToken: false
@@ -132,6 +137,9 @@ spec:
             {{- if .Values.recordings.enabled }}
             - {name: recordings, mountPath: /recordings}
             {{- end }}
+            {{- if .Values.materializations.enabled }}
+            - {name: materializations, mountPath: {{ .Values.materializations.mountPath | quote }}, readOnly: true}
+            {{- end }}
       volumes:
         - name: config
           configMap: {name: {{ $name }}}
@@ -139,6 +147,12 @@ spec:
         - name: recordings
           persistentVolumeClaim:
             claimName: {{ include "boxmot.claimName" (dict "name" (printf "%s-recordings" (include "boxmot.fullname" .)) "persistence" .Values.recordings.persistence) }}
+        {{- end }}
+        {{- if .Values.materializations.enabled }}
+        - name: materializations
+          persistentVolumeClaim:
+            claimName: {{ .Values.materializations.existingClaim | quote }}
+            readOnly: true
         {{- end }}
 ---
 apiVersion: v1

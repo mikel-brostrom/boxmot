@@ -63,6 +63,16 @@
       },
       "required": ["enabled", "maxUploadBytes", "maxTotalBytes", "persistence"]
     },
+    "materializations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "existingClaim": {"anyOf": [{"$ref": "#/definitions/resourceName"}, {"const": ""}]},
+        "mountPath": {"type": "string", "pattern": "^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"}
+      },
+      "required": ["enabled", "existingClaim", "mountPath"]
+    },
     "cameraDefaults": {
       "type": "object",
       "additionalProperties": false,

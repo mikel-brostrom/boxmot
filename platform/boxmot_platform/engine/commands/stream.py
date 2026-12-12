@@ -16,7 +16,7 @@ import click
     help="Network camera or recorded-source YAML configuration.",
 )
 def stream(config_path: Path) -> None:
-    """Process a network camera or uploaded image sequence and retain JSON metadata."""
+    """Process a camera, uploaded sequence or materialized recording and retain results."""
     from boxmot.utils.config import ConfigurationError
     from boxmot_platform.engine.config.streams import load_stream_config
     from boxmot_platform.engine.streaming.runtime import run_stream

@@ -14,6 +14,8 @@ class RecordingsConfig:
 
     enabled: bool = False
     root: str = "/recordings"
+    materializations_root: str | None = None
+    materialization_data_root: str | None = None
     max_frames: int = 10000
     max_file_bytes: int = 16 * 1024 * 1024
     max_upload_bytes: int = 2 * 1024**3
@@ -25,6 +27,17 @@ class RecordingsConfig:
             raise ConfigurationError("recordings.enabled must be a boolean.")
         if not isinstance(self.root, str) or not Path(self.root).is_absolute() or "\x00" in self.root:
             raise ConfigurationError("recordings.root must be an absolute storage directory.")
+        for field in ("materializations_root", "materialization_data_root"):
+            value = getattr(self, field)
+            if value is not None and (
+                not isinstance(value, str) or "\x00" in value
+                or not Path(value).is_absolute() or ".." in Path(value).parts
+            ):
+                raise ConfigurationError(f"recordings.{field} must be an absolute directory or null.")
+        if (self.materializations_root is None) != (self.materialization_data_root is None):
+            raise ConfigurationError("Materializations require both build and source data directories.")
+        if self.materializations_root is not None and not self.enabled:
+            raise ConfigurationError("Materializations require recordings.enabled.")
         for field, maximum in (
             ("max_frames", 100000),
             ("max_file_bytes", 64 * 1024**2),

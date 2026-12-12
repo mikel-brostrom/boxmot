@@ -19,6 +19,7 @@ from boxmot_platform.incidents.evaluator import IncidentEvaluator
 from boxmot_platform.recordings.store import RecordingStore
 from PIL import Image
 
+from boxmot.datasets.manifest import sha256_file
 from boxmot.utils.config import ConfigurationError
 from tests.unit.incidents.test_evaluator import TRACK, ZONE
 
@@ -173,8 +174,9 @@ def test_completed_source_remains_ready_only_while_owned_and_supervised():
 
 
 @pytest.mark.parametrize("processing_seconds_per_frame", [0, 10])
+@pytest.mark.parametrize("materialized", [False, True])
 def test_runtime_processes_each_frame_using_media_time_and_stays_finished(
-    monkeypatch, tmp_path, processing_seconds_per_frame,
+    monkeypatch, tmp_path, processing_seconds_per_frame, materialized,
 ):
     """Fast inference is unpaced; slow inference and persistence never skip frames."""
     recording(tmp_path)
@@ -235,6 +237,7 @@ def test_runtime_processes_each_frame_using_media_time_and_stays_finished(
         @staticmethod
         def begin(_db, **metadata):
             assert state["fenced"] and not processed
+            assert (metadata["settings"].get("input_mode") == "materialized") is materialized
             assert metadata["manifest"] == {
                 "frame_count": 5, "fps": 1, "width": 100, "height": 100, "duration_s": 5,
             }
@@ -259,6 +262,14 @@ def test_runtime_processes_each_frame_using_media_time_and_stays_finished(
             clock[0] += 100  # Session setup must not make the first recording frame stale.
 
         def step(self, frame):
+            assert not materialized, "Materialized recordings must not call perception inference"
+            return self.process(frame)
+
+        def step_detections(self, frame, detections):
+            assert materialized and detections == frame.sample_id
+            return self.process(frame)
+
+        def process(self, frame):
             processed.append((frame.frame_index, frame.timestamp_s))
             clock[0] += processing_seconds_per_frame  # Processing need not match the one-FPS source.
             return None
@@ -322,6 +333,33 @@ def test_runtime_processes_each_frame_using_media_time_and_stays_finished(
     monkeypatch.setattr(runtime, "export_events", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runtime, "prune_outputs", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runtime, "build_tracking_pipeline", lambda *_args, **_kwargs: Pipeline())
+    if materialized:
+        class CachedReplay:
+            names = {0: "person"}
+
+            def __init__(self, _root, capture, _args, **_kwargs):
+                assert capture.materialization is not None
+                self.pipeline = Pipeline()
+
+            def detections(self, frame):
+                return frame.sample_id
+
+            def settings(self):
+                return {"input_mode": "materialized"}
+
+            def close(self):
+                pass
+
+        def capture(*args, **kwargs):
+            result = RecordingCapture(*args, **kwargs)
+            result.materialization = {"build_id": "fixture"}
+            for row in result.frames:
+                row["sha256"] = sha256_file(result.directory / row["file"])
+            return result
+
+        monkeypatch.setattr(runtime, "RecordingCapture", capture)
+        monkeypatch.setattr("boxmot_platform.engine.streaming.materializations.MaterializedReplay", CachedReplay)
+        monkeypatch.setattr(runtime, "build_tracking_pipeline", lambda *_args, **_kwargs: pytest.fail("Model loading"))
     monkeypatch.setattr(runtime, "_json_tracks", lambda *_args, **_kwargs: [TRACK])
     monkeypatch.setattr(preview, "configure_archive", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("boxmot_platform.engine.incidents.runtime.IncidentRecorder", Incidents)

@@ -402,7 +402,7 @@ def _worker_inputs(task: _SequenceReplayTask, *, load_images: bool, load_masks: 
                 load_embeddings=load_embeddings,
             )
         else:
-            dataset = CachedVisionDataset._stream_sequence(
+            dataset = CachedVisionDataset.stream_sequence(
                 task.build,
                 sequence_id=task.sequence_id,
                 split=task.split,
@@ -962,7 +962,7 @@ def _serial_samples(
                 dataset = open_replay_sequence(path, **options)
                 inputs.callback(dataset.close)
             else:
-                dataset = CachedVisionDataset._stream_sequence(build_path, sequence_id=sequence, split=split, **options)
+                dataset = CachedVisionDataset.stream_sequence(build_path, sequence_id=sequence, split=split, **options)
             if len(dataset) != expected:
                 raise RuntimeError(
                     f"Sequence {sequence!r} changed while replay was starting: "

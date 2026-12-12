@@ -59,6 +59,7 @@ class MonitorGateway:
         if recording_settings.enabled and not registry.enabled:
             raise ValueError("Folder uploads require the camera registry.")
         self._recordings_config = recording_settings
+        self._materializations = None
         self._recording_results = recording_results
         self._recordings = None
         if recording_settings.enabled:
@@ -66,6 +67,12 @@ class MonitorGateway:
             from boxmot_platform.recordings.store import RecordingStore
 
             self._recordings = RecordingStore(recording_settings)
+            if recording_settings.materializations_root is not None:
+                from boxmot_platform.recordings.materializations import MaterializationStore
+
+                self._materializations = MaterializationStore(
+                    recording_settings, self._recordings, database_url_env=database_url_env,
+                )
             if self._recording_results is None:
                 self._recording_results = RecordingResults(database_url_env)
         if registry.enabled and cameras:
@@ -210,7 +217,11 @@ class MonitorGateway:
         if parsed.query or parsed.fragment or len(path) > 256:
             raise ValueError("Recordings do not accept query parameters.")
         if method == "GET" and parsed.path == "/api/recordings/status":
-            return {key: value for key, value in asdict(self._recordings_config).items() if key != "root"}
+            return {
+                **{key: value for key, value in asdict(self._recordings_config).items()
+                   if key not in {"root", "materializations_root", "materialization_data_root"}},
+                "materializations_enabled": self._materializations is not None,
+            }
         if self._recordings is None:
             raise KeyError("Folder uploads are not enabled.")
         if parsed.path == "/api/recordings":
@@ -235,6 +246,28 @@ class MonitorGateway:
                 self._recordings.delete(match[1])
             return {"deleted": True}
         raise KeyError("Unknown recording route.")
+
+    def materialization_request(
+        self, method: str, path: str, payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Select administrator-mounted builds without accepting filesystem paths."""
+        parsed = urlsplit(path)
+        if parsed.query or parsed.fragment or len(path) > 256:
+            raise ValueError("Materializations do not accept query parameters.")
+        if self._materializations is None:
+            raise KeyError("Materialized inputs are not enabled.")
+        if method == "GET" and parsed.path == "/api/materializations":
+            return {"builds": self._materializations.list()}
+        match = re.fullmatch(r"/api/materializations/([a-f0-9]{64})/recordings", parsed.path)
+        if method == "POST" and match:
+            if not isinstance(payload, dict) or set(payload) != {"sequence_id", "split"}:
+                raise ValueError("Choose a sequence and split from the materialization.")
+            if any(not isinstance(value, str) or not 1 <= len(value) <= 256 for value in payload.values()):
+                raise ValueError("Invalid materialization sequence or split.")
+            return {"recording": self._materializations.import_sequence(
+                match[1], sequence_id=payload["sequence_id"], split=payload["split"],
+            )}
+        raise KeyError("Unknown materialization route.")
 
     def recording_results_request(self, path: str) -> dict[str, Any]:
         """Read saved tracking independently of a camera worker's availability."""
@@ -632,6 +665,8 @@ class MonitorGateway:
             self._incidents.close()
         if self._recording_results is not None:
             self._recording_results.close()
+        if self._materializations is not None:
+            self._materializations.close()
 
 
 def create_server(
@@ -755,7 +790,10 @@ def create_server(
                         raise ValueError("Invalid upload JSON.") from None
                     if not isinstance(payload, dict):
                         raise ValueError("Upload metadata must be a JSON object.")
-                response = gateway.recording_request(method, self.path, payload)
+                if parsed.path == "/api/materializations" or parsed.path.startswith("/api/materializations/"):
+                    response = gateway.materialization_request(method, self.path, payload)
+                else:
+                    response = gateway.recording_request(method, self.path, payload)
                 status = 200
             except KeyError:
                 status, response = 404, {"error": "Recording or upload is unavailable."}
@@ -780,7 +818,9 @@ def create_server(
                     gateway._media.revoke_owner(binding[0])
                 self.respond(204, b"", "application/json", headers)
                 return
-            if path == "/api/recordings" or path.startswith("/api/recordings/"):
+            if path in {"/api/recordings", "/api/materializations"} or path.startswith(
+                ("/api/recordings/", "/api/materializations/")
+            ):
                 self.recording_response("POST")
             elif re.fullmatch(r"/api/cameras/[a-z0-9-]+/whep", path):
                 self.media_response("POST")
@@ -869,7 +909,9 @@ def create_server(
                 return
             if path.startswith("/api/") and not self.authorized("GET"):
                 return
-            if path == "/api/recordings" or path.startswith("/api/recordings/"):
+            if path in {"/api/recordings", "/api/materializations"} or path.startswith(
+                ("/api/recordings/", "/api/materializations/")
+            ):
                 self.recording_response("GET")
                 return
             if re.fullmatch(r"/api/cameras/[a-z0-9-]+/recording-runs(?:/.*)?", path):

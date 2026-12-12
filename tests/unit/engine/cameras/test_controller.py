@@ -18,6 +18,8 @@ from boxmot_platform.engine.cameras.kubernetes import (
     apply_resource,
 )
 
+from boxmot.utils.config import ConfigurationError
+
 
 @pytest.fixture
 def config():
@@ -176,6 +178,39 @@ def test_recording_workers_mount_only_trusted_readonly_storage(config, camera):
     for recording_id in ("../data", "", None):
         with pytest.raises(ValueError):
             render_camera(config, {**recorded, "recording_id": recording_id})
+
+
+def test_materialized_workers_mount_builds_without_exposing_dataset_sources(config, camera):
+    """Only replay workers receive the canonical build subtree, always read-only."""
+    configured = replace(
+        config, recordings_claim="platform-recordings", materializations_claim="cached-builds",
+        materializations_root="/materializations/builds",
+    )
+    recorded = {**camera, "source_type": "recording", "source_secret": None, "recording_id": "a" * 32}
+    manifests = render_camera(configured, recorded)
+    profile = yaml.safe_load(next(item for item in manifests if item["kind"] == "ConfigMap")["data"]["stream.yaml"])
+    assert profile["materializations_root"] == "/materializations/builds"
+    pod = next(item for item in manifests if item["kind"] == "Deployment")["spec"]["template"]["spec"]
+    assert {"name": "materializations", "mountPath": "/materializations/builds", "subPath": "builds",
+            "readOnly": True} in pod["containers"][0]["volumeMounts"]
+    assert {"name": "materializations", "persistentVolumeClaim": {
+        "claimName": "cached-builds", "readOnly": True,
+    }} in pod["volumes"]
+    assert render_camera(configured, camera) == render_camera(config, camera)
+
+
+@pytest.mark.parametrize("override", [
+    {"materializations_claim": "../secret"},
+    {"materializations_claim": "cached-builds"},
+    {"materializations_root": "/materializations/builds"},
+    {"materializations_claim": "cached-builds", "materializations_root": "relative"},
+    {"materializations_claim": "cached-builds", "materializations_root": "/builds/../secret"},
+    {"materializations_claim": "cached-builds", "materializations_root": "/builds\x00"},
+    {"materializations_claim": "cached-builds", "materializations_root": "/builds", "recordings_claim": ""},
+])
+def test_controller_rejects_incomplete_materialization_mounts(config, override):
+    with pytest.raises(ConfigurationError):
+        replace(config, **{"recordings_claim": "recordings", **override})
 
 
 def test_capture_backend_changes_worker_config_and_restart_checksum(config, camera):

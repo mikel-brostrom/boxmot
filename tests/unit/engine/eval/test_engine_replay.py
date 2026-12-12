@@ -159,7 +159,7 @@ def test_sequence_replay_task_constructs_isolated_tracker_per_sequence(tmp_path,
         created_trackers.append(tracker)
         yield tracker
 
-    def _stream_sequence(
+    def stream_sequence(
         _cls,
         _build,
         *,
@@ -178,8 +178,8 @@ def test_sequence_replay_task_constructs_isolated_tracker_per_sequence(tmp_path,
     monkeypatch.setattr(replay_module, "_owned_tracker", _owned_tracker)
     monkeypatch.setattr(
         replay_module.CachedVisionDataset,
-        "_stream_sequence",
-        classmethod(_stream_sequence),
+        "stream_sequence",
+        classmethod(stream_sequence),
     )
     monkeypatch.setattr(replay_module, "validate_build_compatibility", lambda *args, **kwargs: None)
     monkeypatch.setattr(replay_module, "_WORKER_PROGRESS_QUEUE", _ProgressQueue())
@@ -242,7 +242,7 @@ def test_sequence_replay_uses_sample_dimensions_without_loading_image_pixels(tmp
     def _owned_tracker(_spec):
         yield _DimensionsTracker()
 
-    def _stream_sequence(
+    def stream_sequence(
         _cls,
         _build,
         *,
@@ -259,7 +259,7 @@ def test_sequence_replay_uses_sample_dimensions_without_loading_image_pixels(tmp
         return _SequenceDataset([_sample(f"{sequence_id}-{index}", sequence_id, index) for index in range(2)])
 
     monkeypatch.setattr(replay_module, "_owned_tracker", _owned_tracker)
-    monkeypatch.setattr(replay_module.CachedVisionDataset, "_stream_sequence", classmethod(_stream_sequence))
+    monkeypatch.setattr(replay_module.CachedVisionDataset, "stream_sequence", classmethod(stream_sequence))
     monkeypatch.setattr(replay_module, "validate_build_compatibility", lambda *args, **kwargs: None)
     monkeypatch.setattr(replay_module, "_WORKER_PROGRESS_QUEUE", None)
 

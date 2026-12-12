@@ -36,7 +36,7 @@ def _run_variant(args: argparse.Namespace, guided: bool) -> None:
     name = "guided" if guided else "baseline"
     output = args.output / name
     output.mkdir(parents=True)
-    dataset = CachedVisionDataset._stream_sequence(
+    dataset = CachedVisionDataset.stream_sequence(
         args.build, sequence_id=args.sequence, split=args.split, load_images=True,
     )
     config = MaskGuidanceConfig(args.checkpoint, device=str(device), max_objects=args.max_objects) if guided else None

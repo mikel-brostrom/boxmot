@@ -102,6 +102,14 @@ recordings:
     accessModes: [ReadWriteMany]
     retain: true
 
+# Existing canonical materialized builds and their original dataset images.
+# The administrator-owned PVC contains builds/<build-id>/ and datasets/<dataset>/.
+# Monitor and recorded workers read it without modifying artifacts.
+materializations:
+  enabled: false
+  existingClaim: ""
+  mountPath: /materializations
+
 # Separate CPU worker for global identities across calibrated camera groups.
 # Local detection/tracking stays in each camera pod. Uses the same PostgreSQL DB.
 association:

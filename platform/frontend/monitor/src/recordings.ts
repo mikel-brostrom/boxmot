@@ -1,5 +1,6 @@
 export type RecordingLimits = {
   enabled: boolean;
+  materializations_enabled?: boolean;
   max_frames: number;
   max_file_bytes: number;
   max_upload_bytes: number;

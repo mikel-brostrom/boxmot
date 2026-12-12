@@ -13,6 +13,10 @@
 {{- if .Values.recordings.enabled }}
 {{- $_ := set $config "recordings_claim" (include "boxmot.claimName" (dict "name" (printf "%s-recordings" (include "boxmot.fullname" .)) "persistence" .Values.recordings.persistence)) }}
 {{- end }}
+{{- if .Values.materializations.enabled }}
+{{- $_ := set $config "materializations_claim" .Values.materializations.existingClaim }}
+{{- $_ := set $config "materializations_root" (printf "%s/builds" .Values.materializations.mountPath) }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

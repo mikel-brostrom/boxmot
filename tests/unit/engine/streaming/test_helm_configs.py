@@ -98,6 +98,71 @@ def test_recording_chart_shares_upload_storage_with_only_recorded_workers():
     render({"recordings": {"enabled": True}}, valid=False)
 
 
+def test_materialization_chart_connects_existing_readonly_build_and_source_storage():
+    """The monitor validates sources; workers receive only the published build subtree."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+    from tests.ci.helm_contract import ROOT, by_name, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render materialization storage.")
+    files = (
+        ROOT / "platform/deploy/helm/examples/camera-registry.yaml",
+        ROOT / "platform/deploy/helm/examples/recordings.yaml",
+    )
+    defaults = render(files=files)
+    config = yaml.safe_load(by_name(defaults, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert "materializations_root" not in config["recordings"]
+    assert not any(volume["name"] == "materializations" for volume in (
+        pod_spec(by_name(defaults, "Deployment", "test-monitor"))["volumes"]
+    ))
+    objects = render(files=(*files, ROOT / "platform/deploy/helm/examples/materializations.yaml"))
+    config = yaml.safe_load(by_name(objects, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert config["recordings"]["materializations_root"] == "/materializations/builds"
+    assert config["recordings"]["materialization_data_root"] == "/materializations/datasets"
+    monitor = pod_spec(by_name(objects, "Deployment", "test-monitor"))
+    assert {"name": "materializations", "mountPath": "/materializations", "readOnly": True} in (
+        monitor["containers"][0]["volumeMounts"]
+    )
+    assert {"name": "materializations", "persistentVolumeClaim": {
+        "claimName": "boxmot-materializations", "readOnly": True,
+    }} in monitor["volumes"]
+    assert not any(item["kind"] == "PersistentVolumeClaim" and item["metadata"]["name"] == (
+        "boxmot-materializations"
+    ) for item in objects)
+    controller = ControllerConfig(**yaml.safe_load(
+        by_name(objects, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"]
+    ))
+    assert controller.materializations_claim == "boxmot-materializations"
+    recorded = {"id": "cached", "source_type": "recording", "recording_id": "b" * 32,
+                "source_secret": None, "enabled": False}
+    resources = render_camera(controller, recorded)
+    worker = pod_spec(by_name(resources, "Deployment", "test-cached"))
+    assert {"name": "materializations", "mountPath": "/materializations/builds", "subPath": "builds",
+            "readOnly": True} in worker["containers"][0]["volumeMounts"]
+
+
+@pytest.mark.parametrize("override", [
+    {"materializations": {"enabled": True}},
+    {"recordings": {"enabled": False}, "materializations": {"enabled": True, "existingClaim": "builds"}},
+    *({"materializations": {"enabled": True, "existingClaim": "builds", "mountPath": path}}
+      for path in ("relative", "/", "/../builds", "/builds/..", "/builds/.", "/recordings", "/etc/boxmot")),
+])
+def test_materialization_chart_requires_safe_mounts_and_existing_storage(override):
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate materialization storage.")
+    render(override, valid=False, files=(
+        ROOT / "platform/deploy/helm/examples/camera-registry.yaml",
+        ROOT / "platform/deploy/helm/examples/recordings.yaml",
+    ))
+
+
 def test_recording_chart_preserves_defaults_and_renders_dataset_budgets():
     """Dataset quotas reach the monitor independently of the PVC request."""
     import shutil

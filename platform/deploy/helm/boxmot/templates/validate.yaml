@@ -1,4 +1,23 @@
 {{- $fullname := include "boxmot.fullname" . -}}
+{{- if .Values.materializations.enabled -}}
+{{- if not .Values.recordings.enabled -}}
+{{- fail "materializations.enabled requires recordings.enabled" -}}
+{{- end -}}
+{{- if not .Values.materializations.existingClaim -}}
+{{- fail "materializations.enabled requires an administrator-populated existingClaim" -}}
+{{- end -}}
+{{- $mount := .Values.materializations.mountPath -}}
+{{- range $segment := splitList "/" $mount -}}
+{{- if or (eq $segment ".") (eq $segment "..") -}}
+{{- fail "materializations.mountPath must not contain relative path segments" -}}
+{{- end -}}
+{{- end -}}
+{{- range $reserved := list "/recordings" "/etc" "/models" "/outputs" "/tmp" "/opt" "/usr" "/var" "/dev" "/proc" "/sys" -}}
+{{- if or (eq $mount $reserved) (hasPrefix (printf "%s/" $reserved) $mount) (hasPrefix (printf "%s/" $mount) $reserved) -}}
+{{- fail "materializations.mountPath must not overlap application or system directories" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.recordings.enabled (not (and .Values.dashboard.enabled .Values.cameraRegistry.enabled)) -}}
 {{- fail "recordings.enabled requires dashboard.enabled and cameraRegistry.enabled" -}}
 {{- end -}}

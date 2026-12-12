@@ -5,6 +5,7 @@ import { timeLabel } from "./domain";
 import type { CameraGroup } from "./groups";
 import { groupStatusLabel } from "./groups";
 import { FolderUpload } from "./FolderUpload";
+import { MaterializationImport } from "./MaterializationImport";
 import type { RecordingLimits } from "./recordings";
 import { RecordingProgress } from "./RecordingProgress";
 import type { RecordingRun } from "./recordingPlayback";
@@ -216,6 +217,7 @@ export function Cameras({
   const [recordingLimits, setRecordingLimits] =
     useState<RecordingLimits | null>(null);
   const [showFolderUpload, setShowFolderUpload] = useState(false);
+  const [showMaterializations, setShowMaterializations] = useState(false);
   const [calibrationEnabled, setCalibrationEnabled] = useState(false);
   const [registered, setRegistered] = useState<RegisteredCamera[]>([]);
   const [recordingRuns, setRecordingRuns] = useState<
@@ -417,6 +419,7 @@ export function Cameras({
   }
   function choose(id: string) {
     setShowFolderUpload(false);
+    setShowMaterializations(false);
     const camera = registered.find((item) => item.id === id) || null;
     setSelectedId(id);
     setEditing(camera);
@@ -514,9 +517,24 @@ export function Cameras({
             <button
               className="button"
               disabled={busy}
-              onClick={() => setShowFolderUpload(true)}
+              onClick={() => {
+                setShowMaterializations(false);
+                setShowFolderUpload(true);
+              }}
             >
               Load folder
+            </button>
+          )}
+          {recordingLimits?.materializations_enabled && (
+            <button
+              className="button"
+              disabled={busy}
+              onClick={() => {
+                setShowFolderUpload(false);
+                setShowMaterializations(true);
+              }}
+            >
+              Use materialization
             </button>
           )}
         </div>
@@ -571,6 +589,19 @@ export function Cameras({
           )}
         </section>
         <div className="camera-management-detail">
+          {showMaterializations && (
+            <MaterializationImport
+              cameraIds={registered.map((camera) => camera.id)}
+              onClose={() => setShowMaterializations(false)}
+              onCreated={keep}
+              onComplete={(count) => {
+                setShowMaterializations(false);
+                setNotice(
+                  `${count} materialized recording${count === 1 ? "" : "s"} added. Set up rules, then process using the cached detections.`,
+                );
+              }}
+            />
+          )}
           {showFolderUpload && recordingLimits?.enabled && (
             <FolderUpload
               limits={recordingLimits}
@@ -587,7 +618,7 @@ export function Cameras({
               }}
             />
           )}
-          {managed && !showFolderUpload && (
+          {managed && !showFolderUpload && !showMaterializations && (
             <details
               key={`connection:${selectedId || "new-camera"}`}
               className="cal-panel camera-settings"
@@ -774,7 +805,7 @@ export function Cameras({
               </form>
             </details>
           )}
-          {managed && record && !showFolderUpload && (
+          {managed && record && !showFolderUpload && !showMaterializations && (
             <section className="cal-panel" aria-label="Camera workload">
               <h3>
                 {record.source_type === "recording" ? "Processing" : "Tracking"}
@@ -860,21 +891,25 @@ export function Cameras({
               )}
             </section>
           )}
-          {(record || selected) && !showFolderUpload && (
-            <section className="cal-panel" aria-label="Camera rules">
-              <h3>Rules for {record?.name || selected?.name || selectedId}</h3>
-              <p>
-                Add counting or alerts, or reuse a rule from another camera.
-              </p>
-              <button
-                className="button"
-                onClick={() => configureAnalytics(selectedId)}
-              >
-                Set up rules
-              </button>
-            </section>
-          )}
-          {selected && !showFolderUpload && (
+          {(record || selected) &&
+            !showFolderUpload &&
+            !showMaterializations && (
+              <section className="cal-panel" aria-label="Camera rules">
+                <h3>
+                  Rules for {record?.name || selected?.name || selectedId}
+                </h3>
+                <p>
+                  Add counting or alerts, or reuse a rule from another camera.
+                </p>
+                <button
+                  className="button"
+                  onClick={() => configureAnalytics(selectedId)}
+                >
+                  Set up rules
+                </button>
+              </section>
+            )}
+          {selected && !showFolderUpload && !showMaterializations && (
             <FeedCheck key={selected.id} camera={selected} />
           )}
           {!selected && selectedId && (

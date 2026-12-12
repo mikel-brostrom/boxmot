@@ -194,7 +194,7 @@ environment until restarted; increment `secretRevision` in `environment.yaml`
 and run the Helm upgrade again. This is credential injection, not a database
 password-rotation procedure.
 
-An existing schema version 1–9 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
+An existing schema version 1–10 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
 before camera clients start. A new database initializes automatically. The
 PostgreSQL role must be able to create the `boxmot_attributes` schema and
 read/write its tables and sequences.
@@ -509,14 +509,16 @@ and credentials are not in the chart.
 
 ## Upgrade the schema and install
 
-Schema version 10 adds saved recording runs, per-frame tracking results and
-explicit processing requests. Version 9 introduced uploaded recording sources.
+Schema version 11 adds the materialization catalog and recording bindings;
+artifacts remain on shared storage. Version 10 added saved recording runs,
+per-frame tracking results and explicit processing requests. Version 9 introduced
+uploaded recording sources.
 Version 8 added the per-camera capture backend and preserved FFmpeg for
 existing cameras. Version 7 introduced camera zones, dwell rules, incident
 snapshots and acknowledgement records; version 6 introduced camera registration,
 controller ownership and independent group modes. The additive
 upgrade preserves runs, outcomes, sampled frames/crops, calibration and registry records.
-New databases initialize automatically; existing version 1–9 databases
+New databases initialize automatically; existing version 1–10 databases
 need an explicit additive upgrade before updated clients start, even when
 incidents, registration and association are disabled. Existing groups retain overlapping mode
 and their saved calibration. Helm never runs
@@ -538,6 +540,7 @@ helm upgrade --install boxmot platform/deploy/helm/boxmot --namespace boxmot-hel
   --set cameraDefaults.suspend=true --set maintenance.suspend=true \
   --set dashboard.calibration.enabled=false --set dashboard.incidents.enabled=false \
   --set dashboard.enabled=false \
+  --set recordings.enabled=false --set materializations.enabled=false \
   --set association.enabled=false
 kubectl -n boxmot-helm get pods,jobs
 ```
@@ -554,11 +557,12 @@ helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   --set cameraDefaults.suspend=true --set maintenance.suspend=true \
   --set dashboard.calibration.enabled=false --set dashboard.incidents.enabled=false \
   --set dashboard.enabled=false \
+  --set recordings.enabled=false --set materializations.enabled=false \
   --set association.enabled=false \
-  --set migration.enabled=true --set-string migration.id=v10-001
+  --set migration.enabled=true --set-string migration.id=v11-001
 kubectl -n boxmot-helm wait --for=condition=complete \
-  job/boxmot-db-upgrade-v10-001 --timeout=900s
-kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v10-001 > schema-upgrade.log
+  job/boxmot-db-upgrade-v11-001 --timeout=900s
+kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v11-001 > schema-upgrade.log
 helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml \
   --set migration.enabled=false --wait --timeout 30m
@@ -941,7 +945,7 @@ number waiting, while dwell alerts on an individual staying too long. Use the
 detector's vehicle class IDs for a loading or parking region. These rules
 measure observed presence in the drawn area.
 
-Upgrade existing databases to [schema version 10](#upgrade-the-schema-and-install)
+Upgrade existing databases to [schema version 11](#upgrade-the-schema-and-install)
 first. Layer the incident example onto your existing camera and image settings:
 
 ```bash
@@ -1308,9 +1312,104 @@ before importing. When using `persistence.existingClaim`, provision or expand
 that claim separately. Keep the appropriate access mode from the recordings
 overlay for your cluster.
 
-Existing installations must upgrade to database schema 10 with the documented
+Existing installations must upgrade to database schema 11 with the documented
 `stream-db upgrade` procedure before starting the new application version.
 Network-camera records, rules and evidence are retained by the upgrade.
+
+## Run existing materializations
+
+Use **Cameras → Use materialization** to run trackers and rules on a completed
+BoxMOT materialization. The platform reuses its detections and available
+embeddings. It saves each tracking run in PostgreSQL for the same progress and
+playback workflow as uploaded sequences. Parquet artifacts stay on shared
+storage; PostgreSQL holds their catalog and run provenance.
+
+An administrator first provisions and populates a PVC with this layout:
+
+```text
+builds/
+  <build-id>/
+    manifest.json
+    ...published materialization artifacts...
+datasets/
+  MOT17/
+    ...the original dataset and its split folders...
+```
+
+Copy complete published build directories from `runs/materializations/`, keeping
+their build IDs and contents unchanged. Copy the corresponding original source
+dataset under `datasets/`, preserving the layout used by the experiment. The
+importer validates the published artifacts and checks the original source
+catalog before accepting a sequence; a folder name alone does not establish a
+match. The complete original split must match, including its annotations,
+`seqinfo.ini` files and any timestamp sidecars. Do not copy `.staging` or `.cache`
+directories. Mounts are read-only to platform workloads; update this storage
+outside the platform.
+
+This import supports dataset materializations authored by installed BoxMOT
+experiments, with JPEG/PNG source images. Builds from custom external experiments
+or local file/video sources are not supported. The picker reports unavailable or
+invalid builds instead of using them without validation.
+
+Sequences must have a uniform frame cadence so saved-result playback stays in
+sync. Uniformly sampled builds are supported; sequences with irregular media
+timestamps are rejected during import.
+
+Enable the feature alongside camera registration and recording storage:
+
+```yaml
+materializations:
+  enabled: true
+  existingClaim: boxmot-materializations
+  mountPath: /materializations
+```
+
+The `platform/deploy/helm/examples/materializations.yaml` overlay contains these
+settings. Apply it after the `camera-registry.yaml` and `recordings.yaml`
+overlays, with `existingClaim` set to the populated PVC. The chart does not
+create or populate that claim. Use storage accessible to the monitor and
+recorded workers: `ReadWriteOnce` is suitable on single-node Minikube, while a
+multi-node deployment needs shared storage. Files must be readable by UID/GID
+10001. The monitor receives both `builds/` and `datasets/`; recorded workers
+receive only `builds/`. Network-camera workers receive neither.
+
+1. Open **Cameras → Use materialization**, choose a build, and select its
+   sequences. Importing makes a source-image copy in recording storage and keeps
+   a reference to the published cached outputs.
+2. Add the imported sequences as cameras. Draw regions or lines in **Rules**,
+   then select **Process recording**.
+3. Review progress in **Cameras** and play the saved overlays in **Live view**.
+   **Run again** creates another tracking run using the same cached perception.
+
+Recording storage limits also apply to imported images. Retain the referenced
+build while any camera needs to process it again. Removing a recording does not
+delete the administrator's original dataset or materialization.
+
+The selected build supplies the detector and ReID provenance for a cached run;
+the camera's current experiment still supplies tracker defaults and overrides.
+Choose a build with compatible geometry and all payloads required by that
+tracker. ByteTrack can use detections alone. A tracker requiring embeddings or
+masks needs a build that publishes those payloads. Missing payloads or additional
+inference requirements, such as EdgeTAM mask guidance, stop the run with an error;
+cached processing does not silently load a detector or compute missing features.
+Saved run settings identify the build, sequence, source catalog and reused
+payloads, independently of the current detector defaults.
+
+For a non-Helm installation, set the administrator-owned paths in the monitor
+configuration and give recorded workers read-only access to the build root:
+
+```yaml
+recordings:
+  enabled: true
+  root: /recordings
+  materializations_root: /materializations/builds
+  materialization_data_root: /materializations/datasets
+```
+
+Set the worker's `materializations_root` to `/materializations/builds` as well.
+Paths are deployment configuration, never browser input. Both monitor paths
+must be configured together; ordinary folder upload
+and network-camera operation remain available without enabling materializations.
 
 ## Register cameras in the platform
 
@@ -1389,7 +1488,7 @@ tracking continues independently. The optional association service below consume
 active versions. Calibration does not synchronize camera clocks or estimate lens
 parameters from a ChArUco board.
 
-Upgrade existing databases to schema version 10 using the procedure above, and
+Upgrade existing databases to schema version 11 using the procedure above, and
 build an image containing the calibration UI and backend:
 
 ```bash
