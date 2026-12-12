@@ -60,7 +60,7 @@ jobs:
           python -m pytest -q tests/unit/test_deployment_release.py tests/unit/test_helm_streaming_harness.py
       - name: Package the validated chart
         run: |
-          helm package deploy/helm/boxmot --destination chart-release
+          helm package platform/deploy/helm/boxmot --destination chart-release
           sha256sum "chart-release/boxmot-$CHART_VERSION.tgz" > chart-release/SHA256SUMS
       - name: Authenticate Helm to GHCR
         env:

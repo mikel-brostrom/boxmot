@@ -1,0 +1,524 @@
+"""Bounded, restartable ground-plane association without tracker state transfer.
+
+The engine accepts ordered metadata, not images. It keeps local identities
+intact and only publishes a cross-camera identity after repeated unambiguous
+matches. A published identity is never merged into another published identity.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import uuid
+from collections import Counter
+from typing import Any
+
+import numpy as np
+
+from boxmot_platform.calibration.geometry import project_ground_points
+
+DEFAULTS: dict[str, float | int] = {
+    "max_distance_m": 0.75,
+    "max_speed_m_s": 3.0,
+    "max_time_skew_s": 0.5,
+    "max_timing_uncertainty_s": 0.25,
+    "confirmation_observations": 3,
+    "new_identity_delay_s": 1.0,
+    "ambiguity_margin_m": 0.25,
+    "max_cosine_distance": 0.3,
+    "local_ttl_s": 10.0,
+    "max_tracks": 2000,
+}
+
+
+def _key(*parts: Any) -> str:
+    """Encode collision-free local identifiers as JSON object keys."""
+    return json.dumps(parts, separators=(",", ":"), ensure_ascii=True)
+
+
+def _finite(value: Any) -> bool:
+    return type(value) in (float, int) and math.isfinite(value)
+
+
+def _embedding(track: dict[str, Any]) -> tuple[list[float] | None, str | None]:
+    """Retain a normalized, bounded descriptor only with an explicit model ID."""
+    values, model = track.get("embedding"), track.get("embedding_model")
+    if values is None:
+        return None, None
+    if (
+        not isinstance(values, list)
+        or not 1 <= len(values) <= 4096
+        or not isinstance(model, str)
+        or not 1 <= len(model) <= 256
+        or not all(_finite(value) for value in values)
+    ):
+        raise ValueError("An embedding requires finite values and a bounded model identifier.")
+    vector = np.asarray(values, dtype=np.float64)
+    norm = float(np.linalg.norm(vector))
+    if not math.isfinite(norm) or norm < 1e-12:
+        raise ValueError("An embedding must have nonzero finite length.")
+    return (vector / norm).tolist(), model
+
+
+class AssociationEngine:
+    """Associate person tracks while persisting all decisions in JSON state."""
+
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
+        supplied = config or {}
+        unknown = set(supplied) - set(DEFAULTS)
+        if unknown:
+            raise ValueError(f"Unknown association parameters: {', '.join(sorted(unknown))}.")
+        self.config = {**DEFAULTS, **supplied}
+        for name, value in self.config.items():
+            allow_zero = name in {"max_timing_uncertainty_s", "new_identity_delay_s"}
+            if not _finite(value) or value < 0 or (value == 0 and not allow_zero):
+                raise ValueError(f"{name} must be finite and {'nonnegative' if allow_zero else 'positive'}.")
+        for name in ("confirmation_observations", "max_tracks"):
+            if type(self.config[name]) is not int:
+                raise ValueError(f"{name} must be an integer.")
+        if not 2 <= self.config["confirmation_observations"] <= 100:
+            raise ValueError("confirmation_observations must be between 2 and 100.")
+        if not 1 <= self.config["max_tracks"] <= 100000:
+            raise ValueError("max_tracks must be between 1 and 100000.")
+        if self.config["max_cosine_distance"] > 2:
+            raise ValueError("max_cosine_distance must not exceed 2.")
+        if self.config["local_ttl_s"] <= max(self.config["new_identity_delay_s"], self.config["max_time_skew_s"]):
+            raise ValueError("local_ttl_s must exceed the identity delay and time skew.")
+
+    def process(
+        self,
+        state: dict[str, Any],
+        observations: list[dict[str, Any]],
+        calibration: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, int]]:
+        """Return a new state, assignment updates and per-call diagnostic counts.
+
+        The caller commits these results and queue acknowledgements together.
+        Input objects are never mutated. An activation epoch is distinct from a
+        calibration version, so rolling back to an older version starts a new
+        association interval instead of resurrecting old decisions.
+        """
+        group, version = calibration["group_id"], calibration["version_id"]
+        epoch = calibration.get("epoch", version)
+        metrics: Counter[str] = Counter()
+        if (
+            state.get("format") != 1
+            or state.get("group_id") != group
+            or state.get("calibration_version") != version
+            or state.get("calibration_epoch") != epoch
+        ):
+            metrics["state_resets"] += bool(state)
+            result: dict[str, Any] = {
+                "format": 1,
+                "group_id": group,
+                "calibration_version": version,
+                "calibration_epoch": epoch,
+                "watermark": 0.0,
+                "locals": {},
+                "streams": {},
+            }
+        else:
+            result = copy.deepcopy(state)
+        if not calibration.get("report", {}).get("accepted"):
+            raise ValueError("Association requires an accepted calibration group.")
+        cameras = {camera["camera_id"]: camera for camera in calibration["document"]["cameras"]}
+        reports = {report["camera_id"]: report for report in calibration["report"]["cameras"]}
+        # Only the durable store supplies these trusted records. They preserve
+        # published identities when an inactive local was evicted from state.
+        prior_assignments = {
+            _key(item["camera_id"], item["session_id"], item["generation"], item["track_id"]): item
+            for item in calibration.get("prior_assignments", [])
+            if item.get("group_id") == group and item.get("calibration_epoch") == epoch
+        }
+        assignments: dict[str, dict[str, Any]] = {}
+        frames = []
+        for frame in observations:
+            if self._valid_frame(frame) and frame["camera_id"] in cameras:
+                frames.append(frame)
+            else:
+                metrics["invalid_frames"] += 1
+        for frame in sorted(frames, key=lambda item: (item["observed_at"], item["camera_id"], item["sequence"])):
+            now = float(frame["observed_at"])
+            if frame["timing_uncertainty_s"] > self.config["max_timing_uncertainty_s"]:
+                metrics["uncertain_frames"] += 1
+                continue
+            if now < result["watermark"] - self.config["max_time_skew_s"]:
+                metrics["late_frames"] += 1
+                continue
+            stream_key = _key(frame["camera_id"], frame["session_id"], frame["generation"])
+            previous = result["streams"].get(stream_key)
+            if previous and (frame["sequence"] <= previous["sequence"] or now <= previous["observed_at"]):
+                metrics["duplicate_or_reordered_frames"] += 1
+                continue
+            result["watermark"] = max(now, result["watermark"])
+            self._prune(result, metrics)
+            result["streams"][stream_key] = {"sequence": frame["sequence"], "observed_at": now}
+            camera = cameras[frame["camera_id"]]
+            report = reports.get(frame["camera_id"], {})
+            if (frame["width"], frame["height"]) != (camera["capture"]["width"], camera["capture"]["height"]):
+                metrics["resolution_mismatch_frames"] += 1
+                continue
+            seen = set()
+            projected_tracks = [
+                track
+                for track in frame["tracks"]
+                if self._valid_box(track)
+                and type(track.get("class_id")) is int
+                and track["class_id"] == 0
+                and track.get("geometry_mode") == "aabb"
+            ]
+            try:
+                positions = project_ground_points(
+                    camera,
+                    report,
+                    [
+                        [(track["geometry"][0] + track["geometry"][2]) / 2, track["geometry"][3]]
+                        for track in projected_tracks
+                    ],
+                    width=frame["width"],
+                    height=frame["height"],
+                )
+            except (ValueError, KeyError, TypeError):
+                metrics["projection_failed_frames"] += 1
+                continue
+            projections = {id(track): position for track, position in zip(projected_tracks, positions)}
+            published_locals: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+            for key, local in result["locals"].items():
+                if local["global_id"] is not None:
+                    published_locals.setdefault((local["camera_id"], local["global_id"]), {})[key] = local
+            # Confirmed locals update before pending locals are compared, so
+            # associations use the freshest geometry available in this frame.
+            tracks = sorted(
+                frame["tracks"],
+                key=lambda track: (
+                    not bool(
+                        result["locals"]
+                        .get(
+                            _key(frame["camera_id"], frame["session_id"], frame["generation"], track.get("track_id")),
+                            {},
+                        )
+                        .get("global_id")
+                    )
+                    if isinstance(track, dict)
+                    else True
+                ),
+            )
+            for track in tracks:
+                local_key = (
+                    _key(frame["camera_id"], frame["session_id"], frame["generation"], track.get("track_id"))
+                    if isinstance(track, dict)
+                    else ""
+                )
+                if local_key in seen:
+                    metrics["invalid_tracks"] += 1
+                    continue
+                seen.add(local_key)
+                prior = prior_assignments.get(local_key)
+                published = result["locals"].get(local_key, prior or {}).get("global_id")
+                if published is not None and any(
+                    key != local_key and abs(other["last_seen"] - now) <= self.config["max_time_skew_s"]
+                    for key, other in published_locals.get((frame["camera_id"], published), {}).items()
+                ):
+                    # A temporarily lost local can return after another local
+                    # has taken over its identity. Keep the original history,
+                    # but do not extend a now-conflicting assignment interval.
+                    metrics["identity_conflict_tracks"] += 1
+                    continue
+                local = self._update_local(result, frame, track, projections.get(id(track)), local_key, metrics)
+                if local is None:
+                    continue
+                if local["global_id"] is None and prior is not None:
+                    for name in (
+                        "global_id",
+                        "first_seen",
+                        "first_timestamp_s",
+                        "confirmed_at",
+                        "confirmed_timestamp_s",
+                    ):
+                        local[name] = prior[name]
+                if local["global_id"] is None:
+                    self._associate(result, local, metrics)
+                if local["global_id"] is not None:
+                    assignments[local_key] = self._assignment(result, local)
+                    published_locals.setdefault((local["camera_id"], local["global_id"]), {})[local_key] = local
+            metrics["frames"] += 1
+        self._prune(result, metrics)
+        metrics["active_locals"] = len(result["locals"])
+        metrics["pending_locals"] = sum(local["global_id"] is None for local in result["locals"].values())
+        return result, list(assignments.values()), dict(metrics)
+
+    @staticmethod
+    def _valid_frame(frame: Any) -> bool:
+        """Validate the compact public input contract before ordering frames."""
+        return bool(
+            isinstance(frame, dict)
+            and isinstance(frame.get("camera_id"), str)
+            and 1 <= len(frame["camera_id"]) <= 64
+            and isinstance(frame.get("session_id"), str)
+            and 1 <= len(frame["session_id"]) <= 256
+            and type(frame.get("generation")) is int
+            and frame["generation"] >= 0
+            and type(frame.get("sequence")) is int
+            and frame["sequence"] >= 0
+            and _finite(frame.get("observed_at"))
+            and frame["observed_at"] > 0
+            and _finite(frame.get("timestamp_s"))
+            and frame["timestamp_s"] >= 0
+            and _finite(frame.get("timing_uncertainty_s"))
+            and frame["timing_uncertainty_s"] >= 0
+            and frame.get("clock_source") == "decoder_receipt"
+            and type(frame.get("width")) is int
+            and 2 <= frame["width"] <= 16384
+            and type(frame.get("height")) is int
+            and 2 <= frame["height"] <= 16384
+            and isinstance(frame.get("tracks"), list)
+            and len(frame["tracks"]) <= 10000
+        )
+
+    def _update_local(
+        self,
+        state: dict[str, Any],
+        frame: dict[str, Any],
+        track: Any,
+        position: tuple[float, float] | None,
+        key: str,
+        metrics: Counter[str],
+    ) -> dict[str, Any] | None:
+        """Project a person's foot point and update bounded local motion state."""
+        if not isinstance(track, dict) or type(track.get("track_id")) is not int or track["track_id"] < 0:
+            metrics["invalid_tracks"] += 1
+            return None
+        if type(track.get("class_id")) is not int or track["class_id"] != 0 or track.get("geometry_mode") != "aabb":
+            metrics["unsupported_tracks"] += 1
+            return None
+        if not self._valid_box(track):
+            metrics["invalid_tracks"] += 1
+            return None
+        try:
+            embedding, model = _embedding(track)
+        except (ValueError, KeyError, TypeError):
+            metrics["invalid_tracks"] += 1
+            return None
+        if position is None:
+            metrics["outside_region_tracks"] += 1
+            return None
+        local = state["locals"].get(key)
+        now = float(frame["observed_at"])
+        if local is None:
+            if len(state["locals"]) >= self.config["max_tracks"]:
+                metrics["capacity_dropped_tracks"] += 1
+                return None
+            local = {
+                "camera_id": frame["camera_id"],
+                "session_id": frame["session_id"],
+                "generation": frame["generation"],
+                "track_id": track["track_id"],
+                "first_seen": now,
+                "first_timestamp_s": frame["timestamp_s"],
+                "last_seen": now,
+                "last_timestamp_s": frame["timestamp_s"],
+                "position": list(position),
+                "velocity": [0.0, 0.0],
+                "samples": 0,
+                "global_id": None,
+                "candidate_id": None,
+                "candidate_count": 0,
+                "candidate_reference": None,
+                "candidate_reference_time": None,
+                "class_id": 0,
+            }
+            state["locals"][key] = local
+        elif local["samples"]:
+            elapsed = now - local["last_seen"]
+            if elapsed <= 0:
+                metrics["duplicate_or_reordered_tracks"] += 1
+                return None
+            dx, dy = position[0] - local["position"][0], position[1] - local["position"][1]
+            if math.hypot(dx, dy) > self.config["max_distance_m"] + self.config["max_speed_m_s"] * elapsed:
+                metrics["motion_rejected_tracks"] += 1
+                return None
+            vx, vy = dx / elapsed, dy / elapsed
+            speed = math.hypot(vx, vy)
+            if speed > self.config["max_speed_m_s"]:
+                scale = self.config["max_speed_m_s"] / speed
+                vx, vy = vx * scale, vy * scale
+            local["velocity"] = [0.5 * local["velocity"][0] + 0.5 * vx, 0.5 * local["velocity"][1] + 0.5 * vy]
+        local.update(
+            {
+                "last_seen": now,
+                "last_timestamp_s": frame["timestamp_s"],
+                "position": list(position),
+                "sequence": frame["sequence"],
+                "uncertainty": frame["timing_uncertainty_s"],
+                "samples": local["samples"] + 1,
+            }
+        )
+        if embedding is not None:
+            local.update({"embedding": embedding, "embedding_model": model})
+        return local
+
+    @staticmethod
+    def _valid_box(track: Any) -> bool:
+        """Reject malformed coordinates before batch projection affects peers."""
+        if not isinstance(track, dict):
+            return False
+        box = track.get("geometry")
+        return bool(
+            isinstance(box, list)
+            and len(box) == 4
+            and all(_finite(value) and abs(value) <= 1e8 for value in box)
+            and box[0] < box[2]
+            and box[1] < box[3]
+            and _finite(track.get("confidence"))
+            and 0 <= track["confidence"] <= 1
+        )
+
+    def _associate(self, state: dict[str, Any], local: dict[str, Any], metrics: Counter[str]) -> None:
+        """Confirm a unique existing identity, or create a new identity after grace."""
+        candidates: dict[str, tuple[float, dict[str, Any]]] = {}
+        occupied = {
+            other["global_id"]
+            for other in state["locals"].values()
+            if other["global_id"] is not None
+            and other["camera_id"] == local["camera_id"]
+            and abs(other["last_seen"] - local["last_seen"]) <= self.config["max_time_skew_s"]
+        }
+        for other in state["locals"].values():
+            global_id = other["global_id"]
+            if global_id is None or global_id in occupied or other["camera_id"] == local["camera_id"]:
+                continue
+            elapsed = local["last_seen"] - other["last_seen"]
+            if abs(elapsed) > self.config["max_time_skew_s"]:
+                continue
+            uncertainty = local["uncertainty"] + other["uncertainty"]
+            dx = local["position"][0] - other["position"][0]
+            dy = local["position"][1] - other["position"][1]
+            if math.hypot(dx, dy) > self.config["max_distance_m"] + self.config["max_speed_m_s"] * (
+                abs(elapsed) + uncertainty
+            ):
+                continue
+            distance = math.hypot(dx - other["velocity"][0] * elapsed, dy - other["velocity"][1] * elapsed)
+            if distance > self.config["max_distance_m"] + self.config["max_speed_m_s"] * uncertainty:
+                continue
+            if local.get("embedding") is not None and other.get("embedding") is not None:
+                if local["embedding_model"] != other["embedding_model"] or len(local["embedding"]) != len(
+                    other["embedding"]
+                ):
+                    metrics["incompatible_embeddings"] += 1
+                    continue
+                cosine_distance = 1 - float(np.dot(local["embedding"], other["embedding"]))
+                if cosine_distance > self.config["max_cosine_distance"]:
+                    metrics["appearance_rejected_candidates"] += 1
+                    continue
+            previous = candidates.get(global_id)
+            if previous is None or distance < previous[0]:
+                candidates[global_id] = (distance, other)
+        ordered = sorted(candidates.items(), key=lambda item: (item[1][0], item[0]))
+        ambiguous = len(ordered) > 1 and ordered[1][1][0] - ordered[0][1][0] < self.config["ambiguity_margin_m"]
+        if ambiguous:
+            metrics["ambiguous_tracks"] += 1
+        if ordered and not ambiguous:
+            global_id, (_, reference) = ordered[0]
+            reference_key = _key(
+                reference["camera_id"],
+                reference["session_id"],
+                reference["generation"],
+                reference["track_id"],
+                reference["sequence"],
+            )
+            if local["candidate_id"] != global_id:
+                local.update(
+                    {
+                        "candidate_id": global_id,
+                        "candidate_count": 0,
+                        "candidate_reference": None,
+                        "candidate_reference_time": None,
+                    }
+                )
+            if reference_key != local["candidate_reference"] and (
+                local["candidate_reference_time"] is None or reference["last_seen"] > local["candidate_reference_time"]
+            ):
+                local["candidate_count"] += 1
+                local["candidate_reference"] = reference_key
+                local["candidate_reference_time"] = reference["last_seen"]
+            if local["candidate_count"] >= self.config["confirmation_observations"]:
+                self._confirm(local, global_id)
+                metrics["matched_tracks"] += 1
+        else:
+            local.update(
+                {
+                    "candidate_id": None,
+                    "candidate_count": 0,
+                    "candidate_reference": None,
+                    "candidate_reference_time": None,
+                }
+            )
+            if (
+                not ambiguous
+                and local["samples"] >= self.config["confirmation_observations"]
+                and local["last_seen"] - local["first_seen"] >= self.config["new_identity_delay_s"]
+            ):
+                identity = _key(
+                    state["group_id"],
+                    state["calibration_epoch"],
+                    local["camera_id"],
+                    local["session_id"],
+                    local["generation"],
+                    local["track_id"],
+                    local["first_seen"],
+                )
+                self._confirm(local, str(uuid.uuid5(uuid.NAMESPACE_URL, f"boxmot:association:{identity}")))
+                metrics["new_global_tracks"] += 1
+
+    @staticmethod
+    def _confirm(local: dict[str, Any], global_id: str) -> None:
+        """Record the first publication time without changing a local track ID."""
+        local.update(
+            {
+                "global_id": global_id,
+                "confirmed_at": local["last_seen"],
+                "confirmed_timestamp_s": local["last_timestamp_s"],
+            }
+        )
+
+    @staticmethod
+    def _assignment(state: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
+        """Expose both shared-clock and camera-local historical intervals."""
+        result = {
+            name: local[name]
+            for name in (
+                "camera_id",
+                "session_id",
+                "generation",
+                "track_id",
+                "global_id",
+                "first_seen",
+                "last_seen",
+                "confirmed_at",
+                "first_timestamp_s",
+                "last_timestamp_s",
+                "confirmed_timestamp_s",
+            )
+        }
+        result.update(
+            {
+                "group_id": state["group_id"],
+                "calibration_version": state["calibration_version"],
+                "calibration_epoch": state["calibration_epoch"],
+            }
+        )
+        return result
+
+    def _prune(self, state: dict[str, Any], metrics: Counter[str]) -> None:
+        """Expire inactive tracklets and cap stream cursors independently."""
+        before = len(state["locals"])
+        cutoff = state["watermark"] - self.config["local_ttl_s"]
+        state["locals"] = {key: value for key, value in state["locals"].items() if value["last_seen"] >= cutoff}
+        metrics["expired_locals"] += before - len(state["locals"])
+        streams = sorted(
+            ((key, value) for key, value in state["streams"].items() if value["observed_at"] >= cutoff),
+            key=lambda item: item[1]["observed_at"],
+            reverse=True,
+        )
+        state["streams"] = dict(streams[: 2 * self.config["max_tracks"]])

@@ -19,14 +19,14 @@
   even if present):
 
   ```bash
-  pip install "uv==0.12.4"
+  pip install "uv==0.13.7"
   ```
 
 - Install dependencies using the existing workflow:
 
   ```bash
   # CPU PyTorch profile (use --extra cu130 instead on CUDA 13.0 hosts)
-  uv sync --extra cpu --extra yolo --extra evolve --extra service \
+  uv sync --extra cpu --extra yolo --extra evolve --group platform \
     --group dev --group test --group docs
   ```
 
@@ -105,6 +105,16 @@ python -m boxmot.engine.cli --help
 - Follow the existing structure and conventions of the modules you touch.
 - Do not add backwards compatibility layers, legacy aliases, migration shims, compatibility wrappers, or deprecated paths unless explicitly requested. Prefer updating callers, tests, docs, and examples to the new canonical structure.
 - Architecture rule: `boxmot.engine` owns command entrypoints and orchestration. Domain packages such as `boxmot.reid` should keep reusable model, backend, dataset, training, exporter, and algorithm code; CLI/API workflow adapters for those domains belong under `boxmot.engine`.
+- Platform application code lives in `platform/boxmot_platform/`, with its own
+  `engine` adapters and `boxmot-platform` entrypoint. The platform depends on
+  core `boxmot`; core modules must not import `boxmot_platform`. Platform-only
+  dependencies belong in `platform/pyproject.toml`; select the `platform`
+  dependency group for development. Frontend and deployment assets belong
+  under `platform/frontend/`, `platform/docker/`, and `platform/deploy/`.
+  Reusable attribute extraction and profiles belong in `boxmot.attributes` and
+  `boxmot/configs/attributes/`; the `attributes` extra enables standalone CLI/API
+  use with a local queue. PostgreSQL storage and durable camera integration stay
+  in the platform.
 - Keep the engine root limited to `__init__.py` and `cli.py`. Shared workflow
   configuration belongs in `engine/config/`: `runtime.py` owns mode defaults
   and argument normalization, `experiments.py` resolves authored experiments,

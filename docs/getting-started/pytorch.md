@@ -9,7 +9,7 @@ default PyTorch build.
 Install the repository's required `uv` version and create a virtual environment:
 
 ```bash
-pip install "uv==0.12.4"
+pip install "uv==0.13.7"
 uv venv --python 3.11
 ```
 
@@ -40,7 +40,7 @@ extras. Select exactly one, and add any workflow extras you need:
 ```bash
 git clone https://github.com/mikel-brostrom/boxmot.git
 cd boxmot
-pip install "uv==0.12.4"
+pip install "uv==0.13.7"
 uv sync --extra cpu --extra yolo
 uv run --no-sync python -m boxmot.engine.cli --help
 ```

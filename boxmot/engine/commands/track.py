@@ -172,11 +172,11 @@ def _track_saved_detections(ctx: click.Context, payload: dict[str, Any]) -> None
 )
 @click.option("--save-json", is_flag=True, default=False, help="Write canonical JSON Lines track output.")
 @click.option(
-    "--attributes", type=str, default=None, metavar="ID_OR_YAML",
-    help="Attribute profile; analyze tracks in the background and write attributes.jsonl.",
+    "--attributes", default=None, metavar="ID_OR_YAML",
+    help="Extract visual attributes with a profile or YAML config; requires boxmot[attributes].",
 )
 @click.option(
-    "--attributes-host", type=str, default=None, metavar="URL",
+    "--attributes-host", default=None, metavar="URL",
     help="Override the attribute server URL; requires --attributes.",
 )
 @click.option(
@@ -214,8 +214,6 @@ def track(
     segmentor: str | None,
     geometry: str,
     save_json: bool,
-    attributes: str | None,
-    attributes_host: str | None,
     detections: Path | None,
     images: Path | None,
     instances: Path | None,
@@ -225,6 +223,8 @@ def track(
 ) -> None:
     """Run the direct tracking workflow."""
 
+    if kwargs.get("attributes_host") is not None and kwargs.get("attributes") is None:
+        raise click.UsageError("--attributes-host requires --attributes.")
     if detections is not None:
         _track_saved_detections(
             ctx,
@@ -240,9 +240,6 @@ def track(
         return
     if any(_is_option_explicit(ctx, name) for name in ("images", "instances", "split", "sequence_names")):
         raise click.UsageError("--images, --instances, --split, and --sequence require --detections.")
-    if attributes_host is not None and attributes is None:
-        raise click.UsageError("--attributes-host requires --attributes.")
-
     _validate_prompt_options(ctx, {**kwargs, "geometry": geometry})
     if kwargs.get("tracker") == "edgetam":
         detector = reid = segmentor = None
@@ -261,8 +258,6 @@ def track(
                 "segmentor": segmentor,
                 "geometry": geometry,
                 "save_json": save_json,
-                "attributes": attributes,
-                "attributes_host": attributes_host,
                 "classes": classes,
                 "source": source,
                 "workflow_mode": "track",

@@ -1,0 +1,449 @@
+"""Camera desired-state, ownership, revision and calibration safety contracts."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import pytest
+from boxmot_platform.attributes.database import ensure_schema
+from boxmot_platform.engine.cameras.store import RegistryConflict, RegistryStore, _spec
+from boxmot_platform.engine.config.cameras import RegistryConfig
+
+from boxmot.utils.config import ConfigurationError
+
+
+@pytest.fixture
+def registry(attribute_database):
+    """Use isolated registry scopes and remove only this fixture's records."""
+    ensure_schema(attribute_database)
+    stores = []
+
+    def create():
+        store = RegistryStore("BOXMOT_ATTRIBUTES_DATABASE_URL", "test-" + uuid4().hex)
+        stores.append(store)
+        return store
+
+    yield create, attribute_database
+    for store in stores:
+        store.close()
+        attribute_database.execute("DELETE FROM boxmot_attributes.camera_registry WHERE scope=%s", (store.scope,))
+        attribute_database.execute(
+            "DELETE FROM boxmot_attributes.camera_registry_scopes WHERE scope=%s", (store.scope,)
+        )
+
+
+def camera_body(**updates):
+    """Return a camera referencing a fixture Secret without any source credentials."""
+    return {
+        "id": "cam-" + uuid4().hex[:12],
+        "name": "North entrance",
+        "location": "Ground floor",
+        "source_secret": {"name": "camera-streams", "key": "NORTH_URL"},
+        **updates,
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"id": "trailing-"},
+        {"id": "-leading"},
+        {"id": "Uppercase"},
+        {"id": "a" * 21},
+        {"id": "monitor"},
+        {"id": "postgres"},
+        {"id": "vllm"},
+        {"id": "maintenance"},
+        {"id": "association"},
+        {"id": "camera-registry"},
+        {"id": "media"},
+        {"id": "media-udp"},
+        {"name": ""},
+        {"name": "a" * 101},
+        {"location": "a" * 201},
+        {"enabled": 1},
+        {"capture_backend": "opencv"},
+        {"capture_backend": "GStreamer"},
+        {"capture_backend": None},
+        {"capture_backend": True},
+        {"capture_backend": ["ffmpeg"]},
+        {"source_secret": {"name": "secret-", "key": "SOURCE"}},
+        {"source_secret": {"name": "secret", "key": "SOURCE", "value": "rtsp://private"}},
+        {"source_secret": {"name": "secret", "key": "bad/key"}},
+        {"source_url": "rtsp://private"},
+    ],
+)
+def test_invalid_camera_configuration_is_rejected_without_database(change):
+    with pytest.raises(ValueError):
+        _spec(camera_body(**change))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"enabled": True},
+        {"enabled": "true"},
+        {"scope": "bad-"},
+        {"scope": "a" * 64},
+        {"resource_prefix": "a" * 25},
+    ],
+)
+def test_registry_configuration_is_bounded(values):
+    with pytest.raises(ConfigurationError):
+        RegistryConfig(**values)
+    assert RegistryConfig().enabled is False
+    assert RegistryConfig(enabled=True, resource_prefix="boxmot-ui").scope == "default"
+    assert RegistryConfig(enabled=True, resource_prefix="a" * 24).resource_prefix == "a" * 24
+
+
+def test_registration_persists_disabled_and_restricts_scope(registry):
+    create, _ = registry
+    store, other = create(), create()
+    payload = camera_body()
+    camera = store.request("POST", "/api/registry/cameras", payload)["camera"]
+    assert camera["enabled"] is False
+    assert camera["capture_backend"] == "ffmpeg"
+    assert camera["source_type"] == "network"
+    assert camera["recording_id"] is None
+    assert camera["revision"] == 1
+    assert camera["status"]["observed_revision"] == 0
+    assert camera["source_secret"] == payload["source_secret"]
+    assert other.list() == []
+    with pytest.raises(KeyError):
+        other.request("GET", "/api/registry/cameras/" + camera["id"])
+    with pytest.raises(RegistryConflict, match="already registered"):
+        other.request("POST", "/api/registry/cameras", payload)
+    restarted = RegistryStore(store.database_url_env, store.scope)
+    try:
+        assert restarted.list() == [camera]
+    finally:
+        restarted.close()
+
+
+@pytest.mark.parametrize("update", [
+    {"source_type": "file"},
+    {"source_type": "recording", "recording_id": "../secret", "source_secret": None},
+    {"source_type": "recording", "recording_id": "a" * 32},
+    {"source_type": "recording", "source_secret": None},
+    {"recording_id": "a" * 32},
+])
+def test_recorded_source_validation_rejects_mixed_or_invalid_inputs(update):
+    with pytest.raises(ValueError):
+        _spec(camera_body(**update))
+
+
+def test_recorded_source_persists_without_network_secret(registry):
+    create, db = registry
+    store = create()
+    record = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id="a" * 32, source_secret=None,
+    ))["camera"]
+    assert record["source_secret"] is None
+    assert record["source_type"] == "recording" and record["recording_id"] == "a" * 32
+    path = "/api/registry/cameras/" + record["id"]
+    enabled = store.request("POST", path, {"revision": 1, "enabled": True})["camera"]
+    assert enabled["enabled"] and enabled["recording_id"] == record["recording_id"]
+    with pytest.raises(RegistryConflict, match="different recording"):
+        store.request("POST", path, {"revision": 2, "recording_id": "b" * 32})
+    with pytest.raises(ValueError, match="Source type cannot"):
+        store.request("POST", path, {"revision": 2, "source_type": "network"})
+    assert db.execute(
+        "SELECT source_secret IS NULL AS absent FROM boxmot_attributes.camera_registry WHERE id=%s",
+        (record["id"],),
+    ).fetchone()["absent"]
+
+
+@pytest.mark.parametrize("backend", ["ffmpeg", "gstreamer"])
+def test_capture_backend_persists_and_only_changes_after_disabling(registry, backend):
+    """Saved decoder choices survive partial edits and cannot change while enabled."""
+    create, _ = registry
+    store = create()
+    camera = store.request("POST", "/api/registry/cameras", camera_body(capture_backend=backend))["camera"]
+    path = "/api/registry/cameras/" + camera["id"]
+    assert store.request("GET", path)["camera"]["capture_backend"] == backend
+    assert store.list()[0]["capture_backend"] == backend
+    renamed = store.request("POST", path, {"revision": 1, "name": "Renamed"})["camera"]
+    assert renamed["capture_backend"] == backend
+    active = store.request("POST", path, {"revision": 2, "enabled": True})["camera"]
+    other = "gstreamer" if backend == "ffmpeg" else "ffmpeg"
+    with pytest.raises(RegistryConflict, match="Stop tracking"):
+        store.request("POST", path, {"revision": 3, "enabled": False, "capture_backend": other})
+    assert store.request("GET", path)["camera"] == active
+    stopped = store.request("POST", path, {"revision": 3, "enabled": False})["camera"]
+    assert stopped["capture_backend"] == backend
+    updated = store.request("POST", path, {"revision": 4, "capture_backend": other})["camera"]
+    assert updated["capture_backend"] == other and updated["revision"] == 5
+    assert updated["status"]["phase"] == "pending"
+    restarted = RegistryStore(store.database_url_env, store.scope)
+    try:
+        assert restarted.request("GET", path)["camera"] == updated
+    finally:
+        restarted.close()
+
+
+def test_competing_edits_have_one_winner_and_stale_status_cannot_overwrite(registry):
+    create, _ = registry
+    store = create()
+    camera = store.request("POST", "/api/registry/cameras", camera_body())["camera"]
+    path = "/api/registry/cameras/" + camera["id"]
+
+    def edit(enabled):
+        try:
+            return store.request("POST", path, {"revision": 1, "enabled": enabled})["camera"]
+        except RegistryConflict:
+            return None
+
+    with ThreadPoolExecutor(2) as executor:
+        results = list(executor.map(edit, [True, False]))
+    assert results.count(None) == 1
+    current = store.request("GET", path)["camera"]
+    assert current["revision"] == 2
+    assert store.set_status(camera["id"], 1, {"phase": "ready"}) is False
+    assert store.set_status(camera["id"], 2, {"phase": "ready", "message": "Tracking started."}) is True
+    assert store.request("GET", path)["camera"]["status"] == {
+        "phase": "ready",
+        "message": "Tracking started.",
+        "observed_revision": 2,
+    }
+    assert store.set_status(camera["id"], 2, {"phase": "stopping", "available_replicas": 1, "code": "waiting"})
+    status = store.request("GET", path)["camera"]["status"]
+    assert status["phase"] == "stopping" and status["available_replicas"] == 1 and status["code"] == "waiting"
+    for status in (
+        {"phase": "ready", "available_replicas": True},
+        {"phase": "ready", "available_replicas": 1025},
+        {"phase": "error", "code": "x" * 65},
+        {"phase": "error", "debug": "private"},
+    ):
+        with pytest.raises(ValueError):
+            store.set_status(camera["id"], 2, status)
+    for invalid in ({}, {"revision": True}, {"revision": 0}):
+        with pytest.raises(ValueError, match="revision"):
+            store.request("POST", path, invalid)
+    with pytest.raises(ValueError, match="cannot be changed"):
+        store.request("POST", path, {"revision": 2, "id": "different"})
+
+
+def test_registry_limit_counts_disabled_cameras_and_is_scope_local(registry):
+    create, db = registry
+    store, other = create(), create()
+    prefix = uuid4().hex[:8]
+    db.execute(
+        "INSERT INTO boxmot_attributes.camera_registry(scope,id,name,source_secret) "
+        "SELECT %s,%s || n,'fixture','{}' FROM generate_series(1,64) n",
+        (store.scope, prefix),
+    )
+    with pytest.raises(RegistryConflict, match="64-camera"):
+        store.request("POST", "/api/registry/cameras", camera_body())
+    assert other.request("POST", "/api/registry/cameras", camera_body())["camera"]["revision"] == 1
+
+
+def test_scope_binding_is_immutable_and_resource_prefix_cannot_be_reclaimed(registry):
+    create, _ = registry
+    store, other = create(), create()
+    namespace = "test-" + uuid4().hex
+    with pytest.raises(ValueError, match="prefix"):
+        store.bind(namespace, "a" * 25)
+    store.bind(namespace, "boxmot")
+    store.bind(namespace, "boxmot")
+    for selected, ns, prefix in (
+        (store, namespace, "different"),
+        (store, "different", "boxmot"),
+        (other, namespace, "boxmot"),
+    ):
+        with pytest.raises(RegistryConflict, match="already bound"):
+            selected.bind(ns, prefix)
+    other.bind(namespace, "second")
+
+
+def test_source_reference_cannot_change_while_calibration_is_active(registry):
+    from psycopg.types.json import Jsonb
+
+    create, db = registry
+    store = create()
+    camera = store.request("POST", "/api/registry/cameras", camera_body())["camera"]
+    group, version = "group-" + uuid4().hex, uuid4().hex
+    try:
+        db.execute(
+            "INSERT INTO boxmot_attributes.calibration_groups(id,name,camera_ids) VALUES (%s,'test',%s)",
+            (group, Jsonb([camera["id"]])),
+        )
+        db.execute(
+            "INSERT INTO boxmot_attributes.calibration_versions(id,group_id,label,status,document) "
+            "VALUES (%s,%s,'test','valid','{}')",
+            (version, group),
+        )
+        db.execute("UPDATE boxmot_attributes.calibration_groups SET active_version=%s WHERE id=%s", (version, group))
+        path = "/api/registry/cameras/" + camera["id"]
+        change = {"revision": 1, "source_secret": {"name": "new-stream", "key": "URL"}}
+        with pytest.raises(RegistryConflict, match="Invalidate"):
+            store.request("POST", path, change)
+        assert store.request("POST", path, {"revision": 1, "name": "Renamed"})["camera"]["revision"] == 2
+        db.execute("UPDATE boxmot_attributes.calibration_groups SET active_version=NULL WHERE id=%s", (group,))
+        assert (
+            store.request("POST", path, {**change, "revision": 2})["camera"]["source_secret"] == change["source_secret"]
+        )
+    finally:
+        db.execute("DELETE FROM boxmot_attributes.calibration_groups WHERE id=%s", (group,))
+
+
+def test_schema_upgrade_preserves_existing_active_calibration(attribute_database):
+    from boxmot_platform.attributes.database import (
+        _ASSOCIATION_UPGRADE_SQL,
+        _CALIBRATION_UPGRADE_SQL,
+        _EVIDENCE_UPGRADE_SQL,
+        _SCHEMA_SQL,
+        _UPGRADE_SQL,
+        SCHEMA_VERSION,
+    )
+    from psycopg import Rollback, sql
+
+    db = attribute_database
+    ensure_schema(db)
+    with db.transaction():
+        db.execute(
+            sql.SQL("ALTER SCHEMA boxmot_attributes RENAME TO {}").format(sql.Identifier("saved_" + uuid4().hex))
+        )
+        for definition in (
+            _SCHEMA_SQL,
+            _UPGRADE_SQL,
+            _EVIDENCE_UPGRADE_SQL,
+            _CALIBRATION_UPGRADE_SQL,
+            _ASSOCIATION_UPGRADE_SQL,
+        ):
+            db.execute(definition, prepare=False)
+        db.execute(
+            "INSERT INTO boxmot_attributes.calibration_groups(id,name,camera_ids) VALUES ('old','Old floor','[\"a\"]')"
+        )
+        db.execute(
+            "INSERT INTO boxmot_attributes.calibration_versions(id,group_id,label,status,document) "
+            "VALUES ('saved','old','Measured floor','valid','{}')"
+        )
+        db.execute("UPDATE boxmot_attributes.calibration_groups SET active_version='saved' WHERE id='old'")
+        # A real pre-upgrade database has committed its deferred active-version
+        # foreign key. Flush the fixture's trigger events before ALTER TABLE.
+        db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        with pytest.raises(ConfigurationError, match="upgrade"):
+            ensure_schema(db)
+        ensure_schema(db, upgrade=True)
+        assert db.execute(
+            "SELECT mode,active_version FROM boxmot_attributes.calibration_groups WHERE id='old'"
+        ).fetchone() == {
+            "mode": "overlapping",
+            "active_version": "saved",
+        }
+        assert (
+            db.execute(
+                "SELECT obj_description(oid,'pg_namespace') AS version FROM pg_namespace "
+                "WHERE nspname='boxmot_attributes'"
+            ).fetchone()["version"]
+            == SCHEMA_VERSION
+        )
+        assert db.execute("SELECT count(*) AS n FROM boxmot_attributes.camera_registry").fetchone()["n"] == 0
+        raise Rollback
+
+
+@pytest.mark.parametrize("version", [7, 8])
+def test_recording_upgrade_preserves_network_camera_and_incident(attribute_database, version):
+    """New source metadata retains old desired state and saved evidence."""
+    from boxmot_platform.attributes.database import (
+        _ASSOCIATION_UPGRADE_SQL,
+        _CALIBRATION_UPGRADE_SQL,
+        _CAMERA_REGISTRY_UPGRADE_SQL,
+        _CAPTURE_BACKEND_UPGRADE_SQL,
+        _EVIDENCE_UPGRADE_SQL,
+        _INCIDENTS_UPGRADE_SQL,
+        _SCHEMA_SQL,
+        _UPGRADE_SQL,
+        SCHEMA_VERSION,
+    )
+    from psycopg import Rollback, errors, sql
+
+    db = attribute_database
+    ensure_schema(db)
+    with db.transaction():
+        db.execute(
+            sql.SQL("ALTER SCHEMA boxmot_attributes RENAME TO {}").format(sql.Identifier("saved_" + uuid4().hex))
+        )
+        for definition in (
+            _SCHEMA_SQL,
+            _UPGRADE_SQL,
+            _EVIDENCE_UPGRADE_SQL,
+            _CALIBRATION_UPGRADE_SQL,
+            _ASSOCIATION_UPGRADE_SQL,
+            _CAMERA_REGISTRY_UPGRADE_SQL,
+            _INCIDENTS_UPGRADE_SQL,
+        ):
+            db.execute(definition, prepare=False)
+        if version == 8:
+            db.execute(_CAPTURE_BACKEND_UPGRADE_SQL, prepare=False)
+        db.execute(
+            "INSERT INTO boxmot_attributes.camera_registry(scope,id,name,source_secret,enabled,revision,status) "
+            "VALUES ('old','door','Door','{}',TRUE,12,'{\"phase\":\"ready\"}')"
+        )
+        db.execute(
+            "INSERT INTO boxmot_attributes.incidents(camera_id,id,payload,image,size) "
+            "VALUES ('door','saved','{}',%s,3)",
+            (b"jpg",),
+        )
+        before = db.execute("SELECT * FROM boxmot_attributes.camera_registry WHERE id='door'").fetchone()
+        with pytest.raises(ConfigurationError, match="upgrade"):
+            ensure_schema(db)
+        ensure_schema(db, upgrade=True)
+        ensure_schema(db, upgrade=True)
+        ensure_schema(db)
+        assert db.execute("SELECT * FROM boxmot_attributes.camera_registry WHERE id='door'").fetchone() == {
+            **before,
+            "capture_backend": "ffmpeg",
+            "source_type": "network",
+            "recording_id": None,
+            "processing_generation": 0,
+        }
+        assert (
+            db.execute("SELECT image FROM boxmot_attributes.incidents WHERE id='saved'").fetchone()["image"] == b"jpg"
+        )
+        assert (
+            db.execute(
+                "SELECT obj_description(oid,'pg_namespace') AS version FROM pg_namespace "
+                "WHERE nspname='boxmot_attributes'"
+            ).fetchone()["version"]
+            == SCHEMA_VERSION
+        )
+        with pytest.raises(errors.CheckViolation), db.transaction():
+            db.execute("UPDATE boxmot_attributes.camera_registry SET capture_backend='other' WHERE id='door'")
+        raise Rollback
+
+
+def test_process_recording_is_atomic_and_repeated_runs_have_distinct_generations(registry):
+    """Starting another run changes workload identity without a stop/start race."""
+    create, _ = registry
+    store = create()
+    record = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id="a" * 32, source_secret=None,
+    ))["camera"]
+    path = "/api/registry/cameras/" + record["id"]
+    assert record["processing_generation"] == 0
+    first = store.request("POST", path, {"action": "process", "revision": 1})["camera"]
+    assert first["enabled"] and first["processing_generation"] == 1 and first["revision"] == 2
+    with pytest.raises(RegistryConflict, match="changed"):
+        store.request("POST", path, {"action": "process", "revision": 1})
+    second = store.request("POST", path, {"action": "process", "revision": 2})["camera"]
+    assert second["enabled"] and second["processing_generation"] == 2 and second["revision"] == 3
+    renamed = store.request("POST", path, {"name": "New label", "revision": 3})["camera"]
+    assert renamed["processing_generation"] == 2
+    stopped = store.request("POST", path, {"enabled": False, "revision": 4})["camera"]
+    assert not stopped["enabled"] and stopped["processing_generation"] == 2
+    with pytest.raises(ValueError, match="only action and revision"):
+        store.request("POST", path, {"action": "process", "revision": 5, "enabled": False})
+    assert store.request("GET", path)["camera"] == stopped
+
+
+def test_process_recording_rejects_live_camera_without_mutation(registry):
+    """The recording action cannot restart a live camera accidentally."""
+    create, _ = registry
+    store = create()
+    record = store.request("POST", "/api/registry/cameras", camera_body())["camera"]
+    path = "/api/registry/cameras/" + record["id"]
+    with pytest.raises(ValueError, match="Only recorded"):
+        store.request("POST", path, {"action": "process", "revision": 1})
+    assert store.request("GET", path)["camera"] == record

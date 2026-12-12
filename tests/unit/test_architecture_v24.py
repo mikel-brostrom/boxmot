@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "boxmot"
+PLATFORM_PACKAGE_ROOT = PACKAGE_ROOT.parent / "platform" / "boxmot_platform"
 
 DEPENDENCY_DIRECTION_EXCEPTIONS = frozenset(
     {
@@ -103,6 +104,7 @@ REMOVED_V24_MODULES = (
     "boxmot.engine.presentation",
     "boxmot.engine.reid",
     "boxmot.engine.commands.reid.base",
+    "boxmot.engine.commands.stream",
     "boxmot.engine.tracking.results",
     "boxmot.engine.tracking.setup_timing",
     "boxmot.engine.calibration.ground_truth_noise",
@@ -161,6 +163,7 @@ REMOVED_V24_FILES = (
     "engine/presentation/results.py",
     "engine/reid/__init__.py",
     "engine/commands/reid/base.py",
+    "engine/commands/stream.py",
     "engine/tracking/results.py",
     "engine/tracking/setup_timing.py",
     "engine/tuning/ground_truth_noise.py",
@@ -240,6 +243,7 @@ REMOVED_V24_DIRECTORIES = (
 )
 
 MOVED_ENGINE_MODULES = (
+    "boxmot.engine.commands.stream",
     "boxmot.engine.experiment_config",
     "boxmot.engine.tracker_config",
     "boxmot.engine.dataset_resources",
@@ -297,7 +301,6 @@ ENGINE_COMMAND_LAYOUT = (
     "engine/commands/install.py",
     "engine/commands/materialize.py",
     "engine/commands/research.py",
-    "engine/commands/stream.py",
     "engine/commands/track.py",
     "engine/commands/tune.py",
     "engine/commands/ui.py",
@@ -313,6 +316,14 @@ ENGINE_COMMAND_LAYOUT = (
     "engine/commands/reid/train.py",
     "engine/commands/segmentors/__init__.py",
     "engine/commands/segmentors/export.py",
+)
+
+PLATFORM_COMMAND_LAYOUT = (
+    "engine/commands/__init__.py",
+    "engine/commands/associate.py",
+    "engine/commands/cameras.py",
+    "engine/commands/monitor.py",
+    "engine/commands/stream.py",
 )
 
 ENGINE_OWNERSHIP_LAYOUT = (
@@ -650,6 +661,18 @@ def test_engine_command_layout_is_exact() -> None:
         if "__pycache__" not in path.parts
     }
     assert actual == set(ENGINE_COMMAND_LAYOUT)
+
+
+def test_platform_command_layout_is_exact() -> None:
+    """Camera and deployment adapters belong to the independently packaged platform."""
+
+    command_root = PLATFORM_PACKAGE_ROOT / "engine" / "commands"
+    actual = {
+        path.relative_to(PLATFORM_PACKAGE_ROOT).as_posix()
+        for path in command_root.rglob("*.py")
+        if "__pycache__" not in path.parts
+    }
+    assert actual == set(PLATFORM_COMMAND_LAYOUT)
 
 
 def test_engine_command_adapters_do_not_import_cli_composition_root() -> None:

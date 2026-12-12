@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from io import StringIO
 
+import click
+import pytest
 from click.testing import CliRunner
 from rich.logging import RichHandler
 
@@ -41,6 +43,72 @@ def test_cli_configures_engine_logging_before_command_dispatch(monkeypatch) -> N
 
     assert result.exit_code != 0
     assert calls == [None]
+
+
+@pytest.mark.parametrize(
+    ("initial_level", "initial_propagate", "handler_count"),
+    (
+        pytest.param(logging.NOTSET, True, 0, id="unconfigured"),
+        pytest.param(logging.DEBUG, True, 1, id="application-debug"),
+        pytest.param(logging.WARNING, False, 2, id="application-warning"),
+    ),
+)
+@pytest.mark.parametrize("failure", (None, RuntimeError, KeyboardInterrupt), ids=("success", "error", "interrupt"))
+def test_cli_restores_application_logging_after_command(
+    monkeypatch: pytest.MonkeyPatch,
+    initial_level: int,
+    initial_propagate: bool,
+    handler_count: int,
+    failure: type[BaseException] | None,
+) -> None:
+    """One CLI invocation must leave an embedding application's logging intact."""
+    logger = logging.getLogger("boxmot")
+    previous_handlers = list(logger.handlers)
+    previous_level = logger.level
+    previous_propagate = logger.propagate
+    output = StringIO()
+    application_handlers = [logging.StreamHandler(output) for _ in range(handler_count)]
+    dispatches: list[None] = []
+
+    @click.command("logging-probe")
+    def probe() -> None:
+        """Observe the logger while the real root command context is active."""
+        dispatches.append(None)
+        assert logger.level == logging.INFO
+        assert logger.propagate is False
+        assert len(logger.handlers) == 1
+        assert isinstance(logger.handlers[0], RichHandler)
+        assert logger.handlers[0].console is get_console(stderr=True)
+        logger.info("Command logging is active")
+        if failure is not None:
+            raise failure("command stopped")
+
+    monkeypatch.setattr(boxmot, "get_command", lambda _ctx, _name: probe)
+    try:
+        logger.handlers[:] = application_handlers
+        logger.setLevel(initial_level)
+        logger.propagate = initial_propagate
+
+        result = CliRunner().invoke(boxmot, ["logging-probe"])
+
+        assert dispatches == [None]
+        if failure is None:
+            assert result.exit_code == 0, result.exception
+        elif failure is KeyboardInterrupt:
+            assert result.exit_code == 1
+            assert "Aborted!" in result.output
+        else:
+            assert isinstance(result.exception, failure)
+        assert logger.handlers == application_handlers
+        assert logger.level == initial_level
+        assert logger.propagate is initial_propagate
+        assert output.getvalue() == ""
+    finally:
+        logger.handlers[:] = previous_handlers
+        logger.setLevel(previous_level)
+        logger.propagate = previous_propagate
+        for handler in application_handlers:
+            handler.close()
 
 
 def test_active_dashboard_captures_logs_and_normal_output_resumes(monkeypatch) -> None:

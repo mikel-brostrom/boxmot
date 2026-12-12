@@ -85,7 +85,7 @@ jobs:
           git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git config --local user.name 'github-actions[bot]'
           git checkout -b release-candidate
-          git add pyproject.toml boxmot/__init__.py uv.lock deploy/helm/boxmot/Chart.yaml
+          git add pyproject.toml boxmot/__init__.py uv.lock platform/deploy/helm/boxmot/Chart.yaml
           git commit -m "ci: bump version from $OLD_VERSION to $RELEASE_VERSION"
           git bundle create "$RUNNER_TEMP/release-source.bundle" "$BASE_SHA..refs/heads/release-candidate"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

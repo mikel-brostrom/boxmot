@@ -1,0 +1,29 @@
+name: Build BoxMOT Monitor
+description: Build packaged monitor assets and optionally exercise the local camera fixture.
+inputs:
+  browser-tests:
+    description: Run Chromium against the existing root Python environment.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: platform/frontend/monitor/package-lock.json
+    - name: Build and check the monitor frontend
+      shell: bash
+      working-directory: platform/frontend/monitor
+      run: |
+        npm ci --no-audit --no-fund
+        npm run build
+        npm test
+    - name: Check browser workflows
+      if: inputs.browser-tests == 'true'
+      shell: bash
+      working-directory: platform/frontend/monitor
+      run: |
+        npx playwright install --with-deps chromium
+        npm run test:browser
+        BOXMOT_MONITOR_TEST_REGISTRY=1 npm run test:browser -- registry-live.spec.ts

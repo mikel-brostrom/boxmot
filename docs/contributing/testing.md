@@ -46,9 +46,11 @@ smoke-tests the CPU CLI and HTTP service targets before publication.
 
 ### Attribute database contracts
 
-Attribute session tests use a real PostgreSQL database. Install the `attributes`
-extra in addition to your selected CPU/CUDA profile and test dependencies, then
-start the database and set the test connection URL:
+Core attribute extraction tests use a temporary local queue and require no
+database. Install the `attributes` extra with your selected CPU/CUDA profile and
+test dependencies. Platform storage contracts additionally need the `platform`
+dependency group and a real PostgreSQL database. Start the database and set the
+test connection URL:
 
 ```bash
 docker run --detach --name boxmot-test-postgres \
@@ -72,7 +74,7 @@ PostgreSQL-dependent tests normally skip when `BOXMOT_TEST_POSTGRES_URL` is unse
 `BOXMOT_REQUIRE_POSTGRES_TESTS=1` makes a missing URL or missing attribute client
 dependencies fail at startup. PR and release validation set it with their
 PostgreSQL service so required database coverage cannot silently disappear.
-Config, crop, and HTTP transport tests do not require a database.
+Core config, crop, HTTP transport, and local extraction tests do not require a database.
 
 ### Python API
 

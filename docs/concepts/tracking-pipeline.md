@@ -69,10 +69,11 @@ while stripping channels the configured tracker does not consume. A direct
 
 Optional [track attributes](../config/attributes.md) use the original frame and
 current tracks after tracking. `boxmot.attributes` owns crop sampling, model
-requests through Ollama and vLLM clients, and its PostgreSQL
-queue and result history; the pipeline exposes
-detached snapshots without changing `Tracks`. Engine workflows own completion, output journaling,
-and shutdown. Embedded callers manage the enricher's context and event API.
+requests through Ollama and vLLM clients, and a temporary local disk queue. The
+pipeline exposes detached snapshots without changing `Tracks`. Engine workflows
+own completion, output journaling, and shutdown. Embedded callers manage the
+enricher's context and event API. Platform camera workers supply PostgreSQL
+storage for durable queues and retained evidence.
 
 ## Sensor fusion path
 

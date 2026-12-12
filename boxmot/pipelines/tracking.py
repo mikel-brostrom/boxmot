@@ -6,9 +6,9 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING
 
 from boxmot.detectors.protocols import Detector
+from boxmot.pipelines.enrichment import AttributeEnricher, AttributeResult
 from boxmot.pipelines.perception import (
     PerceptionPipeline,
     PipelineOutputs,
@@ -19,9 +19,6 @@ from boxmot.reid.protocols import AppearanceEncoder
 from boxmot.segmentors.protocols import Segmentor
 from boxmot.structures import Detections, Frame, Tracks
 from boxmot.trackers.common.protocols import Tracker, TrackerRequirements
-
-if TYPE_CHECKING:
-    from boxmot.attributes import AttributeEnricher, AttributeResult
 
 
 @dataclass(frozen=True, slots=True)

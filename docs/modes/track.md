@@ -113,17 +113,21 @@ available mask overlays.
 
 ## Describe track attributes
 
-Add background Ollama or vLLM analysis with a built-in profile or your own YAML:
+Background Ollama or vLLM analysis is available with `boxmot[attributes]`. It
+uses a local disk queue and needs no platform package or PostgreSQL database.
+From a checkout, use a built-in profile or your own YAML:
 
 ```bash
-boxmot track --source video.mp4 --attributes person-appearance-ollama --save --save-json
+uv run --no-sync python -m boxmot.engine.cli track \
+  --source video.mp4 --attributes person-appearance-ollama --save --save-json
 ```
 
 The example profile describes visible clothing, footwear, and pose. For vLLM,
-use `--attributes person-appearance-vllm`. Install the `attributes` extra and
-prepare your selected model service and PostgreSQL database before running.
-Set `BOXMOT_ATTRIBUTES_DATABASE_URL` in the tracking environment; see
-[Track Attributes](../config/attributes.md) for setup and custom schemas.
+use `--attributes person-appearance-vllm`. Install the clients with
+`uv sync --extra cpu --extra yolo --extra attributes` and start your selected
+model service before running. Use `--attributes-host URL` to override its server
+address; see [Track Attributes](../config/attributes.md) for setup, the Python
+API, and custom schemas.
 This also works with prompted EdgeTAM tracks.
 
 Every enabled run writes `attributes.jsonl` with completed analyses and explicit

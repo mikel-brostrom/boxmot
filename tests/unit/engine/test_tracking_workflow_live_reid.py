@@ -5,12 +5,14 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from boxmot import ByteTrack
 from boxmot.detectors import DetectorCapabilities, DetectorSpec
 from boxmot.engine.tracking import workflow
 from boxmot.engine.tracking.sinks import NullSink
+from boxmot.pipelines import PipelineOutputs
 from boxmot.reid import EncoderRequirements, ReIDEncoderSpec
 from boxmot.segmentors import SegmentorSpec
-from boxmot.structures import GeometryKind
+from boxmot.structures import Boxes, Detections, Frame, GeometryKind
 from boxmot.trackers import TrackerCapabilities, TrackerFamily, TrackerRequirements
 
 
@@ -359,3 +361,77 @@ def test_run_track_does_not_resolve_reid_when_detector_provides_embeddings(
     assert len(created_tracker_specs) == 1
     assert created_tracker_specs[0].option_dict == {}
     assert created_trackers[0].configured_reid_specs == []
+
+
+@pytest.mark.parametrize("generates_embeddings", [False, True])
+def test_requested_embeddings_are_upstream_without_loading_a_second_internal_encoder(
+    monkeypatch, generates_embeddings: bool
+) -> None:
+    tracker = _Tracker(generates_embeddings=generates_embeddings)
+    spec = ReIDEncoderSpec("onnx", artifact="fixture.onnx", device="cpu")
+    resolved = []
+    monkeypatch.setattr(workflow, "create_tracker", lambda _spec: tracker)
+    monkeypatch.setattr(workflow, "_reid_spec", lambda _args: spec)
+    monkeypatch.setattr(workflow, "create_reid_encoder", lambda selected: resolved.append(selected) or _Encoder())
+    pipeline = workflow.build_tracking_pipeline(_args(), detector=_Detector(), outputs=PipelineOutputs(embeddings=True))
+    assert pipeline.outputs.embeddings
+    assert resolved == [spec]
+    assert tracker.configured_reid_specs == []
+
+
+def test_box_only_tracker_returns_requested_canonical_embeddings(monkeypatch) -> None:
+    """A real ByteTrack step retains vectors for independent downstream consumers."""
+    frame = Frame(torch.zeros((3, 24, 32), dtype=torch.uint8), "sample", frame_index=1)
+
+    class Detector(_Detector):
+        def predict(self, frames):
+            return [
+                Detections(
+                    geometry=Boxes(torch.tensor([[1.0, 1.0, 10.0, 20.0]])),
+                    scores=torch.tensor([0.9]),
+                    class_ids=torch.tensor([0], dtype=torch.int64),
+                    sample_id=item.sample_id,
+                )
+                for item in frames
+            ]
+
+    class Encoder(_Encoder):
+        def encode(self, frames, detections):
+            return [torch.tensor([[1.0, 2.0, 3.0, 4.0]]) for _item in detections]
+
+    monkeypatch.setattr(workflow, "_reid_spec", lambda _args: ReIDEncoderSpec("onnx", artifact="fixture.onnx"))
+    monkeypatch.setattr(workflow, "create_reid_encoder", lambda _spec: Encoder())
+    args = _args()
+    args.device = "cpu"
+    tracker = ByteTrack()
+    assert not tracker.requirements.embeddings
+    pipeline = workflow.build_tracking_pipeline(
+        args, detector=Detector(), tracker=tracker, outputs=PipelineOutputs(embeddings=True)
+    )
+    result = pipeline.step(frame)
+    assert torch.equal(result.detections.embeddings, torch.tensor([[1.0, 2.0, 3.0, 4.0]]))
+    assert result.tracks.detection_indices.tolist() == [0]
+
+
+def test_requested_embeddings_reuse_detector_outputs_and_preserve_authored_masks(monkeypatch) -> None:
+    class Detector(_EmbeddingDetector):
+        capabilities = DetectorCapabilities(provides_embeddings=True, provides_masks=True)
+
+    monkeypatch.setattr(workflow, "_reid_spec", lambda _args: pytest.fail("Unexpected appearance model load"))
+    args = _args()
+    args.segmentor = "authored-mask-profile"
+    pipeline = workflow.build_tracking_pipeline(
+        args, detector=Detector(), tracker=_Tracker(generates_embeddings=True), outputs=PipelineOutputs(embeddings=True)
+    )
+    assert pipeline.outputs == PipelineOutputs(masks=True, embeddings=True)
+
+
+def test_requested_embeddings_require_an_explicit_encoder_selector() -> None:
+    args = _args()
+    args.reid = None
+    tracker = _Tracker(generates_embeddings=False)
+    tracker.requirements = TrackerRequirements()
+    with pytest.raises(ValueError, match="Requested pipeline embeddings require"):
+        workflow.build_tracking_pipeline(
+            args, detector=_Detector(), tracker=tracker, outputs=PipelineOutputs(embeddings=True)
+        )

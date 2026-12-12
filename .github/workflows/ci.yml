@@ -723,13 +723,15 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install CPU contract dependencies
-        run: uv sync --locked --no-default-groups --extra cpu --group test
+        run: uv sync --locked --no-default-groups --extra cpu --extra attributes --group test
       - name: Check public structures, tracker configuration, and CLI imports
         run: |
           uv run --no-sync python -m pytest -q \
             tests/unit/structures \
             tests/unit/trackers/test_algorithm_configs.py \
             tests/unit/trackers/test_tracker_registry.py \
+            tests/unit/attributes/test_local_session.py \
+            tests/unit/engine/test_attributes.py \
             tests/unit/test_release_typing.py
           uv run --no-sync python -m boxmot.engine.cli track --help
 
@@ -778,10 +780,13 @@ jobs:
           uv sync --frozen --no-default-groups --extra cpu \
             --extra yolo \
             --extra evolve \
-            --extra service \
-            --extra attributes \
+            --group platform \
             --extra mots \
             --group test
+      - name: Monitor build and browser workflows
+        uses: ./.github/actions/build-monitor
+        with:
+          browser-tests: 'true'
       - name: EdgeTAM prompt tracking contracts (headless)
         run: |
           # Manual prompts have no detector-driven benchmark. Exercise model

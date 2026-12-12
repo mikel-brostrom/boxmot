@@ -44,7 +44,7 @@ def test_ci_and_release_require_real_database_coverage(workflow_name: str, job_n
     assert job["services"]["postgres"]["env"]["POSTGRES_DB"] == "boxmot_test"
     assert job["env"]["BOXMOT_REQUIRE_POSTGRES_TESTS"] == "1"
     assert job["env"]["BOXMOT_TEST_POSTGRES_URL"].endswith(":5432/boxmot_test")
-    assert "--extra attributes" in "\n".join(step.get("run", "") for step in job["steps"])
+    assert "--group platform" in "\n".join(step.get("run", "") for step in job["steps"])
 
 
 def test_boundary_python_contracts_are_required_for_prs() -> None:
@@ -62,8 +62,8 @@ def test_precommit_uses_locked_ruff_and_renders_helm_before_yaml_validation() ->
     assert ruff["rev"] == f"v{lock_version}"
     yaml_hook = next(hook for repo in repositories for hook in repo["hooks"] if hook["id"] == "check-yaml")
     assert "--allow-multiple-documents" in yaml_hook["args"]
-    assert re.search(yaml_hook["exclude"], "deploy/helm/boxmot/templates/cameras.yaml")
-    assert not re.search(yaml_hook["exclude"], "deploy/helm/boxmot/values.yaml")
+    assert re.search(yaml_hook["exclude"], "platform/deploy/helm/boxmot/templates/cameras.yaml")
+    assert not re.search(yaml_hook["exclude"], "platform/deploy/helm/boxmot/values.yaml")
     helm_hook = next(hook for repo in repositories for hook in repo["hooks"] if hook["id"] == "helm-contract")
     assert helm_hook["pass_filenames"] is False
     assert "python -m tests.ci.helm_contract" in helm_hook["entry"]

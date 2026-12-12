@@ -7,22 +7,22 @@ import sys
 import textwrap
 import threading
 
+import boxmot_platform.engine.service.manager as service_manager
 import cv2
 import numpy as np
 import pytest
 import torch
-from fastapi.testclient import TestClient
-
-import boxmot.engine.service.manager as service_manager
-from boxmot.engine.service.app import create_app
-from boxmot.engine.service.config import (
+from boxmot_platform.engine.service.app import create_app
+from boxmot_platform.engine.service.config import (
     CPU_SERVICE_TRACKERS,
     REID_SERVICE_TRACKERS,
     SERVICE_TRACKERS_BY_PROFILE,
     ServiceSettings,
 )
-from boxmot.engine.service.manager import FrameConflictError, TrackerManager
-from boxmot.engine.service.models import FrameRequest
+from boxmot_platform.engine.service.manager import FrameConflictError, TrackerManager
+from boxmot_platform.engine.service.models import FrameRequest
+from fastapi.testclient import TestClient
+
 from boxmot.reid import EncoderRequirements
 from boxmot.structures import Detections, Frame, MaskBatch, Tracks
 from boxmot.trackers import TrackerRequirements, TrackerSpec

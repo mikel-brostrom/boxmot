@@ -58,7 +58,7 @@ uv sync --locked --no-default-groups --extra cpu --extra yolo --group test
 The docs job uses:
 
 ```bash
-uv sync --locked --no-default-groups --extra cpu --group docs --group test
+uv sync --locked --no-default-groups --extra cpu --group platform --group docs --group test
 ```
 
 CUDA jobs should replace `--extra cpu` with `--extra cu130`; the two profiles
