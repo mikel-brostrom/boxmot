@@ -16,6 +16,8 @@ const limits = {
   max_frames: 10000,
   max_file_bytes: 16777216,
   max_upload_bytes: 2147483648,
+  max_total_bytes: 10737418240,
+  max_recordings: 64,
 };
 
 async function folder() {
@@ -33,15 +35,55 @@ async function folder() {
   return { path, cleanup: () => rm(root, { recursive: true, force: true }) };
 }
 
-async function fixture(page: Page) {
+async function dataset() {
+  const root = await mkdtemp(join(tmpdir(), "boxmot-dataset-"));
+  const path = join(root, "MOT17");
+  const sequences = [
+    { split: "train", name: "MOT17-10-FRCNN", fps: 30 },
+    { split: "test", name: "MOT17-01-FRCNN", fps: 14 },
+    { split: "train", name: "MOT17-02-FRCNN", fps: 25 },
+  ];
+  for (const sequence of sequences) {
+    const directory = join(path, sequence.split, sequence.name);
+    await mkdir(join(directory, "img1"), { recursive: true });
+    await mkdir(join(directory, "gt"));
+    await mkdir(join(directory, "det"));
+    for (const frame of [10, 2, 1, 3, 4, 5, 6, 7, 8, 9])
+      await writeFile(join(directory, "img1", `${frame}.png`), png);
+    await writeFile(
+      join(directory, "seqinfo.ini"),
+      `[Sequence]\nname=${sequence.name}\nframeRate=${sequence.fps}\nseqLength=10\n`,
+    );
+    await writeFile(join(directory, "gt", "gt.txt"), "not uploaded");
+    await writeFile(join(directory, "det", "det.txt"), "not uploaded");
+  }
+  await writeFile(join(path, "README.txt"), "not uploaded");
+  return {
+    path,
+    sequences,
+    cleanup: () => rm(root, { recursive: true, force: true }),
+  };
+}
+
+async function fixture(
+  page: Page,
+  options: {
+    limits?: Partial<typeof limits>;
+    cameras?: RegisteredCamera[];
+  } = {},
+) {
   const state = {
-    cameras: [] as RegisteredCamera[],
+    cameras: [...(options.cameras ?? [])],
     manifests: [] as {
       name: string;
       fps: number;
       files: { path: string; size: number }[];
     }[],
-    chunks: [] as { index: number; bytes: Buffer | null }[],
+    chunks: [] as {
+      recordingId: string;
+      index: number;
+      bytes: Buffer | null;
+    }[],
     deleted: [] as string[],
     completed: 0,
     unfinished: [] as {
@@ -63,7 +105,8 @@ async function fixture(page: Page) {
       route.fulfill({ json, status });
     if (path === "/api/auth/session") return respond(openSession);
     if (path === "/api/registry/status") return respond({ enabled: true });
-    if (path === "/api/recordings/status") return respond(limits);
+    if (path === "/api/recordings/status")
+      return respond({ ...limits, ...options.limits });
     if (path === "/api/recordings" && request.method() === "GET")
       return respond({ recordings: state.unfinished });
     if (path === "/api/calibration/status") return respond({ enabled: false });
@@ -80,32 +123,38 @@ async function fixture(page: Page) {
       state.manifests.push(request.postDataJSON());
       return respond({
         recording: {
-          id: "recording-1",
+          id: `recording-${state.manifests.length}`,
           name: state.manifests.at(-1)!.name,
           state: "uploading",
         },
       });
     }
-    if (path.startsWith("/api/recordings/recording-1/files/")) {
+    if (/^\/api\/recordings\/recording-\d+\/files\//.test(path)) {
       expect(request.headers()["content-type"]).toBe(
         "application/octet-stream",
       );
       state.chunks.push({
+        recordingId: path.split("/")[3],
         index: Number(path.split("/").at(-1)),
         bytes: request.postDataBuffer(),
       });
       return respond({ uploaded: true });
     }
-    if (path === "/api/recordings/recording-1/complete") {
+    if (/^\/api\/recordings\/recording-\d+\/complete$/.test(path)) {
       state.completed++;
+      const recordingId = path.split("/")[3];
+      const manifest = state.manifests[Number(recordingId.split("-")[1]) - 1];
+      const frameCount = manifest.files.filter((file) =>
+        /\.(jpe?g|png)$/i.test(file.path),
+      ).length;
       return respond({
         recording: {
-          id: "recording-1",
-          name: "MOT17-05",
+          id: recordingId,
+          name: manifest.name,
           state: "ready",
-          fps: 14,
-          frame_count: 2,
-          duration_s: 2 / 14,
+          fps: manifest.fps,
+          frame_count: frameCount,
+          duration_s: frameCount / manifest.fps,
         },
       });
     }
@@ -117,7 +166,7 @@ async function fixture(page: Page) {
       );
       return respond({ deleted: true });
     }
-    if (path === "/api/recordings/recording-1/preview")
+    if (/^\/api\/recordings\/recording-\d+\/preview$/.test(path))
       return route.fulfill({ contentType: "image/png", body: png });
     if (path === "/api/registry/cameras") {
       if (request.method() === "GET")
@@ -404,9 +453,7 @@ test("incomplete and ready orphan uploads remain removable after reopening; assi
   expect(state.errors).toEqual([]);
 });
 
-test("plain image folders expose an editable FPS and reject multiple sequences before upload", async ({
-  page,
-}) => {
+test("plain image folders upload with the chosen FPS", async ({ page }) => {
   const input = await folder();
   try {
     const state = await fixture(page);
@@ -416,18 +463,364 @@ test("plain image folders expose an editable FPS and reject multiple sequences b
     await expect(page.getByLabel("Frames per second")).toHaveValue("30");
     await expect(page.getByLabel("Frames per second")).toBeEnabled();
     await page.getByLabel("Frames per second").fill("24");
-    await mkdir(join(input.path, "another-sequence"));
-    await writeFile(join(input.path, "another-sequence", "001.png"), png);
+    await page
+      .getByRole("button", { name: "Upload folder", exact: true })
+      .click();
+    await expect(
+      page.getByText("Folder uploaded.", { exact: false }),
+    ).toBeVisible();
+    expect(state.manifests[0].fps).toBe(24);
+    expect(state.manifests[0].files.map((file) => file.path)).toEqual([
+      "img1/000001.png",
+      "img1/000002.png",
+    ]);
+    expect(state.cameras).toHaveLength(1);
+    expect(state.errors).toEqual([]);
+  } finally {
+    await input.cleanup();
+  }
+});
+
+test("a full MOT dataset creates a stopped camera for every train and test sequence", async ({
+  page,
+}) => {
+  const input = await dataset();
+  try {
+    const state = await fixture(page);
+    await page
+      .getByLabel("Recording folder", { exact: true })
+      .setInputFiles(input.path);
+    for (const sequence of input.sequences) {
+      const row = page.getByRole("group", { name: sequence.name, exact: true });
+      await expect(
+        row.getByLabel(`Import ${sequence.name}`, { exact: true }),
+      ).toBeChecked();
+      await expect(row.getByLabel("Frames per second")).toHaveValue(
+        String(sequence.fps),
+      );
+      await expect(row.getByLabel("Frames per second")).toBeDisabled();
+      await expect(row).toContainText(
+        `MOT17/${sequence.split}/${sequence.name}/img1`,
+      );
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page
+      .getByRole("button", { name: "Upload folder", exact: true })
+      .click();
+    await expect(
+      page.getByText(
+        "Folder uploaded. 3 recordings added. Set up rules, then start replay for each camera.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    expect(state.manifests).toHaveLength(3);
+    expect(state.completed).toBe(3);
+    expect(state.cameras).toHaveLength(3);
+    expect(new Set(state.cameras.map((camera) => camera.id)).size).toBe(3);
+    expect(
+      new Set(state.cameras.map((camera) => camera.recording_id)).size,
+    ).toBe(3);
+    for (const sequence of input.sequences) {
+      const manifestIndex = state.manifests.findIndex(
+        (item) => item.name === sequence.name,
+      );
+      const manifest = state.manifests[manifestIndex];
+      const directory = `MOT17/${sequence.split}/${sequence.name}`;
+      expect(manifest.fps).toBe(sequence.fps);
+      expect(manifest.files.map((file) => file.path)).toEqual([
+        ...Array.from(
+          { length: 10 },
+          (_, index) => `${directory}/img1/${index + 1}.png`,
+        ),
+        `${directory}/seqinfo.ini`,
+      ]);
+      expect(
+        state.cameras.find((camera) => camera.name === sequence.name),
+      ).toMatchObject({
+        enabled: false,
+        source_type: "recording",
+        recording_id: `recording-${manifestIndex + 1}`,
+      });
+    }
+    expect(state.chunks).toHaveLength(33);
+    expect(state.deleted).toEqual([]);
+    expect(state.errors).toEqual([]);
+  } finally {
+    await input.cleanup();
+  }
+});
+
+test("a dataset selection can import only chosen sequences", async ({
+  page,
+}) => {
+  const input = await dataset();
+  try {
+    const state = await fixture(page);
+    await page
+      .getByLabel("Recording folder", { exact: true })
+      .setInputFiles(input.path);
+    await page.getByLabel("Import MOT17-01-FRCNN", { exact: true }).uncheck();
+    await page.getByLabel("Import MOT17-10-FRCNN", { exact: true }).uncheck();
+    await page
+      .getByRole("button", { name: "Upload folder", exact: true })
+      .click();
+    await expect(
+      page.getByText("Folder uploaded.", { exact: false }),
+    ).toBeVisible();
+    expect(state.manifests.map((manifest) => manifest.name)).toEqual([
+      "MOT17-02-FRCNN",
+    ]);
+    expect(state.cameras.map((camera) => camera.name)).toEqual([
+      "MOT17-02-FRCNN",
+    ]);
+    expect(state.completed).toBe(1);
+    expect(state.errors).toEqual([]);
+  } finally {
+    await input.cleanup();
+  }
+});
+
+test("retrying a partial dataset upload keeps completed cameras and skips their files", async ({
+  page,
+}) => {
+  const input = await dataset();
+  try {
+    const state = await fixture(page);
+    await page.route("**/api/recordings/recording-2/files/1", (route) =>
+      route.fulfill({
+        status: 503,
+        json: { error: "Temporary storage failure." },
+      }),
+    );
+    await page
+      .getByLabel("Recording folder", { exact: true })
+      .setInputFiles(input.path);
+    await page
+      .getByRole("button", { name: "Upload folder", exact: true })
+      .click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Temporary storage failure.",
+    );
+    await expect(
+      page.getByRole("button", { name: "Upload folder", exact: true }),
+    ).toBeEnabled();
+    expect(state.cameras).toHaveLength(1);
+    expect(state.completed).toBe(1);
+    const imported = state.cameras[0];
+    const importedRow = page.getByRole("group", {
+      name: imported.name,
+      exact: true,
+    });
+    await expect(importedRow).toContainText("Imported");
+    await expect(
+      importedRow.getByLabel(`Import ${imported.name}`, { exact: true }),
+    ).toBeDisabled();
+    expect(state.deleted).toEqual(["recording-2"]);
+    await page
+      .getByRole("button", { name: "Upload folder", exact: true })
+      .click();
+    await expect(
+      page.getByText("Folder uploaded.", { exact: false }),
+    ).toBeVisible();
+    expect(state.cameras).toHaveLength(3);
+    expect(state.completed).toBe(3);
+    expect(
+      state.manifests.filter((manifest) => manifest.name === imported.name),
+    ).toHaveLength(1);
+    expect(
+      state.chunks.filter(
+        (chunk) => chunk.recordingId === imported.recording_id,
+      ),
+    ).toHaveLength(11);
+    expect(
+      state.cameras.filter((camera) => camera.id === imported.id),
+    ).toHaveLength(1);
+    expect(new Set(state.cameras.map((camera) => camera.id)).size).toBe(3);
+    expect(state.errors).toEqual([]);
+  } finally {
+    await input.cleanup();
+  }
+});
+
+test("canceling a dataset keeps completed cameras and removes only the current upload", async ({
+  page,
+}) => {
+  const input = await dataset();
+  let release = () => {};
+  try {
+    const state = await fixture(page);
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let secondAllocation = false;
+    await page.route("**/api/recordings", async (route) => {
+      if (route.request().method() !== "POST" || state.manifests.length !== 1)
+        return route.fallback();
+      secondAllocation = true;
+      await held;
+      await route.fallback();
+    });
+    await page
+      .getByLabel("Recording folder", { exact: true })
+      .setInputFiles(input.path);
+    await page
+      .getByRole("button", { name: "Upload folder", exact: true })
+      .click();
+    await expect.poll(() => secondAllocation).toBe(true);
+    expect(state.cameras).toHaveLength(1);
+    const imported = state.cameras[0];
+    await page
+      .getByRole("button", { name: "Cancel upload", exact: true })
+      .click();
+    await expect(
+      page.getByText("Canceling upload…", { exact: true }),
+    ).toBeVisible();
+    release();
+    await expect(
+      page.getByRole("button", { name: "Upload folder", exact: true }),
+    ).toBeEnabled();
+    await expect(
+      page.getByRole("group", { name: imported.name, exact: true }),
+    ).toContainText("Imported");
+    expect(state.deleted).toEqual(["recording-2"]);
+    expect(state.cameras).toHaveLength(1);
+    expect(state.cameras[0]).toEqual(imported);
+    expect(state.completed).toBe(1);
+    expect(
+      state.chunks.filter((chunk) => chunk.recordingId === "recording-2"),
+    ).toEqual([]);
+    expect(state.errors).toEqual([]);
+  } finally {
+    release();
+    await input.cleanup();
+  }
+});
+
+test("dataset storage limits are checked before uploading and allow a smaller selection", async ({
+  page,
+}) => {
+  const input = await dataset();
+  try {
+    const state = await fixture(page, { limits: { max_total_bytes: 1000 } });
     await page
       .getByLabel("Recording folder", { exact: true })
       .setInputFiles(input.path);
     await expect(page.getByRole("alert")).toContainText(
-      "Choose one sequence at a time",
+      "exceed available recording storage",
     );
     await expect(
       page.getByRole("button", { name: "Upload folder", exact: true }),
     ).toBeDisabled();
     expect(state.manifests).toEqual([]);
+    await page.getByLabel("Import MOT17-01-FRCNN", { exact: true }).uncheck();
+    await page.getByLabel("Import MOT17-10-FRCNN", { exact: true }).uncheck();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Upload folder", exact: true })
+      .click();
+    await expect(
+      page.getByText("Folder uploaded.", { exact: false }),
+    ).toBeVisible();
+    expect(state.manifests.map((manifest) => manifest.name)).toEqual([
+      "MOT17-02-FRCNN",
+    ]);
+    expect(state.errors).toEqual([]);
+  } finally {
+    await input.cleanup();
+  }
+});
+
+test("dataset camera IDs avoid existing cameras without changing the existing source", async ({
+  page,
+}) => {
+  const input = await dataset();
+  const original: RegisteredCamera = {
+    id: "mot17-02-frcnn",
+    name: "Existing recording",
+    location: "",
+    source_type: "recording",
+    recording_id: "existing-recording",
+    source_secret: null,
+    capture_backend: "ffmpeg",
+    enabled: false,
+    revision: 1,
+    status: { phase: "disabled", message: "", observed_revision: 1 },
+  };
+  try {
+    const state = await fixture(page, { cameras: [structuredClone(original)] });
+    await page
+      .getByLabel("Recording folder", { exact: true })
+      .setInputFiles(input.path);
+    await expect(
+      page
+        .getByRole("group", { name: "MOT17-02-FRCNN", exact: true })
+        .getByLabel("Camera ID", { exact: true }),
+    ).toHaveValue("mot17-02-frcnn-2");
+    await page
+      .getByRole("button", { name: "Upload folder", exact: true })
+      .click();
+    await expect(
+      page.getByText("Folder uploaded.", { exact: false }),
+    ).toBeVisible();
+    expect(state.cameras).toHaveLength(4);
+    expect(state.cameras[0]).toEqual(original);
+    expect(
+      state.cameras.find((camera) => camera.name === "MOT17-02-FRCNN")?.id,
+    ).toBe("mot17-02-frcnn-2");
+    expect(new Set(state.cameras.map((camera) => camera.id)).size).toBe(4);
+    expect(state.errors).toEqual([]);
+  } finally {
+    await input.cleanup();
+  }
+});
+
+test("dataset camera capacity includes live cameras before any upload begins", async ({
+  page,
+}) => {
+  const input = await dataset();
+  const cameras: RegisteredCamera[] = Array.from(
+    { length: 63 },
+    (_, index) => ({
+      id: `live-${index}`,
+      name: `Live camera ${index}`,
+      location: "",
+      source_type: "network",
+      source_secret: { name: "camera-sources", key: `camera-${index}` },
+      capture_backend: "ffmpeg",
+      enabled: false,
+      revision: 1,
+      status: { phase: "disabled", message: "", observed_revision: 1 },
+    }),
+  );
+  try {
+    const state = await fixture(page, { cameras });
+    await page
+      .getByLabel("Recording folder", { exact: true })
+      .setInputFiles(input.path);
+    await expect(page.getByRole("alert")).toContainText(
+      "registry allows 64 cameras, including live cameras",
+    );
+    await expect(
+      page.getByRole("button", { name: "Upload folder", exact: true }),
+    ).toBeDisabled();
+    expect(state.manifests).toEqual([]);
+    await page.getByLabel("Import MOT17-01-FRCNN", { exact: true }).uncheck();
+    await page.getByLabel("Import MOT17-10-FRCNN", { exact: true }).uncheck();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Upload folder", exact: true })
+      .click();
+    await expect(
+      page.getByText("Folder uploaded.", { exact: false }),
+    ).toBeVisible();
+    expect(state.manifests).toHaveLength(1);
+    expect(state.cameras).toHaveLength(64);
+    expect(state.cameras.slice(0, 63)).toEqual(cameras);
     expect(state.errors).toEqual([]);
   } finally {
     await input.cleanup();

@@ -5,6 +5,9 @@
 {{- if and .Values.recordings.enabled (not (or (has "ReadWriteOnce" .Values.recordings.persistence.accessModes) (has "ReadWriteMany" .Values.recordings.persistence.accessModes))) -}}
 {{- fail "recordings storage requires ReadWriteMany, or ReadWriteOnce on a single node" -}}
 {{- end -}}
+{{- if gt (int64 .Values.recordings.maxUploadBytes) (int64 .Values.recordings.maxTotalBytes) -}}
+{{- fail "recordings.maxUploadBytes cannot exceed recordings.maxTotalBytes" -}}
+{{- end -}}
 {{- if .Values.dashboard.oidc.enabled -}}
 {{- if not .Values.dashboard.enabled -}}
 {{- fail "dashboard.oidc.enabled requires dashboard.enabled=true" -}}

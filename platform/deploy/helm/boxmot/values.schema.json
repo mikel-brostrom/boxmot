@@ -57,9 +57,11 @@
       "additionalProperties": false,
       "properties": {
         "enabled": {"type": "boolean"},
+        "maxUploadBytes": {"type": "integer", "minimum": 1, "maximum": 107374182400},
+        "maxTotalBytes": {"type": "integer", "minimum": 1, "maximum": 1099511627776},
         "persistence": {"$ref": "#/definitions/persistence"}
       },
-      "required": ["enabled", "persistence"]
+      "required": ["enabled", "maxUploadBytes", "maxTotalBytes", "persistence"]
     },
     "cameraDefaults": {
       "type": "object",

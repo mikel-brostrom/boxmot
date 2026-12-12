@@ -89,9 +89,12 @@ cameraRegistry:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}
 
-# Browser uploads of one JPEG/PNG image sequence. Shared by monitor and replay workers.
+# Browser uploads of JPEG/PNG image sequences. Shared by monitor and replay workers.
 recordings:
   enabled: false
+  # Logical upload budgets in bytes; provision enough persistent storage separately.
+  maxUploadBytes: 2147483648
+  maxTotalBytes: 10737418240
   persistence:
     existingClaim: ""
     size: 20Gi

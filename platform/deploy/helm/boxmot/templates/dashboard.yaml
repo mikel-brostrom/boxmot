@@ -13,6 +13,8 @@ data:
     recordings:
       enabled: true
       root: /recordings
+      max_upload_bytes: {{ int64 .Values.recordings.maxUploadBytes }}
+      max_total_bytes: {{ int64 .Values.recordings.maxTotalBytes }}
     {{- end }}
     {{- if .Values.dashboard.oidc.enabled }}
     oidc:

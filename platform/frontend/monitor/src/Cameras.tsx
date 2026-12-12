@@ -462,11 +462,13 @@ export function Cameras({
               limits={recordingLimits}
               cameraIds={registered.map((camera) => camera.id)}
               onClose={() => setShowFolderUpload(false)}
-              onCreated={(camera) => {
-                keep(camera);
+              onCreated={keep}
+              onComplete={(count) => {
                 setShowFolderUpload(false);
                 setNotice(
-                  "Folder uploaded. Set up rules, then start replay. The recording is stopped until you are ready.",
+                  count === 1
+                    ? "Folder uploaded. Set up rules, then start replay. The recording is stopped until you are ready."
+                    : `Folder uploaded. ${count} recordings added. Set up rules, then start replay for each camera.`,
                 );
               }}
             />

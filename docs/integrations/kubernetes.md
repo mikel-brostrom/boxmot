@@ -1192,7 +1192,7 @@ must fit the same resource budget. The implementation preserves synchronous
 track-output durability and attribute transactions; this change does not weaken
 their guarantees to improve benchmark throughput.
 
-## Upload a recorded image sequence
+## Upload recorded image sequences
 
 With camera registration enabled, add the `platform/deploy/helm/examples/recordings.yaml`
 overlay to enable **Cameras → Load folder**. This creates retained storage for
@@ -1201,14 +1201,21 @@ multi-node installations need shared `ReadWriteMany` storage accessible to the
 monitor and camera workers. Workers mount recordings read-only. Source uploads
 are separate from the existing retention budgets for generated evidence.
 
-1. Open **Cameras → Load folder** and choose one sequence folder, such as
-   `MOT17-04-FRCNN` containing `seqinfo.ini` and `img1/`, or a folder of JPEG/PNG
-   frames. Ground-truth and detection files are not uploaded. Select one sequence
-   at a time.
-2. Confirm its name and camera ID. MOT metadata supplies the original FPS;
-   otherwise enter the recording's frame rate.
-3. Upload the folder. The source is registered stopped. Open **Rules** to draw
-   regions or crossing lines on its first frame, then start the replay in **Cameras**.
+1. Open **Cameras → Load folder** and choose a full dataset folder such as
+   `MOT17`, its `train` or `test` folder, one sequence such as `MOT17-04-FRCNN`,
+   or a folder of JPEG/PNG frames. The importer finds image sequences in nested
+   folders and pairs each with its own `seqinfo.ini`. Ground-truth and detection
+   files are not uploaded.
+2. Review the discovered sequences and uncheck any you do not want. Confirm
+   their names and camera IDs. Each sequence uses its own FPS from MOT metadata;
+   enter a frame rate for sequences without metadata. Detector variants such as
+   `DPM`, `FRCNN` and `SDP` remain separate choices, even when they contain copies
+   of the same frames. Uncheck duplicates you do not need.
+3. Upload the selected sequences. They upload one at a time, each becoming a
+   separate stopped camera. If an upload fails or you cancel, cameras already
+   created remain available; retry the remaining sequences. Open **Rules** to
+   draw regions or crossing lines on a camera's first frame, then start its replay
+   in **Cameras**.
 4. Review counts and **Alerts** as usual. A run processes every frame in order,
    uses recording time for dwell, and becomes **Finished** at the end. Stop and
    start it to run it again with a fresh tracking session.
@@ -1219,10 +1226,31 @@ participate in live cross-camera association. Evidence remains subject to the
 platform's configured sampling and retention limits.
 
 Default upload limits are 10,000 frames, 16 MiB per file, 2 GiB per sequence,
-10 GiB total reserved source storage, and 64 recordings. Incomplete uploads count
-toward these limits and can be removed from the upload panel. A recording in use
-by a registered camera cannot be removed. Upload endpoints use the dashboard's
-existing optional OIDC authentication and same-origin write protection.
+10 GiB total reserved source storage, and 64 recordings. Selecting a dataset
+folder does not bypass these limits; all selected detector variants also consume
+storage. The camera registry has a separate limit of 64 cameras, including live
+cameras. Incomplete uploads count toward storage limits and can be removed from
+the upload panel. A recording in use by a registered camera cannot be removed.
+Upload endpoints use the dashboard's existing optional OIDC authentication and
+same-origin write protection.
+
+For a larger dataset, set the byte budgets and provision enough storage in your
+Helm values. For example, this allows up to 8 GiB per sequence and 80 GiB total:
+
+```yaml
+recordings:
+  enabled: true
+  maxUploadBytes: 8589934592
+  maxTotalBytes: 85899345920
+  persistence:
+    size: 100Gi
+```
+
+`maxUploadBytes` cannot exceed `maxTotalBytes`. Raising these budgets does not
+expand the underlying volume; ensure an existing PVC has sufficient capacity
+before importing. When using `persistence.existingClaim`, provision or expand
+that claim separately. Keep the appropriate access mode from the recordings
+overlay for your cluster.
 
 Existing installations must upgrade to database schema 9 with the documented
 `stream-db upgrade` procedure before starting the new application version.

@@ -2367,3 +2367,41 @@ td {
   width: 100%;
   accent-color: var(--accent);
 }
+
+.recording-sequences {
+  display: grid;
+  gap: 12px;
+  max-height: 55vh;
+  overflow: auto;
+}
+.recording-sequence {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.recording-sequence legend {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.recording-sequence .recording-include {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.recording-include input {
+  width: auto;
+}
+.recording-path {
+  overflow-wrap: anywhere;
+}
+.recording-settings {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.recording-settings .cal-fields {
+  margin-top: 12px;
+}

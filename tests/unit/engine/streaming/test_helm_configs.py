@@ -98,6 +98,73 @@ def test_recording_chart_shares_upload_storage_with_only_recorded_workers():
     render({"recordings": {"enabled": True}}, valid=False)
 
 
+def test_recording_chart_preserves_defaults_and_renders_dataset_budgets():
+    """Dataset quotas reach the monitor independently of the PVC request."""
+    import shutil
+
+    from boxmot_platform.engine.config.recordings import RecordingsConfig
+
+    from tests.ci.helm_contract import ROOT, by_name, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to render recording storage.")
+    files = (
+        ROOT / "platform/deploy/helm/examples/camera-registry.yaml",
+        ROOT / "platform/deploy/helm/examples/recordings.yaml",
+    )
+    defaults = render(files=files)
+    config = yaml.safe_load(by_name(defaults, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert RecordingsConfig(**config["recordings"]) == RecordingsConfig(enabled=True)
+    changed = render(
+        {"recordings": {
+            "maxUploadBytes": 8 * 1024**3,
+            "maxTotalBytes": 80 * 1024**3,
+            "persistence": {"size": "100Gi"},
+        }},
+        files=files,
+    )
+    config = yaml.safe_load(by_name(changed, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert config["recordings"]["max_upload_bytes"] == 8 * 1024**3
+    assert config["recordings"]["max_total_bytes"] == 80 * 1024**3
+    pvc = by_name(changed, "PersistentVolumeClaim", "test-recordings")
+    assert pvc["spec"]["resources"]["requests"]["storage"] == "100Gi"
+    default_deployment = by_name(defaults, "Deployment", "test-monitor")
+    changed_deployment = by_name(changed, "Deployment", "test-monitor")
+    default_checksum = default_deployment["spec"]["template"]["metadata"]["annotations"]["checksum/recordings"]
+    changed_checksum = changed_deployment["spec"]["template"]["metadata"]["annotations"]["checksum/recordings"]
+    assert default_checksum != changed_checksum
+    assert pod_spec(default_deployment)["containers"][0]["volumeMounts"] == (
+        pod_spec(changed_deployment)["containers"][0]["volumeMounts"]
+    )
+
+
+@pytest.mark.parametrize("budgets", [
+    {"maxUploadBytes": 0},
+    {"maxTotalBytes": 0},
+    {"maxUploadBytes": 1.5},
+    {"maxTotalBytes": "80Gi"},
+    {"maxUploadBytes": 100 * 1024**3 + 1},
+    {"maxTotalBytes": 1024**4 + 1},
+    {"maxUploadBytes": 4 * 1024**3, "maxTotalBytes": 2 * 1024**3},
+])
+def test_recording_chart_rejects_invalid_dataset_budgets(budgets):
+    """Reject quotas the runtime cannot honor before deploying the monitor."""
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate recording storage.")
+    render(
+        {"recordings": budgets},
+        files=(
+            ROOT / "platform/deploy/helm/examples/camera-registry.yaml",
+            ROOT / "platform/deploy/helm/examples/recordings.yaml",
+        ),
+        valid=False,
+    )
+
+
 def test_oidc_chart_scopes_secret_and_protects_static_and_registered_workers():
     """Opt-in login receives one Secret and isolates both kinds of camera pod."""
     import shutil
