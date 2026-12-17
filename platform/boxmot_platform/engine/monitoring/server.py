@@ -261,7 +261,16 @@ class MonitorGateway:
         if self._materializations is None:
             raise KeyError("Materialized inputs are not enabled.")
         if method == "GET" and parsed.path == "/api/materializations":
-            return {"builds": self._materializations.list()}
+            builds = self._materializations.list()
+            cameras: dict[tuple[str, str, str], list[str]] = {}
+            for binding in self._registry.materialization_cameras():
+                key = (binding["build_id"], binding["split"], binding["sequence_id"])
+                cameras.setdefault(key, []).append(binding["camera_id"])
+            for build in builds:
+                for sequence in build["sequences"]:
+                    key = (build["build_id"], sequence["split"], sequence["sequence_id"])
+                    sequence["camera_ids"] = cameras.get(key, [])
+            return {"builds": builds}
         statistics_match = re.fullmatch(r"/api/materializations/([a-f0-9]{64})/statistics", parsed.path)
         if method == "GET" and statistics_match:
             return {"statistics": self._materializations.statistics(statistics_match[1])}

@@ -173,6 +173,19 @@ class RegistryStore:
             ).fetchall()
         return [_row(row) for row in rows]
 
+    def materialization_cameras(self) -> list[dict[str, Any]]:
+        """List this scope's cameras bound to exact cached sequence identities."""
+        with self._connection() as db:
+            return db.execute(
+                "SELECT binding.build_id,binding.split,binding.sequence_id,"
+                "camera.id AS camera_id,camera.recording_id "
+                "FROM boxmot_attributes.camera_registry camera "
+                "JOIN boxmot_attributes.materialization_recordings binding ON binding.recording_id=camera.recording_id "
+                "WHERE camera.scope=%s AND camera.source_type='recording' "
+                "ORDER BY binding.build_id,binding.split,binding.sequence_id,camera.created_at,camera.id LIMIT 64",
+                (self.scope,),
+            ).fetchall()
+
     def has_recording(self, recording_id: str) -> bool:
         """Read current source access on one bounded, reusable read-only connection."""
         if self._closed.is_set():
@@ -217,7 +230,8 @@ class RegistryStore:
             return {"cameras": self.list()}
         with self._connection() as db:
             if not camera_id:
-                return {"camera": self._create(db, payload or {})}
+                camera, reused = self._create(db, payload or {})
+                return {"camera": camera, "reused": reused}
             row = db.execute(
                 f"SELECT {_FIELDS} FROM boxmot_attributes.camera_registry WHERE scope=%s AND id=%s"
                 + (" FOR UPDATE" if method == "POST" else ""),
@@ -229,12 +243,29 @@ class RegistryStore:
                 return {"camera": _row(row)}
             return {"camera": self._update(db, row, payload or {})}
 
-    def _create(self, db: Any, body: dict[str, Any]) -> dict[str, Any]:
+    def _create(self, db: Any, body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         if "revision" in body:
             raise ValueError("A new camera must not specify a revision.")
         spec = _spec(body)
         # Serialize admission so simultaneous creates cannot exceed the limit.
         db.execute("SELECT pg_advisory_xact_lock(%s,1)", (_LOCK_NAMESPACE,))
+        if spec["source_type"] == "recording":
+            # Reuse the oldest registered camera for the exact cached sequence,
+            # including earlier imports that produced separate recording IDs.
+            # Ordinary uploads have no binding and retain independent cameras.
+            camera_fields = ",".join(f"camera.{field}" for field in _FIELDS.split(","))
+            existing = db.execute(
+                f"SELECT {camera_fields} FROM boxmot_attributes.materialization_recordings requested "
+                "JOIN boxmot_attributes.materialization_recordings retained "
+                "ON (retained.build_id,retained.split,retained.sequence_id)="
+                "(requested.build_id,requested.split,requested.sequence_id) "
+                "JOIN boxmot_attributes.camera_registry camera ON camera.recording_id=retained.recording_id "
+                "WHERE requested.recording_id=%s AND camera.scope=%s AND camera.source_type='recording' "
+                "ORDER BY camera.created_at,camera.id LIMIT 1",
+                (spec["recording_id"], self.scope),
+            ).fetchone()
+            if existing is not None:
+                return _row(existing), True
         count = db.execute(
             "SELECT count(*) AS n FROM boxmot_attributes.camera_registry WHERE scope=%s", (self.scope,)
         ).fetchone()["n"]
@@ -260,7 +291,7 @@ class RegistryStore:
         ).fetchone()
         if row is None:
             raise RegistryConflict("A camera with this ID is already registered.")
-        return _row(row)
+        return _row(row), False
 
     @staticmethod
     def _pending() -> dict[str, Any]:

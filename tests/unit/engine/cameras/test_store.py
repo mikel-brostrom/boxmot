@@ -46,6 +46,32 @@ def camera_body(**updates):
     }
 
 
+@pytest.fixture
+def materialization_bindings(registry):
+    """Catalog only this test's cached sequence bindings, without source files."""
+    _create, db = registry
+    builds = set()
+
+    def bind(*, build_id=None, split="ablation", sequence_id="sequence-1", recording_id=None):
+        build_id = build_id or uuid4().hex + uuid4().hex
+        recording_id = recording_id or uuid4().hex
+        builds.add(build_id)
+        db.execute(
+            "INSERT INTO boxmot_attributes.materializations(build_id,manifest_sha256,metadata) "
+            "VALUES (%s,%s,'{}') ON CONFLICT DO NOTHING", (build_id, "a" * 64),
+        )
+        db.execute(
+            "INSERT INTO boxmot_attributes.materialization_recordings(recording_id,build_id,split,sequence_id) "
+            "VALUES (%s,%s,%s,%s)", (recording_id, build_id, split, sequence_id),
+        )
+        return {"build_id": build_id, "split": split, "sequence_id": sequence_id, "recording_id": recording_id}
+
+    yield bind
+    for build_id in builds:
+        db.execute("DELETE FROM boxmot_attributes.materialization_recordings WHERE build_id=%s", (build_id,))
+        db.execute("DELETE FROM boxmot_attributes.materializations WHERE build_id=%s", (build_id,))
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -183,6 +209,158 @@ def test_recorded_source_persists_without_network_secret(registry):
         "SELECT source_secret IS NULL AS absent FROM boxmot_attributes.camera_registry WHERE id=%s",
         (record["id"],),
     ).fetchone()["absent"]
+
+
+def test_materialized_camera_retry_preserves_settings_rules_and_results(registry, materialization_bindings):
+    """Creating an existing source is observational, even with different requested settings."""
+    create, db = registry
+    store = create()
+    binding = materialization_bindings()
+    response = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id=binding["recording_id"], source_secret=None,
+    ))
+    assert response["reused"] is False
+    camera = response["camera"]
+    path = "/api/registry/cameras/" + camera["id"]
+    camera = store.request("POST", path, {"action": "process", "revision": 1})["camera"]
+    camera = store.request("POST", path, {"name": "Saved name", "revision": camera["revision"]})["camera"]
+    store.set_status(camera["id"], camera["revision"], {"phase": "ready", "message": "Saved results available."})
+    camera = store.request("GET", path)["camera"]
+    run_id = uuid4().hex
+    try:
+        db.execute(
+            "INSERT INTO boxmot_attributes.incident_zones(camera_id,id,spec) VALUES (%s,'saved-rule',%s)",
+            (camera["id"], registry_storage._json({"name": "Keep this rule", "enabled": True})),
+        )
+        db.execute(
+            "INSERT INTO boxmot_attributes.recording_runs"
+            "(id,camera_id,recording_id,state,frame_count,processed_frames,fps,width,height,duration_s,settings) "
+            "VALUES (%s,%s,%s,'completed',2,2,2,8,6,1,'{\"tracker\":\"bytetrack\"}')",
+            (run_id, camera["id"], binding["recording_id"]),
+        )
+        rule = db.execute(
+            "SELECT * FROM boxmot_attributes.incident_zones WHERE camera_id=%s", (camera["id"],),
+        ).fetchone()
+        run = db.execute("SELECT * FROM boxmot_attributes.recording_runs WHERE id=%s", (run_id,)).fetchone()
+        retry = store.request("POST", "/api/registry/cameras", camera_body(
+            source_type="recording", recording_id=binding["recording_id"], source_secret=None,
+            name="Do not overwrite", location="Elsewhere", enabled=False, capture_backend="gstreamer",
+        ))
+        assert retry == {"camera": camera, "reused": True}
+        assert store.list() == [camera]
+        assert db.execute(
+            "SELECT * FROM boxmot_attributes.incident_zones WHERE camera_id=%s", (camera["id"],),
+        ).fetchone() == rule
+        assert db.execute("SELECT * FROM boxmot_attributes.recording_runs WHERE id=%s", (run_id,)).fetchone() == run
+        assert store.materialization_cameras() == [{**binding, "camera_id": camera["id"]}]
+    finally:
+        db.execute("DELETE FROM boxmot_attributes.incident_zones WHERE camera_id=%s", (camera["id"],))
+        db.execute("DELETE FROM boxmot_attributes.recording_runs WHERE id=%s", (run_id,))
+
+
+def test_materialized_camera_creation_is_atomic_across_registry_stores(registry, materialization_bindings):
+    """Two monitor connections registering old duplicate imports produce one camera."""
+    create, _db = registry
+    first = create()
+    second = RegistryStore(first.database_url_env, first.scope)
+    binding = materialization_bindings()
+    duplicate = materialization_bindings(build_id=binding["build_id"])
+    barrier = Barrier(2)
+
+    def register(item):
+        store, recording = item
+        barrier.wait(timeout=5)
+        return store.request("POST", "/api/registry/cameras", camera_body(
+            source_type="recording", source_secret=None, recording_id=recording["recording_id"],
+        ))
+
+    try:
+        with ThreadPoolExecutor(2) as executor:
+            results = list(executor.map(register, [(first, binding), (second, duplicate)]))
+        assert results[0]["camera"] == results[1]["camera"]
+        assert sorted(result["reused"] for result in results) == [False, True]
+        assert first.list() == second.list() == [results[0]["camera"]]
+    finally:
+        second.close()
+
+
+def test_materialized_camera_identity_includes_build_split_sequence_and_scope(registry, materialization_bindings):
+    create, _db = registry
+    store, other = create(), create()
+    first = materialization_bindings()
+    bindings = [first,
+                materialization_bindings(build_id=first["build_id"], split="test"),
+                materialization_bindings(build_id=first["build_id"], sequence_id="sequence-2"),
+                materialization_bindings()]
+    cameras = []
+    for binding in bindings:
+        response = store.request("POST", "/api/registry/cameras", camera_body(
+            source_type="recording", source_secret=None, recording_id=binding["recording_id"],
+        ))
+        assert response["reused"] is False
+        cameras.append(response["camera"])
+    assert len({camera["id"] for camera in cameras}) == 4
+    elsewhere = other.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", source_secret=None, recording_id=first["recording_id"],
+    ))
+    assert elsewhere["reused"] is False and elsewhere["camera"]["id"] != cameras[0]["id"]
+    assert other.materialization_cameras() == [{**first, "camera_id": elsewhere["camera"]["id"]}]
+    indexed = {row["camera_id"]: row for row in store.materialization_cameras()}
+    assert indexed == {camera["id"]: {**binding, "camera_id": camera["id"]}
+                       for camera, binding in zip(cameras, bindings)}
+
+
+def test_old_duplicate_materialized_cameras_reuse_the_oldest_without_removal(registry, materialization_bindings):
+    """Existing duplicates remain intact and retries select a stable camera."""
+    create, db = registry
+    store = create()
+    # Register before adding bindings to model records created before deduplication.
+    cameras = [store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", source_secret=None, recording_id=uuid4().hex,
+    ))["camera"] for _ in range(2)]
+    first = materialization_bindings(recording_id=cameras[0]["recording_id"])
+    second = materialization_bindings(build_id=first["build_id"], recording_id=cameras[1]["recording_id"])
+    third = materialization_bindings(build_id=first["build_id"])
+    db.execute("UPDATE boxmot_attributes.camera_registry SET created_at='2020-01-01' WHERE id=%s", (cameras[0]["id"],))
+    before = store.list()
+    canonical = next(camera for camera in before if camera["id"] == cameras[0]["id"])
+    for binding in (second, third, first):
+        assert store.request("POST", "/api/registry/cameras", camera_body(
+            source_type="recording", source_secret=None, recording_id=binding["recording_id"],
+        )) == {"camera": canonical, "reused": True}
+    assert store.list() == before
+    assert [row["camera_id"] for row in store.materialization_cameras()] == [camera["id"] for camera in cameras]
+
+
+def test_materialized_camera_retry_succeeds_at_registry_capacity(registry, materialization_bindings):
+    create, db = registry
+    store = create()
+    binding = materialization_bindings()
+    camera = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", source_secret=None, recording_id=binding["recording_id"],
+    ))["camera"]
+    db.execute(
+        "INSERT INTO boxmot_attributes.camera_registry(scope,id,name,source_secret) "
+        "SELECT %s,%s || n,'fixture','{}' FROM generate_series(1,63) n", (store.scope, uuid4().hex[:8]),
+    )
+    assert store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", source_secret=None, recording_id=binding["recording_id"],
+    )) == {"camera": camera, "reused": True}
+    with pytest.raises(RegistryConflict, match="64-camera"):
+        store.request("POST", "/api/registry/cameras", camera_body())
+    assert len(store.list()) == 64
+
+
+def test_ordinary_uploaded_recordings_keep_independent_camera_registration(registry):
+    create, _db = registry
+    store = create()
+    recording_id = uuid4().hex
+    results = [store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", source_secret=None, recording_id=recording_id,
+    )) for _ in range(2)]
+    assert results[0]["camera"]["id"] != results[1]["camera"]["id"]
+    assert all(result["reused"] is False for result in results)
+    assert store.materialization_cameras() == []
 
 
 @pytest.mark.parametrize("backend", ["ffmpeg", "gstreamer"])

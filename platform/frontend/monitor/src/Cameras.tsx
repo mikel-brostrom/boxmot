@@ -620,10 +620,12 @@ export function Cameras({
               cameraIds={registered.map((camera) => camera.id)}
               onClose={() => setShowMaterializations(false)}
               onCreated={keep}
-              onComplete={(count) => {
+              onComplete={(count, reused) => {
                 setShowMaterializations(false);
                 setNotice(
-                  `${count} materialized recording${count === 1 ? "" : "s"} added. Set up rules, then process using the cached detections.`,
+                  count
+                    ? `${count} materialized recording${count === 1 ? "" : "s"} added.${reused ? ` ${reused} already added; existing cameras reused.` : ""} Set up rules, then process using the cached detections.`
+                    : `Already added. ${reused === 1 ? "The existing camera was" : `${reused} existing cameras were`} reused without creating duplicates.`,
                 );
               }}
             />

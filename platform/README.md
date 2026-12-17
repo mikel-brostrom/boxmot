@@ -103,6 +103,9 @@ to run trackers and rules on existing cached detections and embeddings. In
 storage size and per-sequence statistics before importing. Sources are copied for
 playback; cached arrays remain on read-only storage. Imported cameras start stopped
 so rules can be configured before processing.
+Importing the same build, split and sequence reuses its saved source and camera.
+The picker marks these sequences **Already added**. Use **Run again** on the
+existing camera for another tracking run; a different build can be added separately.
 Camera tracking defaults to the `mot17/ablation-yolox-lmbn` experiment, including
 its detector, ReID, image size, confidence and class defaults. Select another
 experiment or state the default explicitly in the camera configuration:

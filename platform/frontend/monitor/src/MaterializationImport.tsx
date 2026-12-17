@@ -10,6 +10,8 @@ type Sequence = {
   fps: number | null;
   available?: boolean;
   error?: string;
+  recording_id?: string | null;
+  camera_ids?: string[];
 };
 type Build = {
   build_id: string;
@@ -239,13 +241,12 @@ export function MaterializationImport({
 }: {
   cameraIds: string[];
   onCreated: (camera: RegisteredCamera) => void;
-  onComplete: (count: number) => void;
+  onComplete: (count: number, reused: number) => void;
   onClose: () => void;
 }) {
   const [builds, setBuilds] = useState<Build[]>([]);
   const [buildId, setBuildId] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
-  const [added, setAdded] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -256,8 +257,6 @@ export function MaterializationImport({
   const [statisticsLoading, setStatisticsLoading] = useState(false);
   const [statisticsRetry, setStatisticsRetry] = useState(0);
   const statisticsRequest = useRef(0);
-  // Keep the copied source if camera registration fails, allowing retry without recopying.
-  const sources = useRef(new Map<string, string>());
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -337,6 +336,8 @@ export function MaterializationImport({
   const build = builds.find((item) => item.build_id === buildId);
   const keyOf = (sequence: Sequence) =>
     `${buildId}:${sequence.split}:${sequence.sequence_id}`;
+  const selectable = (sequence: Sequence) =>
+    sequence.available !== false && !sequence.camera_ids?.length;
 
   async function add() {
     if (!build || busy) return;
@@ -345,47 +346,82 @@ export function MaterializationImport({
     setProgress(0);
     const used = new Set(cameraIds);
     let completed = 0;
+    let reused = 0;
     try {
-      for (const sequence of build.sequences.filter((item) =>
-        selected.includes(keyOf(item)),
+      for (const sequence of build.sequences.filter(
+        (item) => selectable(item) && selected.includes(keyOf(item)),
       )) {
         if (!active.current) break;
         const key = keyOf(sequence);
         setCurrent(sequence.sequence_id);
-        let recordingId = sources.current.get(key);
-        if (!recordingId) {
-          const result = await request<{ recording: { id: string } }>(
-            `/api/materializations/${encodeURIComponent(buildId)}/recordings`,
-            { sequence_id: sequence.sequence_id, split: sequence.split },
-          );
-          recordingId = result.recording.id;
-          sources.current.set(key, recordingId);
-        }
+        // The server reuses a ready source, including after a lost response or
+        // reopening this dialog. A listed source may have since been deleted.
+        const { recording } = await request<{ recording: { id: string } }>(
+          `/api/materializations/${encodeURIComponent(buildId)}/recordings`,
+          { sequence_id: sequence.sequence_id, split: sequence.split },
+        );
         if (!active.current) break;
+        const { cameras } = await request<{ cameras: RegisteredCamera[] }>(
+          "/api/registry/cameras",
+        );
+        if (!active.current) break;
+        for (const camera of cameras) used.add(camera.id);
+        const existing = cameras.find(
+          (camera) =>
+            camera.source_type === "recording" &&
+            camera.recording_id === recording.id,
+        );
         const id = uniqueRecordingCameraId(
           `${sequence.sequence_id}-cached`,
           used,
         );
-        const { camera } = await request<{ camera: RegisteredCamera }>(
-          "/api/registry/cameras",
-          {
-            id,
-            name: `${sequence.sequence_id} (cached)`.slice(0, 100),
-            source_type: "recording",
-            recording_id: recordingId,
-            enabled: false,
-          },
-        );
-        used.add(id);
-        completed += 1;
+        const result = existing
+          ? { camera: existing, reused: true }
+          : await request<{
+              camera: RegisteredCamera;
+              reused?: boolean;
+            }>("/api/registry/cameras", {
+              id,
+              name: `${sequence.sequence_id} (cached)`.slice(0, 100),
+              source_type: "recording",
+              recording_id: recording.id,
+              enabled: false,
+            });
+        const { camera } = result;
+        if (result.reused || camera.id !== id || used.has(camera.id))
+          reused += 1;
+        else completed += 1;
+        used.add(camera.id);
         if (active.current) {
           onCreated(camera);
-          setAdded((items) => [...items, key]);
+          setBuilds((items) =>
+            items.map((item) =>
+              item.build_id !== buildId
+                ? item
+                : {
+                    ...item,
+                    sequences: item.sequences.map((entry) =>
+                      keyOf(entry) !== key
+                        ? entry
+                        : {
+                            ...entry,
+                            recording_id: recording.id,
+                            camera_ids: [
+                              ...new Set([
+                                ...(entry.camera_ids || []),
+                                camera.id,
+                              ]),
+                            ],
+                          },
+                    ),
+                  },
+            ),
+          );
           setSelected((items) => items.filter((item) => item !== key));
-          setProgress(completed);
+          setProgress(completed + reused);
         }
       }
-      if (active.current && completed) onComplete(completed);
+      if (active.current && completed + reused) onComplete(completed, reused);
     } catch (reason) {
       if (active.current)
         setError(
@@ -403,7 +439,7 @@ export function MaterializationImport({
       <h2>Use materialization</h2>
       <p>
         Reuse saved detections and embeddings. Choose sequences, add rules, then
-        process and play the tracking results in Live view.
+        process and play the tracking results in Recordings.
       </p>
       {loading && <p role="status">Loading available builds…</p>}
       {error && (
@@ -467,29 +503,19 @@ export function MaterializationImport({
             </p>
           )}
           <p>
-            Source images are verified and copied for playback. Processing uses
-            this build’s perception settings; the configured tracker and rules
-            run on the cached results.
+            Existing imports are reused. New source images are verified and
+            copied for playback. Processing uses this build’s perception
+            settings; the configured tracker and rules run on the cached
+            results.
           </p>
           <fieldset disabled={busy || build.available === false}>
             <legend>Sequences</legend>
             <button
               type="button"
               className="button"
-              disabled={
-                !build.sequences.some(
-                  (sequence) =>
-                    sequence.available !== false &&
-                    !added.includes(keyOf(sequence)),
-                )
-              }
+              disabled={!build.sequences.some(selectable)}
               onClick={() =>
-                setSelected(
-                  build.sequences
-                    .filter((sequence) => sequence.available !== false)
-                    .map(keyOf)
-                    .filter((key) => !added.includes(key)),
-                )
+                setSelected(build.sequences.filter(selectable).map(keyOf))
               }
             >
               Select all
@@ -504,9 +530,7 @@ export function MaterializationImport({
                   <input
                     type="checkbox"
                     checked={selected.includes(key)}
-                    disabled={
-                      added.includes(key) || sequence.available === false
-                    }
+                    disabled={!selectable(sequence)}
                     onChange={(event) =>
                       setSelected((items) =>
                         event.target.checked
@@ -519,7 +543,15 @@ export function MaterializationImport({
                     {sequence.sequence_id} · {sequence.split} ·{" "}
                     {sequence.frame_count.toLocaleString()} frames · Source FPS:{" "}
                     {fps(sequence.fps)}
-                    {added.includes(key) ? " · Added" : ""}
+                    {sequence.camera_ids?.length ? (
+                      <small>
+                        Already added · {sequence.camera_ids.join(", ")}
+                      </small>
+                    ) : sequence.recording_id ? (
+                      <small>
+                        Saved source · Ready to add without copying again
+                      </small>
+                    ) : null}
                     {sequence.error && <small>{sequence.error}</small>}
                   </span>
                 </label>
@@ -535,7 +567,7 @@ export function MaterializationImport({
                 max={progress + selected.length || 1}
               />
               <p>
-                {progress} sequence{progress === 1 ? "" : "s"} added. Large
+                {progress} sequence{progress === 1 ? "" : "s"} ready. Large
                 builds can take a few minutes to verify.
               </p>
             </div>

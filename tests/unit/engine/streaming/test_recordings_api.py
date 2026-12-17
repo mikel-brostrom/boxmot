@@ -19,6 +19,7 @@ from PIL import Image
 class Registry:
     def __init__(self):
         self.records = []
+        self.materialized = []
 
     def list(self):
         return copy.deepcopy(self.records)
@@ -26,6 +27,9 @@ class Registry:
     def has_recording(self, recording_id):
         return any(record.get("source_type") == "recording" and record.get("recording_id") == recording_id
                    for record in self.records)
+
+    def materialization_cameras(self):
+        return copy.deepcopy(self.materialized)
 
     def request(self, method, path, payload):
         if method == "POST":
@@ -135,7 +139,9 @@ def test_materialization_selection_is_authenticated_and_path_free(api):
     status, config = request("GET", "/api/recordings/status")
     assert status == 200 and config["materializations_enabled"]
     assert not {"root", "materializations_root", "materialization_data_root"} & set(config)
-    assert request("GET", "/api/materializations")[1]["builds"] == materializations.list()
+    listed = request("GET", "/api/materializations")[1]["builds"]
+    assert listed[0]["sequences"][0]["camera_ids"] == []
+    assert materializations.list()[0]["sequences"][0] == {"sequence_id": "MOT17-02", "split": "train"}
     route = f"/api/materializations/{'a' * 64}/recordings"
     payload = {"sequence_id": "MOT17-02", "split": "train"}
     auth.denied = 403
@@ -149,6 +155,42 @@ def test_materialization_selection_is_authenticated_and_path_free(api):
     assert request("POST", route, payload) == (200, {"recording": {"id": "b" * 32, "state": "ready"}})
     assert materializations.imports == [("a" * 64, "MOT17-02", "train")]
     assert registry.records == []  # Import never starts processing or silently registers a camera.
+
+
+def test_materialization_picker_matches_registered_cameras_by_full_selection(api):
+    """Existing duplicate source IDs do not hide the registered canonical sequence."""
+    request, gateway, registry, _ = api
+
+    class Materializations:
+        def list(self):
+            return [
+                {"build_id": build, "sequences": [
+                    {"sequence_id": "same-name", "split": split, "recording_id": "r" * 32}
+                    for split in ("train", "test")
+                ]}
+                for build in ("a" * 64, "b" * 64)
+            ]
+
+        def close(self):
+            pass
+
+    gateway._materializations = Materializations()
+    registry.materialized = [
+        {"build_id": "a" * 64, "sequence_id": "same-name", "split": "train",
+         "camera_id": name, "recording_id": identity * 32}
+        for name, identity in (("cached", "c"), ("older-copy", "d"))
+    ]
+    status, result = request("GET", "/api/materializations")
+    assert status == 200
+    selections = {
+        (build["build_id"], sequence["split"]): sequence["camera_ids"]
+        for build in result["builds"] for sequence in build["sequences"]
+    }
+    assert selections == {
+        ("a" * 64, "train"): ["cached", "older-copy"], ("a" * 64, "test"): [],
+        ("b" * 64, "train"): [], ("b" * 64, "test"): [],
+    }
+    assert registry.records == []
 
 
 def test_materialization_statistics_are_authenticated_read_only_and_path_free(api):

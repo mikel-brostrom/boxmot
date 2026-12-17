@@ -1409,6 +1409,14 @@ receive only `builds/`. Network-camera workers receive neither.
 3. Review progress in **Cameras** and play the saved overlays in **Recordings**.
    **Run again** creates another tracking run using the same cached perception.
 
+Each build, split and sequence combination is imported once. Repeating an import
+reuses its saved images and registered camera, including after a retry or from
+another browser tab. The picker marks registered sequences **Already added**;
+if only the saved source exists, adding it registers a camera without copying
+the images again. Existing camera settings, rules and results stay unchanged.
+A different build remains a separate selection, even when its sequence name
+matches. Use **Run again** on the existing camera to create another tracking run.
+
 The build picker shows frame, detection and embedding counts, embedding dimensions,
 and cached-data size. Sequence statistics show detections, source FPS, duration,
 resolution, and average/peak detections per frame, including frames with no

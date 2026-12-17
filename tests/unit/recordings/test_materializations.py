@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import shutil
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
+from uuid import uuid4
 
 import pytest
 from boxmot_platform.attributes.database import SCHEMA_VERSION, ensure_schema
@@ -27,6 +31,13 @@ from boxmot.engine.config.experiments import resolve_experiment_config
 from boxmot.engine.materialization import BuildPlan, PublishOptions, StagePlan, finalize_build
 from boxmot.engine.materialization.catalog import catalog_mot_dataset
 from boxmot.utils.config import ConfigurationError
+
+
+@pytest.fixture(autouse=True)
+def optional_import_database_lock(request, monkeypatch):
+    """Keep pure fixture imports local; PostgreSQL tests exercise the real session fence."""
+    if "attribute_database" not in request.fixturenames:
+        monkeypatch.setattr(MaterializationStore, "_import_lock", lambda *_args: nullcontext())
 
 
 def build_fixture(
@@ -106,11 +117,11 @@ def workspace(tmp_path, monkeypatch):
     store = MaterializationStore(config, recordings)
     bindings = []
 
-    def save_binding(manifest, value):
+    def save_binding(self, manifest, value, _db):
         bindings.append((manifest.build_id, value["materialization"]))
-        _write_json(recordings.root / value["id"] / "manifest.json", value)
+        _write_json(self.recordings.root / value["id"] / "manifest.json", value)
 
-    monkeypatch.setattr(store, "_save_binding", save_binding)
+    monkeypatch.setattr(MaterializationStore, "_save_binding", save_binding)
     return store, recordings, build, source, bindings
 
 
@@ -123,7 +134,7 @@ def test_list_does_not_hash_sources_and_import_preserves_exact_cached_identity(w
     assert listed[0]["has_embeddings"] is False
     assert listed[0]["sequences"] == [
         {"sequence_id": name, "split": "ablation", "frame_count": 2, "fps": 2., "width": 8, "height": 6,
-         "available": True}
+         "available": True, "recording_id": None}
         for name in ("demo-a", "demo-b")
     ]
     result = store.import_sequence(build.name, "demo-a", "ablation")
@@ -143,12 +154,118 @@ def test_list_does_not_hash_sources_and_import_preserves_exact_cached_identity(w
     store.close()
 
 
-def test_repeated_import_creates_independent_recording_without_overwriting(workspace):
+def test_repeated_import_reuses_ready_source_without_hashing_or_copying(workspace, monkeypatch):
+    from boxmot_platform.recordings import materializations
+
+    store, recordings, build, source, _bindings = workspace
+    first = store.import_sequence(build.name, "demo-a", "ablation")
+    original = recordings.frame(first["id"], 0)
+    source.unlink()
+    monkeypatch.setattr(store, "_catalog", lambda *_: pytest.fail("Reuse must not inspect original source data."))
+    monkeypatch.setattr(recordings, "create", lambda *_: pytest.fail("Reuse must not reserve another image copy."))
+    monkeypatch.setattr(materializations, "validate_published_build",
+                        lambda *_a, **_kw: pytest.fail("No payload hashes."))
+    second = store.import_sequence(build.name, "demo-a", "ablation")
+    assert first == second
+    assert recordings.frame(second["id"], 0) == original
+    assert len(recordings.list()) == 1
+
+
+def test_reopened_store_reuses_existing_recording_at_full_capacity(workspace, monkeypatch):
+    store, recordings, build, source, _bindings = workspace
+    first = store.import_sequence(build.name, "demo-a", "ablation")
+    store.close()
+    source.unlink()
+    config = replace(store.config, max_recordings=1)
+    reopened = MaterializationStore(config, RecordingStore(config))
+    monkeypatch.setattr(reopened, "_catalog", lambda *_: pytest.fail("Reopening must retain imported identity."))
+    assert reopened.import_sequence(build.name, "demo-a", "ablation") == first
+    assert len(recordings.list()) == 1
+
+
+def test_deleted_unused_materialization_can_be_imported_again(workspace):
     store, recordings, build, _source, _bindings = workspace
     first = store.import_sequence(build.name, "demo-a", "ablation")
+    recordings.delete(first["id"])
+    assert all(sequence["recording_id"] is None for sequence in store.list()[0]["sequences"])
     second = store.import_sequence(build.name, "demo-a", "ablation")
     assert first["id"] != second["id"]
-    assert recordings.frame(first["id"], 0) == recordings.frame(second["id"], 0)
+    assert len(recordings.list()) == 1
+
+
+def test_existing_duplicate_sources_remain_intact_and_oldest_is_reused(workspace):
+    store, recordings, build, _source, _bindings = workspace
+    first = store.import_sequence(build.name, "demo-a", "ablation")
+    value = recordings.ready(first["id"])
+    duplicate = uuid4().hex
+    shutil.copytree(recordings.root / first["id"], recordings.root / duplicate)
+    value.update(id=duplicate, created_at_unix_s=value["created_at_unix_s"] - 1)
+    _write_json(recordings.root / duplicate / "manifest.json", value)
+    assert store.import_sequence(build.name, "demo-a", "ablation")["id"] == duplicate
+    assert store.list()[0]["sequences"][0]["recording_id"] == duplicate
+    assert {item["id"] for item in recordings.list()} == {first["id"], duplicate}
+    # Equal creation times use the immutable recording ID as a stable tiebreaker.
+    value["created_at_unix_s"] = first["created_at_unix_s"]
+    _write_json(recordings.root / duplicate / "manifest.json", value)
+    assert store.import_sequence(build.name, "demo-a", "ablation")["id"] == min(first["id"], duplicate)
+
+
+def test_reuse_identity_includes_sequence_split_and_build(workspace, tmp_path):
+    store, recordings, build, _source, _bindings = workspace
+    first = store.import_sequence(build.name, "demo-a", "ablation")
+    other_sequence = store.import_sequence(build.name, "demo-b", "ablation")
+    assert other_sequence["id"] != first["id"]
+    with pytest.raises(KeyError, match="Unknown materialization sequence"):
+        store.import_sequence(build.name, "demo-a", "another-split")
+    other_build, _data, _image = build_fixture(tmp_path / "other-build", embeddings=True)
+    shutil.copytree(other_build, build.parent / other_build.name)
+    different_perception = store.import_sequence(other_build.name, "demo-a", "ablation")
+    assert different_perception["id"] not in {first["id"], other_sequence["id"]}
+    assert len(recordings.list()) == 3
+
+
+def test_listing_scans_ready_recordings_once_and_only_hashes_small_manifests(workspace, monkeypatch):
+    from boxmot_platform.recordings import materializations
+
+    store, recordings, build, _source, _bindings = workspace
+    first = store.import_sequence(build.name, "demo-a", "ablation")
+    scan, scans, hashes = store._retained_materializations, [], []
+
+    def retained():
+        scans.append(True)
+        return scan()
+
+    def metadata_hash(path):
+        assert path.name == "manifest.json"
+        hashes.append(path)
+        return sha256_file(path)
+
+    monkeypatch.setattr(store, "_retained_materializations", retained)
+    monkeypatch.setattr(materializations, "sha256_file", metadata_hash)
+    monkeypatch.setattr(store, "_catalog", lambda *_: pytest.fail("Listing must not hash source images."))
+    sequences = store.list()[0]["sequences"]
+    assert len(scans) == len(hashes) == 1
+    assert [sequence["recording_id"] for sequence in sequences] == [first["id"], None]
+    assert len(recordings.list()) == 1
+
+
+@pytest.mark.parametrize("changed", ["build", "binding"])
+def test_reuse_rejects_changed_immutable_manifest_without_creating_another_copy(workspace, changed):
+    store, recordings, build, _source, _bindings = workspace
+    first = store.import_sequence(build.name, "demo-a", "ablation")
+    if changed == "build":
+        path = build / "manifest.json"
+        value = json.loads(path.read_text())
+        value["metadata"]["changed"] = True
+    else:
+        path = recordings.root / first["id"] / "manifest.json"
+        value = recordings.ready(first["id"])
+        value["materialization"]["manifest_sha256"] = "f" * 64
+    _write_json(path, value)
+    with pytest.raises(ValueError, match="immutable builds"):
+        store.import_sequence(build.name, "demo-a", "ablation")
+    assert len(recordings.list()) == 1
+    assert store.list()[0]["sequences"][0]["recording_id"] is None
 
 
 def test_source_changed_same_names_and_dimensions_is_rejected(workspace):
@@ -240,11 +357,12 @@ def test_symlink_sources_or_artifacts_are_rejected(workspace, where):
     assert not recordings.list()
 
 
-def test_db_failure_removes_copied_files_and_releases_capacity(workspace, monkeypatch):
+def test_db_failure_before_publication_removes_copied_files_and_releases_capacity(workspace, monkeypatch):
     store, recordings, build, _source, _ = workspace
 
-    def failed_binding(_manifest, value):
-        _write_json(recordings.root / value["id"] / "manifest.json", value)
+    def failed_binding(_manifest, value, _db):
+        assert (recordings.root / value["id"] / "000000.jpg").is_file()
+        assert not (recordings.root / value["id"] / "manifest.json").exists()
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(store, "_save_binding", failed_binding)
@@ -482,6 +600,187 @@ def test_statistics_missing_and_malformed_builds_fail_explicitly(workspace):
     (build / "manifest.json").write_text("{broken")
     with pytest.raises(ValueError, match="manifest is not valid JSON"):
         store.statistics(build.name)
+
+
+@pytest.fixture
+def postgres_materializations(attribute_database, tmp_path):
+    """Share one real recording volume across separately constructed import stores."""
+    db = attribute_database
+    ensure_schema(db)
+    build, data, source = build_fixture(tmp_path)
+    config = RecordingsConfig(enabled=True, root=str(tmp_path / "recordings"),
+                              materializations_root=str(build.parent), materialization_data_root=str(data))
+    stores = []
+
+    def create():
+        store = MaterializationStore(config, RecordingStore(config))
+        stores.append(store)
+        return store
+
+    try:
+        yield create, build, source, db
+    finally:
+        for store in stores:
+            store.close()
+        db.execute("DELETE FROM boxmot_attributes.materialization_recordings WHERE build_id=%s", (build.name,))
+        db.execute("DELETE FROM boxmot_attributes.materializations WHERE build_id=%s", (build.name,))
+
+
+def test_concurrent_store_instances_import_once_and_release_session_lock(postgres_materializations, monkeypatch):
+    create, build, _source, db = postgres_materializations
+    first, second = create(), create()
+    entered, finish = Event(), Event()
+    catalog = first._catalog
+
+    def slow_catalog(manifest):
+        entered.set()
+        assert finish.wait(timeout=10), "Concurrent import did not release its fixture gate."
+        return catalog(manifest)
+
+    monkeypatch.setattr(first, "_catalog", slow_catalog)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        active = executor.submit(first.import_sequence, build.name, "demo-a", "ablation")
+        try:
+            assert entered.wait(timeout=10)
+            with pytest.raises(RecordingConflict, match="already being imported"):
+                second.import_sequence(build.name, "demo-a", "ablation")
+            assert not second.recordings.list()
+        finally:
+            finish.set()
+        original = active.result(timeout=10)
+    monkeypatch.setattr(second, "_catalog", lambda *_: pytest.fail("Retry must reuse the first publication."))
+    assert second.import_sequence(build.name, "demo-a", "ablation") == original
+    assert len(second.recordings.list()) == 1
+    assert db.execute(
+        "SELECT count(*) AS total FROM boxmot_attributes.materialization_recordings WHERE build_id=%s", (build.name,),
+    ).fetchone()["total"] == 1
+
+
+@pytest.mark.parametrize("phase", ["catalog", "before_publication", "publication"])
+def test_lost_import_session_cannot_publish_or_delete_recovered_source(
+    postgres_materializations, monkeypatch, phase,
+):
+    from boxmot_platform.recordings import materializations
+    from psycopg import Error
+
+    create, build, _source, db = postgres_materializations
+    first, second = create(), create()
+    entered, finish = Event(), Event()
+    session = {}
+    original_lock, original_catalog = first._import_lock, first._catalog
+    original_write = materializations._write_json
+
+    @contextmanager
+    def captured_lock(*args):
+        with original_lock(*args) as connection:
+            session["pid"] = connection.info.backend_pid
+            yield connection
+
+    def pause():
+        entered.set()
+        assert finish.wait(timeout=10), "Lost-session fixture did not release its import gate."
+
+    def paused_catalog(manifest):
+        pause()
+        return original_catalog(manifest)
+
+    def paused_publication(path, value):
+        if phase == "before_publication" and not entered.is_set():
+            session["recording_id"] = value["id"]
+            pause()
+        original_write(path, value)
+        if phase == "publication" and not entered.is_set():
+            session["recording_id"] = value["id"]
+            pause()
+
+    monkeypatch.setattr(first, "_import_lock", captured_lock)
+    if phase == "catalog":
+        monkeypatch.setattr(first, "_catalog", paused_catalog)
+    else:
+        monkeypatch.setattr(materializations, "_write_json", paused_publication)
+        monkeypatch.setattr(second, "_catalog", lambda *_: pytest.fail("Recover the already published images."))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        active = executor.submit(first.import_sequence, build.name, "demo-a", "ablation")
+        try:
+            assert entered.wait(timeout=10)
+            assert db.execute("SELECT pg_terminate_backend(%s) AS stopped", (session["pid"],)).fetchone()["stopped"]
+            with pytest.raises(RecordingConflict, match="already being imported"):
+                second.import_sequence(build.name, "demo-a", "ablation")
+        finally:
+            finish.set()
+        with pytest.raises(Error):
+            active.result(timeout=10)
+    recovered = second.import_sequence(build.name, "demo-a", "ablation")
+    if phase != "catalog":
+        assert recovered["id"] == session["recording_id"]
+    assert [row["id"] for row in second.recordings.list()] == [recovered["id"]]
+    assert second.recordings.frame(recovered["id"], 0)[1] == "image/jpeg"
+    assert not (second.recordings.root / recovered["id"] / "upload.json").exists()
+    assert first._imports.acquire(blocking=False)
+    first._imports.release()
+    assert db.execute(
+        "SELECT recording_id FROM boxmot_attributes.materialization_recordings WHERE build_id=%s", (build.name,),
+    ).fetchall() == [{"recording_id": recovered["id"]}]
+
+
+def test_import_failure_releases_database_and_process_locks(postgres_materializations, monkeypatch):
+    create, build, _source, _db = postgres_materializations
+    first, second = create(), create()
+
+    def failure(_manifest):
+        raise ValueError("Source fixture is unavailable.")
+
+    monkeypatch.setattr(first, "_catalog", failure)
+    with pytest.raises(ValueError, match="Source fixture"):
+        first.import_sequence(build.name, "demo-a", "ablation")
+    assert first._imports.acquire(blocking=False)
+    first._imports.release()
+    assert second.import_sequence(build.name, "demo-a", "ablation")["state"] == "ready"
+    assert len(second.recordings.list()) == 1
+
+
+def test_ready_manifest_repairs_lost_binding_and_deleted_sources_can_be_reimported(postgres_materializations):
+    create, build, source, db = postgres_materializations
+    first = create()
+    original = first.import_sequence(build.name, "demo-a", "ablation")
+    db.execute("DELETE FROM boxmot_attributes.materialization_recordings WHERE recording_id=%s", (original["id"],))
+    db.execute("DELETE FROM boxmot_attributes.materializations WHERE build_id=%s", (build.name,))
+    image = source.read_bytes()
+    source.unlink()
+    reopened = create()
+    assert reopened.import_sequence(build.name, "demo-a", "ablation") == original
+    assert db.execute(
+        "SELECT recording_id FROM boxmot_attributes.materialization_recordings WHERE build_id=%s", (build.name,),
+    ).fetchone()["recording_id"] == original["id"]
+    source.write_bytes(image)
+    reopened.recordings.delete(original["id"])
+    restored = reopened.import_sequence(build.name, "demo-a", "ablation")
+    assert restored["id"] != original["id"]
+    assert len(reopened.recordings.list()) == 1
+    assert db.execute(
+        "SELECT count(*) AS total FROM boxmot_attributes.materialization_recordings WHERE build_id=%s", (build.name,),
+    ).fetchone()["total"] == 2  # Deleted-source provenance remains historical, not an active import index.
+
+
+@pytest.mark.parametrize("corruption", ["binding", "catalog_digest"])
+def test_reuse_preserves_database_binding_and_manifest_invariants(postgres_materializations, corruption):
+    create, build, _source, db = postgres_materializations
+    store = create()
+    original = store.import_sequence(build.name, "demo-a", "ablation")
+    manifest_path = store.recordings.root / original["id"] / "manifest.json"
+    saved = manifest_path.read_bytes()
+    if corruption == "binding":
+        db.execute("UPDATE boxmot_attributes.materialization_recordings SET sequence_id='demo-b' WHERE recording_id=%s",
+                   (original["id"],))
+        error = "bound to another materialization"
+    else:
+        db.execute("UPDATE boxmot_attributes.materializations SET manifest_sha256=%s WHERE build_id=%s",
+                   ("f" * 64, build.name))
+        error = "immutable builds"
+    with pytest.raises(ValueError, match=error):
+        store.import_sequence(build.name, "demo-a", "ablation")
+    assert manifest_path.read_bytes() == saved
+    assert len(store.recordings.list()) == 1
 
 
 def test_schema_ten_upgrade_preserves_recording_tables_and_catalogs_import(attribute_database, tmp_path):

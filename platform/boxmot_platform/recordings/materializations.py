@@ -11,9 +11,13 @@ import shutil
 import statistics
 import threading
 from collections import OrderedDict, defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
+
+from filelock import FileLock, Timeout
 
 from boxmot.datasets.manifest import DatasetManifest, sha256_file
 from boxmot.datasets.schema import INSTANCES_ARTIFACT, SAMPLES_ARTIFACT, SAMPLES_PATH, SCHEMA_ID, SUCCESS_FILENAME
@@ -37,6 +41,7 @@ _MAX_BUILDS = 128
 _STATISTICS_CACHE_ENTRIES = 8
 _MAX_STATISTICS_BYTES = 2 * 1024 * 1024
 _MAX_STATISTICS_DETECTIONS = 100000000
+_IMPORT_LOCK_NAMESPACE = 1296127043
 
 
 class MaterializationTimelineError(ValueError):
@@ -83,6 +88,8 @@ class MaterializationStore:
     are copied into recording storage so playback survives source removal. DB
     bindings are retained as provenance when an unused recording is deleted;
     a binding alone never grants access to source images or cached detections.
+    Import deduplication covers stores sharing the same recording volume and
+    database. Persistent lock files fence local publication across DB reconnects.
     """
 
     def __init__(
@@ -102,6 +109,63 @@ class MaterializationStore:
         """No persistent database connection or open artifact readers are retained."""
         with self._statistics_lock:
             self._statistics_cache.clear()
+
+    @contextmanager
+    def _import_lock(self, build_id: str, sequence_id: str, split: str) -> Iterator[Any]:
+        """Fence one import across processes without an idle transaction during file copies."""
+        key = json.dumps([build_id, split, sequence_id], separators=(",", ":"))
+        lock_root = _contained(self.recordings.root / ".materialization-locks", self.recordings.root)
+        lock_root.mkdir(exist_ok=True)
+        lock_path = _contained(lock_root / f"{hashlib.sha256(key.encode()).hexdigest()}.lock", self.recordings.root)
+        lock = FileLock(lock_path, timeout=0)
+        try:
+            lock.acquire()
+        except Timeout:
+            raise RecordingConflict("This materialization sequence is already being imported; retry shortly.") from None
+        try:
+            with connect(self.database_url_env) as db:
+                acquired = db.execute(
+                    "SELECT pg_try_advisory_lock(%s,hashtext(%s)) AS acquired", (_IMPORT_LOCK_NAMESPACE, key),
+                ).fetchone()["acquired"]
+                if not acquired:
+                    raise RecordingConflict("This materialization sequence is already being imported; retry shortly.")
+                # The filesystem fence outlives a lost DB session, so no second
+                # importer can publish until this one finishes or exits. Keep
+                # publication on this session; closing it releases the DB lock.
+                yield db
+        finally:
+            # Never unlink the sentinel: waiting processes must share its inode.
+            lock.release()
+
+    def _retained_materializations(self) -> dict[tuple[str, str, str], dict[str, Any]]:
+        """Scan ready manifests once, retaining only bounded identity metadata per source."""
+        result: dict[tuple[str, str, str], dict[str, Any]] = {}
+        with self.recordings.lock:
+            for directory in sorted(self.recordings.root.iterdir()):
+                if (re.fullmatch(r"[a-f0-9]{32}", directory.name) is None or directory.is_symlink()
+                        or not directory.is_dir() or not (directory / "manifest.json").is_file()):
+                    continue
+                try:
+                    value = self.recordings.ready(directory.name)
+                except (OSError, ValueError, KeyError, RecordingConflict):
+                    continue
+                binding = value.get("materialization")
+                if (not isinstance(binding, dict) or not isinstance(value.get("frames"), list)
+                        or not value["frames"] or value.get("id") != directory.name
+                        or value.get("frame_count") != len(value["frames"])):
+                    continue
+                key = tuple(binding.get(name) for name in ("build_id", "split", "sequence_id"))
+                if (not all(isinstance(item, str) and item for item in key)
+                        or not _BUILD_ID.fullmatch(key[0])):
+                    continue
+                created = value.get("created_at_unix_s")
+                if type(created) not in (int, float) or not math.isfinite(created):
+                    continue
+                candidate = {"id": directory.name, "created_at_unix_s": created, "materialization": binding}
+                previous = result.get(key)
+                if previous is None or (created, directory.name) < (previous["created_at_unix_s"], previous["id"]):
+                    result[key] = candidate
+        return result
 
     @staticmethod
     def _statistics_signature(path: Path, manifest: DatasetManifest) -> tuple[Any, ...]:
@@ -206,16 +270,22 @@ class MaterializationStore:
         paths = sorted(path for path in self.root.iterdir() if _BUILD_ID.fullmatch(path.name))
         if len(paths) > _MAX_BUILDS:
             raise ValueError("The mounted materialization catalog exceeds 128 builds.")
+        retained = self._retained_materializations()
         results = []
         for path in paths:
             if path.is_symlink() or not path.is_dir():
                 continue
             try:
                 path, manifest = self._build(path.name)
+                digest = sha256_file(path / "manifest.json")
                 sequences = []
                 for (split, sequence), rows in self._rows(path, manifest).items():
                     summary = {"sequence_id": sequence, "split": split, "frame_count": len(rows),
-                               "fps": None, "width": rows[0]["width"], "height": rows[0]["height"]}
+                               "fps": None, "width": rows[0]["width"], "height": rows[0]["height"],
+                               "recording_id": None}
+                    existing = retained.get((manifest.build_id, split, sequence))
+                    if existing is not None and existing["materialization"].get("manifest_sha256") == digest:
+                        summary["recording_id"] = existing["id"]
                     try:
                         summary["fps"], _origin = _timeline(rows, fallback_fps=manifest.metadata.get("fps"))
                         summary["available"] = True
@@ -267,7 +337,7 @@ class MaterializationStore:
             raise ValueError("The original dataset has changed since this materialization was built; rebuild it first.")
         return catalog
 
-    def _save_binding(self, manifest: DatasetManifest, value: dict[str, Any]) -> None:
+    def _save_binding(self, manifest: DatasetManifest, value: dict[str, Any], db: Any) -> None:
         """Persist provenance only after all image copies have been validated."""
         from psycopg.types.json import Jsonb
 
@@ -275,7 +345,7 @@ class MaterializationStore:
         # The complete manifest is small provenance; it contains no frame rows,
         # boxes or embedding arrays. Bound it to the same metadata limit.
         metadata = manifest.to_dict()
-        with connect(self.database_url_env) as db, db.transaction():
+        with db.transaction():
             db.execute("SELECT pg_advisory_xact_lock(%s,hashtext(%s))", (1296127042, manifest.build_id))
             row = db.execute(
                 "SELECT manifest_sha256 FROM boxmot_attributes.materializations WHERE build_id=%s FOR UPDATE",
@@ -290,20 +360,51 @@ class MaterializationStore:
             )
             db.execute(
                 "INSERT INTO boxmot_attributes.materialization_recordings(recording_id,build_id,sequence_id,split) "
-                "VALUES (%s,%s,%s,%s)", (value["id"], manifest.build_id, binding["sequence_id"], binding["split"]),
+                "VALUES (%s,%s,%s,%s) ON CONFLICT(recording_id) DO NOTHING",
+                (value["id"], manifest.build_id, binding["sequence_id"], binding["split"]),
             )
+            saved = db.execute(
+                "SELECT build_id,sequence_id,split FROM boxmot_attributes.materialization_recordings "
+                "WHERE recording_id=%s", (value["id"],),
+            ).fetchone()
+            expected = {"build_id": manifest.build_id, "sequence_id": binding["sequence_id"], "split": binding["split"]}
+            if saved != expected:
+                raise ValueError("This recording is already bound to another materialization sequence.")
             _write_json(self.recordings.root / value["id"] / "manifest.json", value)
 
     def import_sequence(self, build_id: str, sequence_id: str, split: str) -> dict[str, Any]:
-        """Verify historical source identity, then atomically publish one recording."""
-        if not isinstance(sequence_id, str) or not isinstance(split, str):
+        """Reuse a retained sequence or verify and publish its first imported recording."""
+        if not isinstance(build_id, str) or not _BUILD_ID.fullmatch(build_id):
+            raise ValueError("Select a valid materialization build ID.")
+        if any(not isinstance(value, str) or not 1 <= len(value) <= 256 for value in (sequence_id, split)):
             raise ValueError("Select a materialization sequence and split.")
         if not self._imports.acquire(blocking=False):
             raise RecordingConflict("Another materialization is being imported; retry when it finishes.")
+        try:
+            with self._import_lock(build_id, sequence_id, split) as db:
+                return self._import_sequence(build_id, sequence_id, split, db)
+        finally:
+            self._imports.release()
+
+    def _import_sequence(self, build_id: str, sequence_id: str, split: str, db: Any) -> dict[str, Any]:
+        """Hold the import fence throughout lookup, validation, copying and publication."""
         directory = None
         try:
             path, manifest = self._build(build_id)
             digest = sha256_file(path / "manifest.json")
+            with self.recordings.lock:
+                existing = self._retained_materializations().get((build_id, split, sequence_id))
+                if existing is not None:
+                    value = self.recordings.ready(existing["id"])
+                    if value["materialization"].get("manifest_sha256") != digest:
+                        raise ValueError(
+                            "The imported materialization has changed; immutable builds must not be overwritten."
+                        )
+                    # The manifest is the durable publication marker. Repair its
+                    # provenance row if a process exited before the DB commit.
+                    self._save_binding(manifest, value, db)
+                    (self.recordings.root / value["id"] / "upload.json").unlink(missing_ok=True)
+                    return {**self.recordings.summary(value), "materialization": value["materialization"]}
             validate_published_build(path, manifest=manifest)
             rows = self._rows(path, manifest).get((split, sequence_id))
             if not rows:
@@ -364,14 +465,15 @@ class MaterializationStore:
             value.pop("file_count", None)
             value.pop("uploaded_files", None)
             with self.recordings.lock:
-                self._save_binding(manifest, value)
+                self._save_binding(manifest, value, db)
                 (directory / "upload.json").unlink(missing_ok=True)
             directory = None
             return {**self.recordings.summary(value), "materialization": value["materialization"]}
         except BaseException:
             if directory is not None:
                 with self.recordings.lock:
-                    shutil.rmtree(directory, ignore_errors=True)
+                    # A published manifest can already be recovered by another
+                    # importer after a lost connection rolls back this commit.
+                    if not (directory / "manifest.json").is_file():
+                        shutil.rmtree(directory, ignore_errors=True)
             raise
-        finally:
-            self._imports.release()

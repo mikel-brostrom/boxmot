@@ -18,6 +18,8 @@ function sampleBuild(id = buildId) {
         fps: 30,
         available: true,
         error: "",
+        recording_id: null as string | null,
+        camera_ids: [] as string[],
       })),
       {
         sequence_id: "MOT17-05",
@@ -27,6 +29,8 @@ function sampleBuild(id = buildId) {
         available: false,
         error:
           "This sequence has irregular timestamps. Use a uniformly sampled build.",
+        recording_id: null as string | null,
+        camera_ids: [] as string[],
       },
     ],
   };
@@ -70,8 +74,15 @@ function sampleStatistics(id = buildId) {
 async function fixture(page: Page, enabled = true) {
   const state = {
     imports: [] as unknown[],
+    sources: new Map<string, string>(),
+    sourceCopies: [] as string[],
     cameras: [] as Record<string, unknown>[],
+    registrations: [] as Record<string, unknown>[],
     failRegistration: false,
+    loseImportResponse: false,
+    loseRegistrationResponse: false,
+    raceRegistration: false,
+    raceSameCameraId: false,
     importError: "",
     builds: [sampleBuild()],
     statistics: new Map([[buildId, sampleStatistics()]]),
@@ -91,7 +102,32 @@ async function fixture(page: Page, enabled = true) {
     if (path === "/api/recordings/status")
       return respond({ enabled: true, materializations_enabled: enabled });
     if (path === "/api/materializations")
-      return respond({ builds: state.builds });
+      return respond({
+        builds: state.builds.map((build) => ({
+          ...build,
+          sequences: build.sequences.map((sequence) => {
+            const recordingId =
+              state.sources.get(
+                `${build.build_id}:${sequence.split}:${sequence.sequence_id}`,
+              ) || sequence.recording_id;
+            return {
+              ...sequence,
+              recording_id: recordingId,
+              camera_ids: [
+                ...new Set([
+                  ...sequence.camera_ids,
+                  ...state.cameras
+                    .filter(
+                      (camera) =>
+                        recordingId && camera.recording_id === recordingId,
+                    )
+                    .map((camera) => camera.id),
+                ]),
+              ],
+            };
+          }),
+        })),
+      });
     const statistics = path.match(
       /^\/api\/materializations\/([^/]+)\/statistics$/,
     );
@@ -102,16 +138,36 @@ async function fixture(page: Page, enabled = true) {
       await state.delayedStatistics.get(statistics[1]);
       return error ? respond({ error }, 503) : respond({ statistics: result });
     }
-    if (path === `/api/materializations/${buildId}/recordings`) {
-      state.imports.push(request.postDataJSON());
+    const materialization = path.match(
+      /^\/api\/materializations\/([^/]+)\/recordings$/,
+    );
+    if (materialization) {
+      const body = request.postDataJSON();
+      state.imports.push(body);
       if (state.importError) return respond({ error: state.importError }, 400);
+      const key = `${materialization[1]}:${body.split}:${body.sequence_id}`;
+      if (!state.sources.has(key)) {
+        state.sources.set(
+          key,
+          String(state.sourceCopies.length + 1).padStart(32, "0"),
+        );
+        state.sourceCopies.push(key);
+      }
+      if (state.loseImportResponse) {
+        state.loseImportResponse = false;
+        return respond(
+          { error: "Import response was lost. Retry safely." },
+          503,
+        );
+      }
       return respond({
-        recording: { id: String(state.imports.length).padStart(32, "0") },
+        recording: { id: state.sources.get(key) },
       });
     }
     if (path === "/api/registry/cameras") {
       if (request.method() === "GET")
         return respond({ cameras: state.cameras });
+      state.registrations.push(request.postDataJSON());
       if (state.failRegistration) {
         state.failRegistration = false;
         return respond(
@@ -119,6 +175,10 @@ async function fixture(page: Page, enabled = true) {
           503,
         );
       }
+      const existing = state.cameras.find(
+        (camera) => camera.recording_id === request.postDataJSON().recording_id,
+      );
+      if (existing) return respond({ camera: existing, reused: true });
       const camera = {
         ...request.postDataJSON(),
         location: "",
@@ -128,8 +188,26 @@ async function fixture(page: Page, enabled = true) {
         processing_generation: 0,
         status: { phase: "disabled", message: "", observed_revision: 1 },
       };
+      if (state.raceRegistration) {
+        state.raceRegistration = false;
+        Object.assign(camera, {
+          id: state.raceSameCameraId ? camera.id : "other-tab-recording",
+          name: "Already configured",
+          enabled: true,
+          revision: 3,
+        });
+        state.cameras.push(camera);
+        return respond({ camera, reused: true });
+      }
       state.cameras.push(camera);
-      return respond({ camera });
+      if (state.loseRegistrationResponse) {
+        state.loseRegistrationResponse = false;
+        return respond(
+          { error: "Registration response was lost. Retry safely." },
+          503,
+        );
+      }
+      return respond({ camera, reused: false });
     }
     if (path === "/api/cameras") return respond({ cameras: [] });
     if (path.endsWith("/recording-runs")) return respond({ runs: [] });
@@ -204,9 +282,184 @@ test("retrying camera registration reuses the already verified recording", async
       .getByRole("status")
       .filter({ hasText: "1 materialized recording added" }),
   ).toBeVisible();
-  expect(state.imports).toHaveLength(1);
+  expect(state.imports).toHaveLength(2);
+  expect(state.sourceCopies).toHaveLength(1);
   expect(state.cameras).toHaveLength(1);
 });
+
+test("reopening identifies existing cameras while another build of the same sequence stays selectable", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  const secondId = "b".repeat(64);
+  state.builds.push(sampleBuild(secondId));
+  state.statistics.set(secondId, sampleStatistics(secondId));
+  const open = page.getByRole("button", {
+    name: "Use materialization",
+    exact: true,
+  });
+  await open.click();
+  const panel = page.getByRole("region", { name: "Use materialization" });
+  await panel.getByRole("checkbox", { name: /MOT17-02/ }).check();
+  await panel.getByRole("button", { name: "Add selected recordings" }).click();
+  await expect(panel).toBeHidden();
+  // A prior duplicate is still reported; it must not make the sequence addable.
+  state.cameras.push({ ...state.cameras[0], id: "older-duplicate" });
+  await open.click();
+  const first = panel.getByRole("checkbox", { name: /MOT17-02/ });
+  await expect(first).toBeDisabled();
+  await expect(
+    panel.getByText(/Already added · mot17-02-cached, older-duplicate/),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Select all", exact: true }).click();
+  await expect(first).not.toBeChecked();
+  await expect(panel.getByRole("checkbox", { name: /MOT17-04/ })).toBeChecked();
+  await panel.getByLabel("Materialized build").selectOption(secondId);
+  await expect(first).toBeEnabled();
+  await first.check();
+  await panel.getByRole("button", { name: "Add selected recordings" }).click();
+  await expect(panel).toBeHidden();
+  expect(state.sourceCopies).toEqual([
+    `${buildId}:ablation:MOT17-02`,
+    `${secondId}:ablation:MOT17-02`,
+  ]);
+  expect(state.cameras).toHaveLength(3);
+  expect(state.cameras[2].id).toBe("mot17-02-cached-2");
+});
+
+test("a saved source survives closing after failed registration and is reused on reopen", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  state.failRegistration = true;
+  const open = page.getByRole("button", {
+    name: "Use materialization",
+    exact: true,
+  });
+  await open.click();
+  const panel = page.getByRole("region", { name: "Use materialization" });
+  await panel.getByRole("checkbox", { name: /MOT17-02/ }).check();
+  await panel.getByRole("button", { name: "Add selected recordings" }).click();
+  await expect(panel.getByRole("alert")).toHaveText(
+    "Camera registration temporarily unavailable.",
+  );
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await open.click();
+  await expect(
+    panel.getByText("Saved source · Ready to add without copying again", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  const first = panel.getByRole("checkbox", { name: /MOT17-02/ });
+  await expect(first).toBeEnabled();
+  await first.check();
+  await panel.getByRole("button", { name: "Add selected recordings" }).click();
+  await expect(panel).toBeHidden();
+  expect(state.imports).toHaveLength(2);
+  expect(state.sourceCopies).toHaveLength(1);
+  expect(state.cameras).toHaveLength(1);
+  expect(state.cameras[0].recording_id).toBe(
+    state.sources.get(`${buildId}:ablation:MOT17-02`),
+  );
+});
+
+test("retrying a lost import response reuses the published source", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  state.loseImportResponse = true;
+  await page
+    .getByRole("button", { name: "Use materialization", exact: true })
+    .click();
+  const panel = page.getByRole("region", { name: "Use materialization" });
+  await panel.getByRole("checkbox", { name: /MOT17-02/ }).check();
+  await panel.getByRole("button", { name: "Add selected recordings" }).click();
+  await expect(panel.getByRole("alert")).toHaveText(
+    "Import response was lost. Retry safely.",
+  );
+  expect(state.cameras).toHaveLength(0);
+  await panel.getByRole("button", { name: "Add selected recordings" }).click();
+  await expect(panel).toBeHidden();
+  expect(state.imports).toHaveLength(2);
+  expect(state.sourceCopies).toHaveLength(1);
+  expect(state.cameras).toHaveLength(1);
+});
+
+test("retrying a lost camera response refreshes registration and reports reuse", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  state.loseRegistrationResponse = true;
+  await page
+    .getByRole("button", { name: "Use materialization", exact: true })
+    .click();
+  const panel = page.getByRole("region", { name: "Use materialization" });
+  await panel.getByRole("checkbox", { name: /MOT17-02/ }).check();
+  await panel.getByRole("button", { name: "Add selected recordings" }).click();
+  await expect(panel.getByRole("alert")).toHaveText(
+    "Registration response was lost. Retry safely.",
+  );
+  await panel.getByRole("button", { name: "Add selected recordings" }).click();
+  await expect(panel).toBeHidden();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Already added." }),
+  ).toBeVisible();
+  expect(state.imports).toHaveLength(2);
+  expect(state.sourceCopies).toHaveLength(1);
+  expect(state.registrations).toHaveLength(1);
+  expect(state.cameras).toHaveLength(1);
+  await expect(
+    page
+      .getByRole("region", { name: "Registered cameras" })
+      .locator(".camera-registry-item"),
+  ).toHaveCount(1);
+});
+
+for (const sameId of [false, true]) {
+  test(`a concurrent registration returns the canonical camera (${sameId ? "same" : "different"} ID)`, async ({
+    page,
+  }) => {
+    const state = await fixture(page);
+    state.raceRegistration = true;
+    state.raceSameCameraId = sameId;
+    await page
+      .getByRole("button", { name: "Use materialization", exact: true })
+      .click();
+    const panel = page.getByRole("region", { name: "Use materialization" });
+    await panel.getByRole("checkbox", { name: /MOT17-02/ }).check();
+    await panel
+      .getByRole("button", { name: "Add selected recordings" })
+      .click();
+    await expect(panel).toBeHidden();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Already added." }),
+    ).toBeVisible();
+    const cameras = page.getByRole("region", { name: "Registered cameras" });
+    await expect(cameras.locator(".camera-registry-item")).toHaveCount(1);
+    await expect(
+      cameras.getByRole("button", { name: /Already configured/ }),
+    ).toHaveClass("selected");
+    expect(state.cameras).toHaveLength(1);
+    expect(state.cameras[0]).toMatchObject({
+      enabled: true,
+      revision: 3,
+      name: "Already configured",
+    });
+    expect(state.registrations).toHaveLength(1);
+    expect(state.sourceCopies).toHaveLength(1);
+    await page
+      .getByRole("button", { name: "Use materialization", exact: true })
+      .click();
+    await expect(
+      panel.getByRole("checkbox", { name: /MOT17-02/ }),
+    ).toBeDisabled();
+    await expect(
+      panel.getByText(`Already added · ${state.cameras[0].id}`, {
+        exact: true,
+      }),
+    ).toBeVisible();
+  });
+}
 
 test("invalid cached sources show validation errors and create no camera", async ({
   page,
