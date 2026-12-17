@@ -144,6 +144,8 @@ previews the camera's current rules on saved tracks; it does not recreate histor
 rule state or generate alerts. Set up rules before processing a recording, or use
 **Run again** in **Cameras** to evaluate new or changed rules. Alert evidence retains
 the rule revision and geometry that triggered it.
+Selecting an object draws thin guides from its box side midpoints to the image
+edges. The guides follow the selected object and use its track color.
 The Alerts navigation badge counts retained alerts needing review across all configured
 cameras and refreshes every five seconds (99+ for larger counts; hover for the
 exact total). Choose a camera,

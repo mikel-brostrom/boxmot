@@ -52,6 +52,7 @@ import { CameraFeed } from "./CameraFeed";
 import { recordingTime } from "./recordingPlayback";
 import { retainFrame } from "./live";
 import { trackColor } from "./trackColors";
+import { selectionGuides } from "./selectionGuides";
 import { useVideoRules, VideoRules } from "./VideoRules";
 import type { TrackTrajectory } from "./trajectories";
 import { AssociationStatus, GlobalIdentity } from "./Association";
@@ -291,6 +292,14 @@ function CameraView({
       ? Math.min(imageSize.width / frame.width, imageSize.height / frame.height)
       : 1;
   const recording = camera.source_type === "recording";
+  const selectedTrack =
+    frame && selected
+      ? frame.tracks.find(
+          (track) =>
+            identityKey(selected) ===
+            identityKey({ ...frame, track_id: track.track_id }),
+        )
+      : undefined;
   const historical = !recording && requestedAt !== null;
   const gap =
     frame &&
@@ -376,6 +385,24 @@ function CameraView({
                 imageScale={imageScale}
               />
             )}
+            {selectedTrack && (
+              <g
+                className="track-selection-guides"
+                aria-hidden="true"
+                style={{ color: trackColor(selectedTrack.track_id) }}
+              >
+                {selectionGuides(selectedTrack, frame).map((guide, index) => (
+                  <line
+                    key={index}
+                    x1={guide.start[0]}
+                    y1={guide.start[1]}
+                    x2={guide.end[0]}
+                    y2={guide.end[1]}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ))}
+              </g>
+            )}
             {showTrajectories &&
               !historical &&
               trajectories.map((trajectory) => (
@@ -399,10 +426,7 @@ function CameraView({
                 </g>
               ))}
             {frame.tracks.map((track) => {
-              const active =
-                selected &&
-                identityKey(selected) ===
-                  identityKey({ ...frame, track_id: track.track_id });
+              const active = track === selectedTrack;
               const points = polygon(track);
               const [a, b, c, d] = track.geometry;
               const boxWidth = Math.abs(

@@ -704,6 +704,9 @@ Python video renderer. Saved playback and alert evidence use the same colors.
 Video labels scale with the box size and stay between 10 and 14 screen
 pixels when you resize or enlarge a camera, keeping small objects readable.
 Selection adds a thicker outline; keyboard focus also adds a dashed outline.
+Selected boxes also show thin guides from each side's midpoint to the image
+boundary, in the track's color. The guides follow the displayed box, rotate with
+oriented boxes, and disappear when the selected identity is absent or cleared.
 Colors repeat for the same ID across cameras and sessions, so use the full
 identity when comparing objects.
 

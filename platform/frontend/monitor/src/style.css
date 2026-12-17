@@ -571,6 +571,13 @@ main {
   cursor: pointer;
   stroke: currentColor;
 }
+.track-selection-guides {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1px;
+  opacity: 0.7;
+  pointer-events: none;
+}
 .track-trajectory {
   pointer-events: none;
 }
