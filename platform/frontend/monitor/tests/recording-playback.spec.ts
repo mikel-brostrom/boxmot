@@ -674,7 +674,6 @@ test("failed source image preserves matching previous image and overlays, retry 
   ).toBeVisible();
   fail = false;
   await page.getByRole("button", { name: "Retry results" }).click();
-  await seek(page, 200);
   await expect(
     card(page).getByRole("button", { name: "Select Person track 200" }),
   ).toBeVisible();

@@ -52,6 +52,7 @@ function deferred<T>() {
 function setup(
   context: TestContext,
   respond: (path: string, signal: AbortSignal) => Promise<Response> | Response,
+  decode: (src: string) => Promise<void> = () => Promise.resolve(),
 ) {
   const previousWindow = globalThis.window;
   const previousImage = globalThis.Image;
@@ -61,7 +62,7 @@ function setup(
   globalThis.Image = class {
     src = "";
     decode() {
-      return Promise.resolve();
+      return decode(this.src);
     }
   } as unknown as typeof Image;
   setSession({
@@ -69,6 +70,19 @@ function setup(
     authenticated: true,
     user: null,
     csrf_token: null,
+  });
+  const created: string[] = [];
+  const revoked: string[] = [];
+  const createURL = URL.createObjectURL.bind(URL);
+  const revokeURL = URL.revokeObjectURL.bind(URL);
+  context.mock.method(URL, "createObjectURL", (blob: Blob) => {
+    const url = createURL(blob);
+    created.push(url);
+    return url;
+  });
+  context.mock.method(URL, "revokeObjectURL", (url: string) => {
+    revoked.push(url);
+    revokeURL(url);
   });
   const requests: { path: string; signal: AbortSignal }[] = [];
   context.mock.method(
@@ -89,11 +103,268 @@ function setup(
   });
   const buffer = new RecordingBuffer("camera-a", "run-a", 640, 480);
   context.after(() => buffer.dispose());
-  return { buffer, requests };
+  return { buffer, requests, created, revoked };
 }
 
 const startOf = (path: string) =>
   Number(new URL(path, "http://monitor.test").searchParams.get("start"));
+
+const imageResponse = () => new Response(new Blob(["image"]));
+const respondWithFrames = (path: string) =>
+  path.startsWith("/images/") ? imageResponse() : json(page(startOf(path)));
+const imageIndices = (requests: { path: string }[]) =>
+  requests
+    .filter(({ path }) => path.startsWith("/images/"))
+    .map(({ path }) => Number(path.slice("/images/".length)));
+
+async function settled(predicate: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 20 && !predicate(); turn++) await nextTurn();
+  assert.ok(predicate(), "Expected queued buffer work to settle.");
+}
+
+test("sampled playback requests only display images while preserving complete metadata history", async (context) => {
+  const { buffer, requests } = setup(context, respondWithFrames);
+  buffer.setCapacity(4);
+  await buffer.prepare(10, 100, 3, 3);
+  assert.deepEqual(imageIndices(requests), [10, 13, 16, 19]);
+  assert.equal(buffer.ready(12), undefined);
+  const before = requests.length;
+  const history = await buffer.history(19, new AbortController().signal);
+  assert.deepEqual(
+    history.map((row) => row.frame_index),
+    Array.from({ length: 20 }, (_, index) => index),
+  );
+  assert.equal(requests.length, before);
+});
+
+test("an exact seek loads an unsampled frame and keeps the displayed image until replacement", async (context) => {
+  const { buffer, requests, revoked } = setup(context, respondWithFrames);
+  buffer.setCapacity(4);
+  await buffer.prepare(0, 40, 3, 4);
+  assert.deepEqual(imageIndices(requests), [0, 4, 8, 12]);
+  const displayed = buffer.ready(0)!;
+  buffer.pin(0);
+  buffer.prefetch(5, 6);
+  const sought = await buffer.frame(5);
+  assert.equal(sought.frame_index, 5);
+  assert.equal(imageIndices(requests).at(-1), 5);
+  assert.equal(buffer.ready(0), displayed);
+  assert.equal(revoked.includes(displayed.image), false);
+  buffer.pin(5);
+  buffer.prefetch(5, 6);
+  await settled(() => revoked.includes(displayed.image));
+  assert.equal(buffer.ready(0), undefined);
+});
+
+test("sampled lookahead includes the exact final frame without exceeding its image budget", async (context) => {
+  const { buffer, requests } = setup(context, respondWithFrames);
+  buffer.setCapacity(4);
+  await buffer.prepare(8, 16, 3, 3);
+  assert.deepEqual(imageIndices(requests), [8, 11, 14, 15]);
+  assert.equal(buffer.ready(15)?.frame_index, 15);
+  assert.equal(buffer.ready(16), undefined);
+});
+
+test("a pinned frame consumes a slot rather than exceeding the sampled lookahead budget", async (context) => {
+  const { buffer, requests } = setup(context, respondWithFrames);
+  buffer.setCapacity(3);
+  await buffer.frame(0);
+  buffer.pin(0);
+  await buffer.prepare(8, 16, 3, 3);
+  assert.deepEqual(imageIndices(requests), [0, 8, 11]);
+  assert.equal(buffer.ready(0)?.frame_index, 0);
+  assert.equal(buffer.ready(14), undefined);
+  assert.equal(buffer.ready(15), undefined);
+});
+
+test("shrinking the image budget immediately releases obsolete decoded images and preserves the pin", async (context) => {
+  const { buffer, revoked } = setup(context, respondWithFrames);
+  buffer.setCapacity(6);
+  await buffer.prepare(0, 100, 5);
+  buffer.pin(0);
+  const pin = buffer.ready(0)!;
+  const obsolete = [2, 3, 4, 5].map((index) => buffer.ready(index)!.image);
+  buffer.setCapacity(2);
+  assert.equal(buffer.capacity, 2);
+  await settled(() => obsolete.every((url) => revoked.includes(url)));
+  assert.equal(buffer.ready(0), pin);
+  assert.equal(revoked.includes(pin.image), false);
+  assert.equal(buffer.ready(1)?.frame_index, 1);
+  for (const index of [2, 3, 4, 5])
+    assert.equal(buffer.ready(index), undefined);
+});
+
+test("shrinking the budget aborts obsolete image requests and prevents queued images from starting", async (context) => {
+  const pending = new Map<number, ReturnType<typeof deferred<Response>>>();
+  const { buffer, requests } = setup(context, (path, signal) => {
+    if (!path.startsWith("/images/")) return json(page(startOf(path)));
+    const index = Number(path.slice("/images/".length));
+    if (index === 0) return imageResponse();
+    const response = deferred<Response>();
+    pending.set(index, response);
+    signal.addEventListener(
+      "abort",
+      () => response.reject(new DOMException("Aborted", "AbortError")),
+      { once: true },
+    );
+    return response.promise;
+  });
+  buffer.setCapacity(6);
+  buffer.prefetch(0, 100);
+  await settled(() => Boolean(buffer.ready(0)) && pending.has(4));
+  buffer.pin(0);
+  buffer.setCapacity(2);
+  await nextTurn();
+  for (const request of requests) {
+    if (/\/images\/[234]$/.test(request.path))
+      assert.equal(request.signal.aborted, true);
+  }
+  assert.equal(imageIndices(requests).includes(5), false);
+  assert.equal(
+    requests.find(({ path }) => path === "/images/1")?.signal.aborted,
+    false,
+  );
+  pending.get(1)!.resolve(imageResponse());
+  assert.equal((await buffer.frame(1)).frame_index, 1);
+  assert.equal(buffer.ready(0)?.frame_index, 0);
+  assert.equal(buffer.ready(2), undefined);
+});
+
+test("decode pressure applies only while a requested image is actually decoding", async (context) => {
+  const decode = deferred<void>();
+  const { buffer, created } = setup(
+    context,
+    respondWithFrames,
+    () => decode.promise,
+  );
+  const loading = buffer.frame(0);
+  await settled(() => created.length === 1);
+  assert.equal(buffer.decodeLimited(0), true);
+  assert.equal(buffer.decodeLimited(1), false);
+  assert.equal(buffer.ready(0), undefined);
+  decode.resolve();
+  await loading;
+  assert.equal(buffer.decodeLimited(0), false);
+});
+
+test("an already decoded frame is not decode limited by other active images", async (context) => {
+  const decodes: ReturnType<typeof deferred<void>>[] = [];
+  let first = true;
+  const { buffer } = setup(context, respondWithFrames, () => {
+    if (first) {
+      first = false;
+      return Promise.resolve();
+    }
+    const decoding = deferred<void>();
+    decodes.push(decoding);
+    return decoding.promise;
+  });
+  context.after(() => {
+    for (const decoding of decodes) decoding.resolve();
+  });
+  buffer.setCapacity(5);
+  buffer.prefetch(0, 100);
+  await settled(() => Boolean(buffer.ready(0)) && decodes.length === 4);
+  assert.equal(buffer.decodeLimited(0), false);
+  assert.equal(buffer.decodeLimited(1), true);
+});
+
+test("discarded pending decodes release their URLs after a budget shrink and cannot refill the cache", async (context) => {
+  const decodes: ReturnType<typeof deferred<void>>[] = [];
+  let first = true;
+  const { buffer, requests, created, revoked } = setup(
+    context,
+    respondWithFrames,
+    () => {
+      if (first) {
+        first = false;
+        return Promise.resolve();
+      }
+      const decoding = deferred<void>();
+      decodes.push(decoding);
+      return decoding.promise;
+    },
+  );
+  context.after(() => {
+    for (const decoding of decodes) decoding.resolve();
+  });
+  buffer.setCapacity(5);
+  buffer.prefetch(0, 100);
+  await settled(() => Boolean(buffer.ready(0)) && decodes.length === 4);
+  const pin = buffer.ready(0)!;
+  buffer.pin(0);
+  buffer.setCapacity(2);
+  for (const decoding of decodes) decoding.resolve();
+  const next = await buffer.frame(1);
+  await settled(() => revoked.length === 3);
+  assert.deepEqual(
+    created.filter((url) => !revoked.includes(url)),
+    [pin.image, next.image],
+  );
+  for (const index of [2, 3, 4]) {
+    assert.equal(buffer.ready(index), undefined);
+    assert.equal(
+      requests.find(({ path }) => path === `/images/${index}`)?.signal.aborted,
+      true,
+    );
+  }
+});
+
+for (const allDecoding of [false, true]) {
+  test(`queued images report decode pressure only when every occupied slot is decoding (${allDecoding ? "all decode" : "mixed network/decode"})`, async (context) => {
+    const decodes: ReturnType<typeof deferred<void>>[] = [];
+    const { buffer, requests } = setup(
+      context,
+      (path, signal) => {
+        if (!path.startsWith("/images/")) return json(page(startOf(path)));
+        if (allDecoding || path === "/images/0") return imageResponse();
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      },
+      () => {
+        const decoding = deferred<void>();
+        decodes.push(decoding);
+        return decoding.promise;
+      },
+    );
+    context.after(() => {
+      for (const decoding of decodes) decoding.resolve();
+    });
+    buffer.setCapacity(5);
+    buffer.prefetch(0, 100);
+    await settled(
+      () =>
+        decodes.length === (allDecoding ? 4 : 1) &&
+        imageIndices(requests).length === 4,
+    );
+    assert.equal(buffer.decodeLimited(0), true);
+    assert.equal(buffer.decodeLimited(4), allDecoding);
+    if (!allDecoding) assert.equal(buffer.decodeLimited(1), false);
+    assert.equal(imageIndices(requests).includes(4), false);
+  });
+}
+
+test("disposing a buffer prevents new playback work and releases decoded images", async (context) => {
+  const { buffer, requests, created, revoked } = setup(
+    context,
+    respondWithFrames,
+  );
+  await buffer.frame(0);
+  buffer.dispose();
+  const before = requests.length;
+  await assert.rejects(buffer.frame(1), { name: "AbortError" });
+  await assert.rejects(buffer.prepare(2, 100, 3, 2), { name: "AbortError" });
+  buffer.prefetch(20, 100, 2);
+  await nextTurn();
+  assert.equal(requests.length, before);
+  assert.equal(buffer.ready(0), undefined);
+  assert.ok(created.every((url) => revoked.includes(url)));
+});
 
 test("trajectory history includes exactly the preceding window, without image requests", async (context) => {
   const { buffer, requests } = setup(context, (path) => {

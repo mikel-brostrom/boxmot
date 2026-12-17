@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { FeedState } from "./CameraFeed";
 import type { Camera, Frame } from "./domain";
 import {
@@ -8,12 +15,17 @@ import {
 } from "./recordingPlayback";
 import type { RecordingRun } from "./recordingPlayback";
 import { RecordingClock, recordingLead } from "./recordingTiming";
+import { RecordingBudget } from "./recordingBudget";
 import { RecordingProgress } from "./RecordingProgress";
 import { buildTrajectories } from "./trajectories";
 import type { TrackTrajectory } from "./trajectories";
 
 const trajectoryKey = (frame: Frame): string =>
   `${frame.camera_id}:${frame.session_id}:${frame.generation}:${frame.frame_index}:${frame.timestamp_s}`;
+
+const playbackBudget = new RecordingBudget();
+const subscribeBudget = (notify: () => void) =>
+  playbackBudget.subscribe(notify);
 
 /** Play persisted results against original source frames, independently of the worker. */
 export function RecordingPlayer({
@@ -63,6 +75,11 @@ export function RecordingPlayer({
   const runFps = run?.fps || 1;
   const runWidth = run?.width || 1;
   const runHeight = run?.height || 1;
+  const budgetKey = `${camera.id}/${runId}`;
+  const allocation = useSyncExternalStore(
+    subscribeBudget,
+    useCallback(() => playbackBudget.snapshot(budgetKey), [budgetKey]),
+  );
   const position = useRef(index);
   position.current = index;
   const availableCount = useRef(count);
@@ -129,6 +146,9 @@ export function RecordingPlayer({
 
   useEffect(() => {
     setIndex(0);
+  }, [camera.id, runId]);
+
+  useEffect(() => {
     snapshot.current(camera.id, null, null);
   }, [camera.id, runId, retry]);
 
@@ -158,36 +178,62 @@ export function RecordingPlayer({
   }, [camera.id, runId, index, count, retry, visible, playing]);
 
   useEffect(() => {
+    if (!playing || !visible || !runId) return;
+    return playbackBudget.register(
+      budgetKey,
+      runFps * speed,
+      runWidth,
+      runHeight,
+    );
+  }, [budgetKey, playing, visible, runId, runFps, speed, runWidth, runHeight]);
+
+  useEffect(() => {
     const current = buffer.current;
     if (!playing || !current || !visible) return;
     let active = true;
     let animation = 0;
     let preparing = false;
     let lastSnapshot = -Infinity;
+    let lastTick = performance.now();
+    let renderPressureAt = -Infinity;
+    let stride = 1;
+    let origin = position.current;
     const clock = new RecordingClock();
-    const lead = recordingLead(runFps, speed, current.capacity);
+    const sampling = () => {
+      const next = playbackBudget.snapshot(budgetKey);
+      const changed =
+        stride !== next.stride || current.capacity !== next.capacity;
+      if (stride !== next.stride) origin = position.current;
+      stride = next.stride;
+      current.setCapacity(next.capacity);
+      return changed;
+    };
     const publish = (next: Frame) => {
       current.pin(next.frame_index);
       position.current = next.frame_index;
       setFrame(next);
       setIndex(next.frame_index);
       // The card stays at playback cadence; workspace tables need fewer updates.
-      if (performance.now() - lastSnapshot >= 200) {
+      if (performance.now() - lastSnapshot >= 500) {
         lastSnapshot = performance.now();
         snapshot.current(camera.id, next, null);
       }
-      current.prefetch(next.frame_index, availableCount.current);
+      current.prefetch(next.frame_index, availableCount.current, stride);
     };
     const prepare = async (target: number) => {
       preparing = true;
       setBuffering(true);
       try {
-        await current.prepare(target, availableCount.current, lead);
+        sampling();
+        const lead = recordingLead(runFps / stride, speed, current.capacity);
+        await current.prepare(target, availableCount.current, lead, stride);
         if (!active) return;
         const next = current.ready(target);
         if (!next) return;
         publish(next);
         clock.reset(target, performance.now(), runFps, speed);
+        origin = target;
+        lastTick = performance.now();
         setBuffering(false);
         preparing = false;
         animation = requestAnimationFrame(tick);
@@ -203,10 +249,23 @@ export function RecordingPlayer({
     const tick = (now: number) => {
       if (!active || preparing) return;
       const target = Math.min(availableCount.current - 1, clock.frameAt(now));
-      if (target > position.current) {
-        const next = current.ready(target);
+      if (now - lastTick > Math.max(75, (2000 * stride) / (runFps * speed)))
+        renderPressureAt = now;
+      lastTick = now;
+      if (sampling())
+        current.prefetch(position.current, availableCount.current, stride);
+      const scheduled =
+        target === availableCount.current - 1
+          ? target
+          : origin + Math.floor(Math.max(0, target - origin) / stride) * stride;
+      if (scheduled > position.current) {
+        const next = current.ready(scheduled);
         if (!next) {
-          void prepare(target);
+          // A slow decoder or a busy main thread needs fewer display frames, not a
+          // slower media clock. Pure network stalls retain their scheduled position.
+          if (current.decodeLimited(scheduled) || now - renderPressureAt < 1000)
+            playbackBudget.reportPressure(budgetKey, now);
+          void prepare(scheduled);
           return;
         }
         publish(next);
@@ -518,7 +577,24 @@ export function RecordingPlayer({
           {run && (
             <p className="muted">
               {run.state} · {run.processed_frames.toLocaleString()} /{" "}
-              {run.frame_count.toLocaleString()} frames saved · {run.fps} FPS
+              {run.frame_count.toLocaleString()} frames saved ·{" "}
+              {Number(runFps.toFixed(2))} FPS
+            </p>
+          )}
+          {run && (
+            <p
+              className="muted"
+              aria-label={`Playback preview rate for ${camera.id}`}
+            >
+              Preview:{" "}
+              {Number(
+                ((runFps * speed) / (playing ? allocation.stride : 1)).toFixed(
+                  1,
+                ),
+              )}{" "}
+              FPS · source: {Number(runFps.toFixed(2))} FPS. Preview detail
+              adapts when the browser is busy; playback keeps the selected
+              speed. Pause and step to inspect every saved frame.
             </p>
           )}
           <p className="muted">

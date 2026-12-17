@@ -1303,10 +1303,18 @@ are separate from the existing retention budgets for generated evidence.
    **Run again** explicitly requests the next run.
 
 Processing speed follows available compute; playback follows the recording's
-FPS and the chosen playback speed. Playback buffers a bounded window of decoded
-frames before starting. If delivery falls behind, it pauses the playback clock
-and shows **Buffering** until it can resume. A busy browser may skip displayed
-frames to keep pace; frame stepping still exposes every saved result.
+FPS and the chosen playback speed. Playing recordings share a preview budget
+of up to 60 displayed frames per second. When decoding or rendering falls behind,
+the player reduces the display rate and downloads only the selected preview
+frames. The media clock still follows the chosen speed, and each displayed image
+keeps its exact tracking overlays. **Playback details** shows the current preview
+rate alongside the source FPS. Pausing another recording gives the remaining
+players more of the budget; stopping all playback resets the adaptive limit.
+Decoded lookahead targets 192 MiB shared and 96 MiB per player, with a minimum of
+two frames per player even for very large images. If required images are not
+available, playback holds the current image and overlays, pauses the media clock,
+and shows **Buffering** until it can resume. Seeking and frame stepping always
+expose the exact saved frame, including frames skipped during preview playback.
 Saved results are separate from sampled live
 preview history and alert evidence. The platform retains at most 20 runs and
 256 MiB of logical result data per camera, removing the oldest finished runs as

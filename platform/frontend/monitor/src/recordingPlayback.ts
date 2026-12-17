@@ -88,7 +88,10 @@ export class RecordingBuffer {
   private historyTarget: number | null = null;
   private camera: string;
   private run: string;
-  readonly capacity: number;
+  private decoding = new Map<number, AbortSignal>();
+  private window: { index: number; count: number; stride: number } | null =
+    null;
+  capacity: number;
 
   constructor(camera: string, run: string, width: number, height: number) {
     this.camera = camera;
@@ -282,8 +285,53 @@ export class RecordingBuffer {
     return this.images.get(index)?.ready;
   }
 
+  /** Distinguish browser decode contention from an image still arriving over the network. */
+  decodeLimited(index: number): boolean {
+    if (this.images.get(index)?.ready) return false;
+    return (
+      this.decoding.has(index) ||
+      (this.images.has(index) &&
+        this.active > 0 &&
+        this.decoding.size === this.active)
+    );
+  }
+
+  /** Share the decoded lookahead budget with other playing recordings. */
+  setCapacity(capacity: number): void {
+    if (this.disposed || !Number.isFinite(capacity)) return;
+    const next = Math.max(2, Math.min(48, Math.floor(capacity)));
+    if (this.capacity === next) return;
+    this.capacity = next;
+    if (this.window) {
+      const { index, count, stride } = this.window;
+      this.prefetch(index, count, stride);
+    }
+    for (const wake of [...this.waiting]) wake();
+  }
+
+  private scheduled(index: number, count: number, stride: number): number[] {
+    const slots =
+      this.capacity -
+      (this.displayed !== null && this.displayed !== index ? 1 : 0);
+    const frames: number[] = [];
+    for (
+      let next = index;
+      next < count && frames.length < slots;
+      next += stride
+    ) {
+      frames.push(next);
+      // The exact final frame remains reachable even when it is off the sampling grid.
+      if (next < count - 1 && next + stride >= count && frames.length < slots)
+        frames.push(count - 1);
+    }
+    return frames;
+  }
+
   /** Cancel obsolete seeks and fill a bounded forward window without blocking playback. */
-  prefetch(index: number, count: number): void {
+  prefetch(index: number, count: number, stride = 1): void {
+    if (this.disposed) return;
+    stride = Math.max(1, Math.floor(stride));
+    this.window = { index, count, stride };
     // Fetch the next result page before its first image enters the smaller image window.
     // Remember the attempt even if short pages evict it; missing rows still load on demand.
     const ahead = (Math.floor(index / RESULT_PAGE_SIZE) + 1) * RESULT_PAGE_SIZE;
@@ -291,12 +339,9 @@ export class RecordingBuffer {
       this.aheadPage = ahead;
       void this.page(ahead).catch(() => undefined);
     }
-    const slots =
-      this.capacity -
-      (this.displayed !== null && this.displayed !== index ? 1 : 0);
-    const end = Math.min(count, index + slots);
+    const scheduled = new Set(this.scheduled(index, count, stride));
     for (const [key, entry] of this.images) {
-      if (key !== this.displayed && (key < index || key >= end)) {
+      if (key !== this.displayed && !scheduled.has(key)) {
         this.images.delete(key);
         entry.controller.abort();
         void entry.value
@@ -304,21 +349,21 @@ export class RecordingBuffer {
           .catch(() => undefined);
       }
     }
-    for (let next = index; next < end; next++)
-      void this.frame(next).catch(() => undefined);
+    for (const next of scheduled) void this.frame(next).catch(() => undefined);
   }
 
-  /** Wait for a contiguous initial lead before starting or resuming the media clock. */
-  async prepare(index: number, count: number, lead: number): Promise<void> {
-    this.prefetch(index, count);
-    const slots =
-      this.capacity -
-      (this.displayed !== null && this.displayed !== index ? 1 : 0);
-    const end = Math.min(count, index + Math.min(lead + 1, slots));
+  /** Buffer scheduled display frames; metadata and exact stepping retain every source frame. */
+  async prepare(
+    index: number,
+    count: number,
+    lead: number,
+    stride = 1,
+  ): Promise<void> {
+    this.prefetch(index, count, stride);
     await Promise.all(
-      Array.from({ length: end - index }, (_, offset) =>
-        this.frame(index + offset),
-      ),
+      this.scheduled(index, count, stride)
+        .slice(0, lead + 1)
+        .map((next) => this.frame(next)),
     );
   }
 
@@ -405,6 +450,8 @@ export class RecordingBuffer {
   }
 
   frame(index: number): Promise<Frame> {
+    if (this.disposed)
+      return Promise.reject(new DOMException("Aborted", "AbortError"));
     let pending = this.images.get(index);
     if (!pending) {
       const controller = new AbortController();
@@ -462,7 +509,12 @@ export class RecordingBuffer {
       try {
         const image = new Image();
         image.src = url;
-        await image.decode();
+        this.decoding.set(index, signal);
+        try {
+          await image.decode();
+        } finally {
+          if (this.decoding.get(index) === signal) this.decoding.delete(index);
+        }
         if (this.disposed || signal.aborted)
           throw new DOMException("Aborted", "AbortError");
         return { ...frame, image: url, live_blob: blob };
