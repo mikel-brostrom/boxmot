@@ -614,6 +614,56 @@ main {
   margin: 0;
   accent-color: var(--accent);
 }
+.camera-overlay-controls .camera-rules-edit {
+  margin-left: auto;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.camera-rule-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 4px 13px 0;
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+.camera-rule-status details {
+  min-width: 0;
+}
+.camera-rule-status summary {
+  cursor: pointer;
+}
+.camera-rule-status p {
+  max-width: 64ch;
+  margin: 6px 0;
+  line-height: 1.5;
+}
+.video-rule-region,
+.video-rule-line {
+  stroke: #f7d676;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  fill: #f7d676;
+  fill-opacity: 0.06;
+}
+.video-rule-line {
+  fill: none;
+}
+.video-rule-label,
+.video-rule-side {
+  fill: #fff3cc;
+  stroke: #132321;
+  stroke-width: 2.5px;
+  vector-effect: non-scaling-stroke;
+  paint-order: stroke;
+  stroke-linejoin: round;
+  font-weight: 500;
+}
 .track-box polygon {
   fill: currentColor;
   fill-opacity: 0;

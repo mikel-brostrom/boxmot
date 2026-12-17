@@ -14,6 +14,7 @@ export type Track = {
   class_name?: string;
   geometry_mode: string;
   geometry: number[];
+  detection_index?: number;
   score: number;
   attributes: Attribute | null;
   association?: AssociationAssignment | null;

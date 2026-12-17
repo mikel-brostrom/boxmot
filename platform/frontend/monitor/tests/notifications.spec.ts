@@ -1059,6 +1059,7 @@ test("an exhausted alert poll continues with later cameras on the next cycle", a
     const native = window.fetch;
     const state = window as typeof window & {
       delayPolls?: boolean;
+      delayedPolls?: number;
       stalledPolls?: number;
     };
     window.fetch = async (input, options) => {
@@ -1067,6 +1068,7 @@ test("an exhausted alert poll continues with later cameras on the next cycle", a
         state.delayPolls &&
         path.includes("/api/incidents/events?camera=north-gate&")
       ) {
+        state.delayedPolls = (state.delayedPolls || 0) + 1;
         await new Promise<void>((resolve, reject) => {
           const abort = () => {
             clearTimeout(timer);
@@ -1116,6 +1118,15 @@ test("an exhausted alert poll continues with later cameras on the next cycle", a
     (window as typeof window & { delayPolls: boolean }).delayPolls = true;
   });
   await page.clock.runFor(5100);
+  // The camera list uses native fetch. Wait until it resolves and the delay
+  // starts before advancing the fake clock through that camera's request.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as typeof window & { delayedPolls: number }).delayedPolls,
+      ),
+    )
+    .toBe(1);
   // The first camera consumes ten seconds, leaving only ten of the twenty-second cycle.
   await page.clock.runFor(10100);
   await expect

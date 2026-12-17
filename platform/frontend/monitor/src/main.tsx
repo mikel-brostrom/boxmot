@@ -52,6 +52,7 @@ import { CameraFeed } from "./CameraFeed";
 import { recordingTime } from "./recordingPlayback";
 import { retainFrame } from "./live";
 import { trackColor } from "./trackColors";
+import { useVideoRules, VideoRules } from "./VideoRules";
 import type { TrackTrajectory } from "./trajectories";
 import { AssociationStatus, GlobalIdentity } from "./Association";
 import {
@@ -236,6 +237,10 @@ function CameraView({
   trajectoryStatus,
   showTrajectories,
   onToggleTrajectories,
+  showRules,
+  rulesAvailable,
+  onToggleRules,
+  editRules,
 }: {
   camera: Camera;
   frame: Frame | null;
@@ -256,8 +261,17 @@ function CameraView({
   trajectoryStatus?: string;
   showTrajectories: boolean;
   onToggleTrajectories: () => void;
+  showRules: boolean;
+  rulesAvailable: boolean;
+  onToggleRules: () => void;
+  editRules: () => void;
 }) {
   const imageRef = useRef<HTMLDivElement>(null);
+  const rules = useVideoRules(
+    camera.id,
+    rulesAvailable && showRules && !videoMode,
+    imageRef,
+  );
   const [imageSize, setImageSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
     const element = imageRef.current;
@@ -355,6 +369,13 @@ function CameraView({
               width={frame.width}
               height={frame.height}
             />
+            {rulesAvailable && showRules && (
+              <VideoRules
+                zones={rules.zones}
+                frame={frame}
+                imageScale={imageScale}
+              />
+            )}
             {showTrajectories &&
               !historical &&
               trajectories.map((trajectory) => (
@@ -491,6 +512,24 @@ function CameraView({
       </div>
       {recording && controls}
       <div className="camera-overlay-controls">
+        {rulesAvailable && (
+          <label
+            title={
+              videoMode
+                ? "Switch to tracked frames to show rules."
+                : "Show this camera’s enabled regions and crossing lines."
+            }
+          >
+            <input
+              type="checkbox"
+              aria-label={`Show rules for ${camera.id}`}
+              checked={showRules}
+              disabled={videoMode}
+              onChange={onToggleRules}
+            />
+            Rules
+          </label>
+        )}
         <label
           title={
             videoMode
@@ -512,7 +551,42 @@ function CameraView({
         {showTrajectories && !videoMode && !historical && trajectoryStatus && (
           <span role="status">{trajectoryStatus}</span>
         )}
+        {rulesAvailable && (
+          <button className="camera-rules-edit" onClick={editRules}>
+            Edit rules
+          </button>
+        )}
       </div>
+      {rulesAvailable && showRules && !videoMode && (
+        <div className="camera-rule-status">
+          {rules.status !== "ready" ? (
+            <span role="status">
+              {rules.status === "loading"
+                ? "Loading rules…"
+                : "Rules unavailable"}
+            </span>
+          ) : !rules.zones.length ? (
+            <span>No enabled rules</span>
+          ) : recording || historical ? (
+            <>
+              <span>Current rules · preview on saved tracks</span>
+              <details>
+                <summary>About rule previews</summary>
+                <p>
+                  Counts show observed object centroids inside each region in
+                  this frame. Playback does not generate alerts.{" "}
+                  {recording
+                    ? "To evaluate new or changed rules, use Run again in Cameras."
+                    : "Changed rules apply to new camera observations."}{" "}
+                  Saved alerts are in Alerts.
+                </p>
+              </details>
+            </>
+          ) : (
+            <span>Inside counts use this frame</span>
+          )}
+        </div>
+      )}
       <footer>
         <span>
           {recording
@@ -563,6 +637,9 @@ function CameraView({
 }
 
 function App() {
+  const [hiddenRuleCameras, setHiddenRuleCameras] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [trajectoryCameras, setTrajectoryCameras] = useState<Set<string>>(
     () => new Set(),
   );
@@ -651,6 +728,15 @@ function App() {
             : groupScopeKey(scope, groups)
         }
         trajectoryCameras={trajectoryCameras}
+        hiddenRuleCameras={hiddenRuleCameras}
+        toggleRules={(cameraId) =>
+          setHiddenRuleCameras((previous) => {
+            const next = new Set(previous);
+            if (next.has(cameraId)) next.delete(cameraId);
+            else next.add(cameraId);
+            return next;
+          })
+        }
         toggleTrajectory={(cameraId) =>
           setTrajectoryCameras((previous) => {
             const next = new Set(previous);
@@ -718,6 +804,8 @@ function App() {
 }
 
 function ObservationWorkspace({
+  hiddenRuleCameras,
+  toggleRules,
   trajectoryCameras,
   toggleTrajectory,
   workspace,
@@ -741,6 +829,8 @@ function ObservationWorkspace({
   alertCountUnavailable,
   onAlertReviewed,
 }: {
+  hiddenRuleCameras: Set<string>;
+  toggleRules: (cameraId: string) => void;
   trajectoryCameras: Set<string>;
   toggleTrajectory: (cameraId: string) => void;
   workspace: WorkspaceName;
@@ -1595,6 +1685,13 @@ function ObservationWorkspace({
                             <CameraView
                               {...feed}
                               camera={camera}
+                              rulesAvailable={
+                                notificationStatus.enabled ||
+                                Boolean(notificationStatus.error)
+                              }
+                              showRules={!hiddenRuleCameras.has(camera.id)}
+                              onToggleRules={() => toggleRules(camera.id)}
+                              editRules={() => configureAnalytics(camera.id)}
                               selected={selection}
                               choose={choose}
                               requestedAt={

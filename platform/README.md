@@ -81,7 +81,7 @@ saved in PostgreSQL; stop tracking before editing it. Both CLI images include
 the capture dependencies, and FFmpeg remains the default.
 Enable [recording uploads](../docs/integrations/kubernetes.md#upload-recorded-image-sequences)
 to import image sequences or a complete MOT dataset folder. **Process recording**
-saves every frame's tracking results in PostgreSQL. **Live view** plays the saved
+saves every frame's tracking results in PostgreSQL. **Recordings** plays the saved
 results with overlays, seeking, frame stepping and speed controls, even after the
 worker stops. Progress bars show saved frames, with measured processing throughput
 and estimated remaining time. Processing runs as fast as available resources allow;
@@ -125,7 +125,14 @@ and use **Rules** to create rules or reuse another camera's settings, with a
 separate drawing and independent edits for each camera. Region
 counting tracks occupancy without alerts; dwell, entry/exit, directional crossing
 and occupancy rules create alerts with retained trigger evidence in **Alerts**.
-Its navigation badge counts retained alerts needing review across all configured
+Each tracked video shows its enabled regions and crossing lines; use the per-video
+**Rules** toggle to hide them or **Edit rules** to configure that camera. Region
+labels count observed object centroids inside the displayed frame. Saved playback
+previews the camera's current rules on saved tracks; it does not recreate historical
+rule state or generate alerts. Set up rules before processing a recording, or use
+**Run again** in **Cameras** to evaluate new or changed rules. Alert evidence retains
+the rule revision and geometry that triggered it.
+The Alerts navigation badge counts retained alerts needing review across all configured
 cameras and refreshes every five seconds (99+ for larger counts; hover for the
 exact total). Choose a camera,
 rule type and review status to filter its inbox. Live region counts, queue dwell
