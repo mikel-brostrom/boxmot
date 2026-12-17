@@ -27,12 +27,16 @@ test("camera registration and independent groups persist through the real gatewa
     page.getByRole("region", { name: "Registered cameras" }),
   ).toContainText("No cameras registered");
   await page
+    .getByRole("button", { name: "Register camera", exact: true })
+    .click();
+  await page
     .getByLabel("Camera ID", { exact: true })
     .fill("fixture-reg-camera");
   await page.getByLabel("Display name").fill("Registry check");
   await page.getByLabel("Location", { exact: true }).fill("Test floor");
   await page.getByLabel("Stream Secret name").fill("fixture-streams");
   await page.getByLabel("Stream Secret key").fill("CAMERA_URL");
+  await page.getByText("Advanced capture settings", { exact: true }).click();
   await expect(page.getByLabel("Capture backend", { exact: true })).toHaveValue(
     "ffmpeg",
   );

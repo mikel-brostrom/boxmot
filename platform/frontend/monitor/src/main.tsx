@@ -52,6 +52,7 @@ import { CameraFeed } from "./CameraFeed";
 import { recordingTime } from "./recordingPlayback";
 import { retainFrame } from "./live";
 import { trackColor } from "./trackColors";
+import type { TrackTrajectory } from "./trajectories";
 import { AssociationStatus, GlobalIdentity } from "./Association";
 import {
   associationInScope,
@@ -231,6 +232,10 @@ function CameraView({
   trackingFps,
   statusText,
   emptyText,
+  trajectories = [],
+  trajectoryStatus,
+  showTrajectories,
+  onToggleTrajectories,
 }: {
   camera: Camera;
   frame: Frame | null;
@@ -247,6 +252,10 @@ function CameraView({
   trackingFps: number | null;
   statusText?: string;
   emptyText?: string;
+  trajectories?: TrackTrajectory[];
+  trajectoryStatus?: string;
+  showTrajectories: boolean;
+  onToggleTrajectories: () => void;
 }) {
   const imageRef = useRef<HTMLDivElement>(null);
   const [imageSize, setImageSize] = useState({ width: 0, height: 0 });
@@ -325,7 +334,7 @@ function CameraView({
           <Icon name={enlarged ? "grid" : "expand"} size={17} />
         </button>
       </header>
-      {controls}
+      {!recording && controls}
       <div className="camera-image" ref={imageRef}>
         {videoMode ? (
           video || (
@@ -346,6 +355,28 @@ function CameraView({
               width={frame.width}
               height={frame.height}
             />
+            {showTrajectories &&
+              !historical &&
+              trajectories.map((trajectory) => (
+                <g
+                  key={trajectory.trackId}
+                  className="track-trajectory"
+                  aria-label={`Trajectory for track ${trajectory.trackId}`}
+                  style={{ color: trackColor(trajectory.trackId) }}
+                >
+                  <polyline
+                    points={trajectory.points
+                      .map((point) => point.join(","))
+                      .join(" ")}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <circle
+                    cx={trajectory.points[trajectory.points.length - 1][0]}
+                    cy={trajectory.points[trajectory.points.length - 1][1]}
+                    r={2.5 / imageScale}
+                  />
+                </g>
+              ))}
             {frame.tracks.map((track) => {
               const active =
                 selected &&
@@ -458,6 +489,30 @@ function CameraView({
           </span>
         )}
       </div>
+      {recording && controls}
+      <div className="camera-overlay-controls">
+        <label
+          title={
+            videoMode
+              ? "Switch to tracked frames to show trajectories."
+              : historical
+                ? "Trajectories are available in live tracked frames and saved recording results."
+                : "Show the last 50 centroid positions for each visible track."
+          }
+        >
+          <input
+            type="checkbox"
+            aria-label={`Show trajectories for ${camera.id}`}
+            checked={showTrajectories}
+            disabled={videoMode || historical}
+            onChange={onToggleTrajectories}
+          />
+          Trajectories
+        </label>
+        {showTrajectories && !videoMode && !historical && trajectoryStatus && (
+          <span role="status">{trajectoryStatus}</span>
+        )}
+      </div>
       <footer>
         <span>
           {recording
@@ -508,6 +563,9 @@ function CameraView({
 }
 
 function App() {
+  const [trajectoryCameras, setTrajectoryCameras] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [workspace, updateWorkspace] = useState<WorkspaceName>(() =>
     workspaceFromHash(window.location.hash),
   );
@@ -533,6 +591,10 @@ function App() {
   const [retry, setRetry] = useState(0);
   const [focusAnalytics, setFocusAnalytics] = useState<AnalyticsFocus>();
   const [focusIncident, setFocusIncident] = useState<IncidentFocus>();
+  const [recordingFocus, setRecordingFocus] = useState<{
+    cameraId: string;
+    requestId: number;
+  }>();
   const [confirmation, setConfirmation] = useState<RegionConfirmation | null>(
     null,
   );
@@ -588,6 +650,15 @@ function App() {
             ? "management"
             : groupScopeKey(scope, groups)
         }
+        trajectoryCameras={trajectoryCameras}
+        toggleTrajectory={(cameraId) =>
+          setTrajectoryCameras((previous) => {
+            const next = new Set(previous);
+            if (next.has(cameraId)) next.delete(cameraId);
+            else next.add(cameraId);
+            return next;
+          })
+        }
         workspace={workspace}
         setWorkspace={setWorkspace}
         scope={scope}
@@ -598,6 +669,12 @@ function App() {
         retryGroups={() => setRetry((value) => value + 1)}
         focusIncident={focusIncident}
         focusAnalytics={focusAnalytics}
+        recordingFocus={recordingFocus}
+        playRecording={(cameraId) => {
+          setRecordingFocus({ cameraId, requestId: Date.now() });
+          setScope("all");
+          setWorkspace("recordings");
+        }}
         configureAnalytics={(cameraId) => {
           setFocusAnalytics({ cameraId, requestId: Date.now() });
           setWorkspace("analytics");
@@ -612,7 +689,11 @@ function App() {
       />
       <Notifications
         scope={
-          workspace === "monitor" || workspace === "investigate" ? scope : "all"
+          workspace === "monitor" ||
+          workspace === "recordings" ||
+          workspace === "investigate"
+            ? scope
+            : "all"
         }
         groups={groups}
         groupsLoaded={groupsLoaded}
@@ -637,6 +718,8 @@ function App() {
 }
 
 function ObservationWorkspace({
+  trajectoryCameras,
+  toggleTrajectory,
   workspace,
   setWorkspace,
   scope,
@@ -647,6 +730,8 @@ function ObservationWorkspace({
   retryGroups,
   focusIncident,
   focusAnalytics,
+  recordingFocus,
+  playRecording,
   configureAnalytics,
   onRegionSaved,
   onEnableSound,
@@ -656,6 +741,8 @@ function ObservationWorkspace({
   alertCountUnavailable,
   onAlertReviewed,
 }: {
+  trajectoryCameras: Set<string>;
+  toggleTrajectory: (cameraId: string) => void;
   workspace: WorkspaceName;
   setWorkspace: (workspace: WorkspaceName) => void;
   scope: string;
@@ -666,6 +753,8 @@ function ObservationWorkspace({
   retryGroups: () => void;
   focusIncident?: IncidentFocus;
   focusAnalytics?: AnalyticsFocus;
+  recordingFocus?: { cameraId: string; requestId: number };
+  playRecording: (cameraId: string) => void;
   configureAnalytics: (cameraId: string) => void;
   onRegionSaved: (message: RegionConfirmation) => void;
   onEnableSound: () => Promise<boolean>;
@@ -751,11 +840,27 @@ function ObservationWorkspace({
   );
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const group = selectedGroup(scope, groups);
-  const scopedCameras = camerasInScope(cameras, groups, scope);
+  const scopedCameras = camerasInScope(cameras, groups, scope).filter(
+    (camera) =>
+      workspace === "recordings"
+        ? camera.source_type === "recording"
+        : workspace === "monitor"
+          ? camera.source_type !== "recording"
+          : true,
+  );
   const scopedIds = new Set(scopedCameras.map((camera) => camera.id));
   const missingGroup = scope.startsWith("group:") && !group;
   const hasUngrouped =
     groupsLoaded && camerasInScope(cameras, groups, "ungrouped").length > 0;
+  useEffect(() => {
+    setExpanded(
+      workspace === "recordings" ? (recordingFocus?.cameraId ?? null) : null,
+    );
+    setSelection(null);
+    setPicked(null);
+    setAt(null);
+    setPlaying(false);
+  }, [workspace, recordingFocus]);
   useEffect(
     () => () => {
       selectionVersion.current++;
@@ -1113,11 +1218,14 @@ function ObservationWorkspace({
     (camera) => camera.source_type !== "recording",
   );
   const recordingsOnly =
-    scopedCameras.length > 0 && networkCameras.length === 0;
+    workspace === "recordings" ||
+    (scopedCameras.length > 0 && networkCameras.length === 0);
   const liveCount = networkCameras.filter(
     (camera) => camera.status === "live",
   ).length;
-  const visibleCameras = expanded
+  const expandedCamera = expanded && scopedIds.has(expanded);
+  const viewing = workspace === "monitor" || workspace === "recordings";
+  const visibleCameras = expandedCamera
     ? scopedCameras.filter((c) => c.id === expanded)
     : scopedCameras;
 
@@ -1152,7 +1260,7 @@ function ObservationWorkspace({
                 </p>
                 <p className="notification-scope">
                   Notifications:{" "}
-                  {workspace === "monitor" || workspace === "investigate"
+                  {viewing || workspace === "investigate"
                     ? scope === "all"
                       ? "all cameras"
                       : group?.name || "current camera group"
@@ -1207,13 +1315,7 @@ function ObservationWorkspace({
             groups={groups}
             refreshGroups={retryGroups}
             configureAnalytics={configureAnalytics}
-            playRecording={(id) => {
-              setScope("all");
-              setExpanded(id);
-              setAt(null);
-              setPlaying(false);
-              setWorkspace("monitor");
-            }}
+            playRecording={playRecording}
             calibrate={(id) => {
               setScope(groupScope(id));
               setWorkspace("calibration");
@@ -1455,11 +1557,13 @@ function ObservationWorkspace({
                     )}
                   </form>
                 )}
-                {workspace === "monitor" && (
+                {viewing && (
                   <>
                     <div className="section-heading camera-heading">
                       <h2>
-                        Camera views{" "}
+                        {workspace === "recordings"
+                          ? "Saved recordings"
+                          : "Camera views"}{" "}
                         <span className="count">{scopedCameras.length}</span>
                       </h2>
                       <span>
@@ -1474,7 +1578,7 @@ function ObservationWorkspace({
                       </span>
                     </div>
                     <div
-                      className={`camera-grid ${expanded || scopedCameras.length === 1 ? "single" : ""}`}
+                      className={`camera-grid ${expandedCamera || scopedCameras.length === 1 ? "single" : ""}`}
                     >
                       {visibleCameras.map((camera) => (
                         <CameraFeed
@@ -1482,6 +1586,10 @@ function ObservationWorkspace({
                           camera={camera}
                           at={at}
                           onSnapshot={onSnapshot}
+                          showTrajectories={trajectoryCameras.has(camera.id)}
+                          onToggleTrajectories={() =>
+                            toggleTrajectory(camera.id)
+                          }
                         >
                           {(feed) => (
                             <CameraView
@@ -1508,16 +1616,20 @@ function ObservationWorkspace({
                           <h2>
                             {loading
                               ? "Connecting to your cameras"
-                              : scope === "all"
-                                ? "No cameras available"
-                                : "No cameras in this group"}
+                              : workspace === "recordings"
+                                ? "No recordings in this view"
+                                : scope === "all"
+                                  ? "No cameras available"
+                                  : "No cameras in this group"}
                           </h2>
                           <p>
                             {loading
                               ? "Reading the deployment’s camera services."
-                              : scope === "all"
-                                ? "Check that the monitor can reach the configured workers."
-                                : "Choose another group or All cameras to continue."}
+                              : workspace === "recordings"
+                                ? "Load a folder in Cameras, then process it to view saved tracking results."
+                                : scope === "all"
+                                  ? "Check that the monitor can reach the configured workers."
+                                  : "Choose another group or All cameras to continue."}
                           </p>
                         </div>
                       )}
@@ -1527,13 +1639,11 @@ function ObservationWorkspace({
                 <section className="object-section">
                   <div className="section-heading">
                     <h2>
-                      {workspace === "monitor"
-                        ? "Objects in view"
-                        : "Matching tracks"}{" "}
+                      {viewing ? "Objects in view" : "Matching tracks"}{" "}
                       <span className="count">{rows.length}</span>
                     </h2>
                     <span>
-                      {workspace === "monitor"
+                      {viewing
                         ? "Select a row to inspect"
                         : "One matching observation per camera track"}
                     </span>
@@ -1563,7 +1673,7 @@ function ObservationWorkspace({
                                 <button
                                   className="object-button"
                                   onClick={() =>
-                                    workspace === "monitor" && frame
+                                    viewing && frame
                                       ? choose(frame, row)
                                       : jump(row)
                                   }
@@ -1629,10 +1739,7 @@ function ObservationWorkspace({
                   </div>
                   {!rows.length && (
                     <div className="table-empty">
-                      <Icon
-                        name={workspace === "monitor" ? "target" : "search"}
-                        size={26}
-                      />
+                      <Icon name={viewing ? "target" : "search"} size={26} />
                       <strong>
                         {workspace === "investigate"
                           ? searched

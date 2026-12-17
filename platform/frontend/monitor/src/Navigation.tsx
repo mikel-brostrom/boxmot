@@ -8,6 +8,11 @@ export const pages = {
     description:
       "Watch your cameras. Select an object to see its details and history.",
   },
+  recordings: {
+    path: "recordings",
+    label: "Recordings",
+    description: "Play uploaded recordings with their saved tracking results.",
+  },
   incidents: {
     path: "incidents",
     label: "Alerts",
@@ -166,6 +171,7 @@ export function Navigation({
           >
             <p id="workspace-heading">Workspace</p>
             {item("monitor")}
+            {item("recordings")}
             {item("incidents")}
             <span id="alert-count-description" className="visually-hidden">
               {alertCountDescription}

@@ -10,9 +10,13 @@ export async function openWorkspace(page: Page, name: string) {
   await link.click();
 }
 
-/** Existing camera connection fields are secondary to day-to-day controls. */
+/** Edit the selected camera, including its optional capture configuration. */
 export async function openConnectionSettings(page: Page) {
-  const connection = page.getByText("Connection settings", { exact: true });
-  if ((await connection.locator("..").getAttribute("open")) === null)
-    await connection.click();
+  if (!(await page.getByRole("form", { name: "Camera settings" }).isVisible()))
+    await page
+      .getByRole("button", { name: "Edit connection", exact: true })
+      .click();
+  const advanced = page.getByText("Advanced capture settings", { exact: true });
+  if ((await advanced.locator("..").getAttribute("open")) === null)
+    await advanced.click();
 }

@@ -571,6 +571,42 @@ main {
   cursor: pointer;
   stroke: currentColor;
 }
+.track-trajectory {
+  pointer-events: none;
+}
+.track-trajectory polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.75;
+}
+.track-trajectory circle {
+  fill: currentColor;
+  stroke: none;
+}
+.camera-overlay-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 13px 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.camera-overlay-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.camera-overlay-controls input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
 .track-box polygon {
   fill: currentColor;
   fill-opacity: 0;
@@ -2526,7 +2562,7 @@ td {
 }
 
 .recording-player {
-  padding: 12px 14px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--line);
 }
 .recording-run-heading,
@@ -2582,6 +2618,45 @@ td {
 .recording-run-settings {
   margin-top: 8px;
   font-size: 12px;
+}
+.recording-details {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.recording-details > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.recording-details[open] > summary {
+  margin-bottom: 12px;
+}
+.camera-detail-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.camera-detail-heading h2,
+.camera-detail-heading h3 {
+  margin: 0 0 4px;
+}
+.camera-connection-summary {
+  margin-top: 18px;
+}
+.camera-connection-summary dd {
+  overflow-wrap: anywhere;
+}
+.camera-advanced-settings {
+  margin-top: 16px;
+}
+.camera-advanced-settings > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.camera-advanced-settings[open] > summary {
+  margin-bottom: 12px;
 }
 .recording-run-settings pre {
   white-space: pre-wrap;

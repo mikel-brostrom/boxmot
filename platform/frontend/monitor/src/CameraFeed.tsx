@@ -3,6 +3,8 @@ import { apiFetch } from "./auth.ts";
 import type { Camera, Frame } from "./domain";
 import { RecordingPlayer } from "./RecordingPlayer";
 import { connectWhep, fetchLiveFrame, releaseFrame } from "./live";
+import { TrajectoryHistory } from "./trajectories";
+import type { TrackTrajectory } from "./trajectories";
 
 export type FeedState = {
   frame: Frame | null;
@@ -14,6 +16,8 @@ export type FeedState = {
   trackingFps: number | null;
   statusText?: string;
   emptyText?: string;
+  trajectories?: TrackTrajectory[];
+  trajectoryStatus?: string;
 };
 
 function LiveVideo({ endpoint }: { endpoint: string }) {
@@ -93,10 +97,12 @@ function NetworkCameraFeed({
   camera,
   at,
   onSnapshot,
+  showTrajectories,
   children,
 }: {
   camera: Camera;
   at: number | null;
+  showTrajectories: boolean;
   onSnapshot: (
     id: string,
     frame: Frame | null,
@@ -124,6 +130,20 @@ function NetworkCameraFeed({
   );
   const fps = Math.max(0.1, Math.min(30, camera.live?.fps || 1));
   const maxAge = Math.max(0.1, camera.live?.max_age_s || 5);
+  const history = useRef(new TrajectoryHistory());
+  const [trajectories, setTrajectories] = useState<TrackTrajectory[]>([]);
+  const frameRef = useRef(frame);
+  frameRef.current = frame;
+  const trajectoryEnabled = showTrajectories && at === null && !useVideo;
+  const trajectoryEnabledRef = useRef(trajectoryEnabled);
+  trajectoryEnabledRef.current = trajectoryEnabled;
+
+  useEffect(() => {
+    history.current.clear();
+    setTrajectories(
+      trajectoryEnabled ? history.current.push(frameRef.current) : [],
+    );
+  }, [trajectoryEnabled]);
 
   useEffect(() => {
     const time = performance.now();
@@ -178,6 +198,11 @@ function NetworkCameraFeed({
     let lastSnapshot = -Infinity;
     const publish = (next: Frame | null, force = false) => {
       if (next?.live_blob) urls.current.add(next.image);
+      if (trajectoryEnabledRef.current) {
+        setTrajectories(history.current.push(next, Math.max(5, 3 / fps)));
+      } else if (!next) {
+        history.current.clear();
+      }
       setFrameAt(at);
       setFrame(next);
       if (force || performance.now() - lastSnapshot >= 1000) {
@@ -191,6 +216,8 @@ function NetworkCameraFeed({
       // itself clears, and the inspector explicitly marks this snapshot paused.
       snapshot.current(camera.id, frame, at, true);
       setFrame(null);
+      history.current.clear();
+      setTrajectories([]);
       return;
     }
     publish(null, true);
@@ -266,6 +293,7 @@ function NetworkCameraFeed({
     <div ref={element} className="camera-feed">
       {children({
         frame: frameAt === at ? frame : null,
+        trajectories: trajectoryEnabled ? trajectories : [],
         trackingFps,
         failed,
         paused: !active,
@@ -300,12 +328,36 @@ function NetworkCameraFeed({
 }
 
 /** Recorded sources use saved results, while network cameras retain live polling. */
-export function CameraFeed(props: Parameters<typeof NetworkCameraFeed>[0]) {
+export function CameraFeed(
+  props: Omit<
+    Parameters<typeof NetworkCameraFeed>[0],
+    "showTrajectories" | "children"
+  > & {
+    showTrajectories: boolean;
+    onToggleTrajectories: () => void;
+    children: (
+      state: FeedState & {
+        showTrajectories: boolean;
+        onToggleTrajectories: () => void;
+      },
+    ) => React.ReactNode;
+  },
+) {
+  const render = (state: FeedState) =>
+    props.children({
+      ...state,
+      showTrajectories: props.showTrajectories,
+      onToggleTrajectories: props.onToggleTrajectories,
+    });
   return props.camera.source_type === "recording" ? (
-    <RecordingPlayer camera={props.camera} onSnapshot={props.onSnapshot}>
-      {props.children}
+    <RecordingPlayer
+      camera={props.camera}
+      onSnapshot={props.onSnapshot}
+      showTrajectories={props.showTrajectories}
+    >
+      {render}
     </RecordingPlayer>
   ) : (
-    <NetworkCameraFeed {...props} />
+    <NetworkCameraFeed {...props}>{render}</NetworkCameraFeed>
   );
 }

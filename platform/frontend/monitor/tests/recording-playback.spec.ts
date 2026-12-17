@@ -30,7 +30,7 @@ async function fixture(
     imageDelay?: number;
     pageSize?: number;
     laterPageDelay?: number;
-    tracksForFrame?: (index: number) => Track[];
+    tracksForFrame?: (index: number, run: RecordingRun) => Track[];
   } = {},
 ) {
   const state = {
@@ -113,7 +113,7 @@ async function fixture(
             retained: false,
             image: `/api/recordings/${run.recording_id}/frames/${index}`,
             tracks:
-              options.tracksForFrame?.(index) ??
+              options.tracksForFrame?.(index, run) ??
               (index === 0
                 ? []
                 : [
@@ -166,20 +166,146 @@ async function fixture(
       return respond({ observations: [], truncated: false });
     return respond({ error: "Unexpected request" }, 404);
   });
-  await page.goto("/");
+  await page.goto("/#recordings");
   return state;
 }
 
 const card = (page: Page) =>
   page.getByRole("region", { name: "mot17-04", exact: true });
-const next = (page: Page) =>
-  page.getByRole("button", { name: "Next frame for mot17-04" });
+const openPlaybackDetails = async (page: Page) => {
+  const summary = card(page).getByText("Playback details", { exact: true });
+  if ((await summary.locator("..").getAttribute("open")) === null)
+    await summary.click();
+};
+const next = async (page: Page) => {
+  await openPlaybackDetails(page);
+  return page.getByRole("button", { name: "Next frame for mot17-04" });
+};
 const seek = async (page: Page, index: number) => {
   const range = page.getByRole("slider", {
     name: "Recording frame for mot17-04",
   });
   await range.fill(String(index));
 };
+
+test("recording trajectories reconstruct bounded saved history across seeks, toggles and run changes", async ({
+  page,
+}) => {
+  const state = await fixture(
+    page,
+    [
+      baseRun,
+      {
+        ...baseRun,
+        id: "run-old",
+        recording_id: "recording-old",
+        created_at: "2026-12-11T12:00:00Z",
+      },
+    ],
+    {
+      tracksForFrame(index, run) {
+        const shift = index + (run.id === "run-old" ? 200 : 0);
+        const tracks: Track[] = [
+          {
+            track_id: 0,
+            class_id: 0,
+            class_name: "Person",
+            geometry_mode: "aabb",
+            geometry: [10 + shift, 20, 30 + shift, 60],
+            score: 0.9,
+            attributes: null,
+          },
+        ];
+        if (index !== 100)
+          tracks.push({
+            track_id: 1,
+            class_id: 0,
+            class_name: "Person",
+            geometry_mode: "obb",
+            geometry: [100 + shift, 120, 40, 60, 0.4],
+            score: 0.9,
+            attributes: null,
+          });
+        return tracks;
+      },
+    },
+  );
+  const toggle = page.getByRole("checkbox", {
+    name: "Show trajectories for mot17-04",
+    exact: true,
+  });
+  const trajectory = (id: number) =>
+    card(page).locator(
+      `.track-trajectory[aria-label="Trajectory for track ${id}"]`,
+    );
+  const points = async (id: number) =>
+    (await trajectory(id).locator("polyline").getAttribute("points"))!
+      .split(" ")
+      .map((point) => point.split(",").map(Number));
+  await expect(toggle).not.toBeChecked();
+  await expect(card(page).locator(".track-trajectory")).toHaveCount(0);
+  await toggle.check();
+  await expect.poll(() => points(0)).toEqual([[20, 40]]);
+  await expect.poll(() => points(1)).toEqual([[100, 120]]);
+  const imageRequests = state.images.length;
+  await seek(page, 125);
+  await expect(
+    card(page).getByRole("group", {
+      name: "Tracked objects in frame 126",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect
+    .poll(() => points(0))
+    .toEqual(Array.from({ length: 50 }, (_, offset) => [96 + offset, 40]));
+  // The missing OBB on frame 100 breaks its path instead of bridging the gap.
+  await expect
+    .poll(() => points(1))
+    .toEqual(Array.from({ length: 25 }, (_, offset) => [201 + offset, 120]));
+  await expect(trajectory(0)).toHaveCSS("pointer-events", "none");
+  await expect(trajectory(0).locator("polyline")).toHaveCSS(
+    "stroke",
+    "rgb(242, 60, 60)",
+  );
+  await expect(trajectory(1).locator("polyline")).toHaveCSS(
+    "stroke",
+    "rgb(60, 113, 242)",
+  );
+  await expect(trajectory(0).locator("circle")).toHaveAttribute("cx", "145");
+  await expect(trajectory(0).locator("circle")).toHaveAttribute("cy", "40");
+  await expect(trajectory(0).locator("circle")).toHaveCSS(
+    "fill",
+    "rgb(242, 60, 60)",
+  );
+  expect(state.images.slice(imageRequests).every((index) => index >= 125)).toBe(
+    true,
+  );
+
+  await seek(page, 10);
+  await expect
+    .poll(() => points(0))
+    .toEqual(Array.from({ length: 11 }, (_, index) => [20 + index, 40]));
+  await expect
+    .poll(() => points(1))
+    .toEqual(Array.from({ length: 11 }, (_, index) => [100 + index, 120]));
+  await toggle.uncheck();
+  await expect(card(page).locator(".track-trajectory")).toHaveCount(0);
+  const beforeToggle = state.images.length;
+  await toggle.check();
+  await expect
+    .poll(() => points(0))
+    .toEqual(Array.from({ length: 11 }, (_, index) => [20 + index, 40]));
+  expect(state.images.length).toBe(beforeToggle);
+
+  await openPlaybackDetails(page);
+  await page.getByLabel("Result run for mot17-04").selectOption("run-old");
+  await expect(toggle).toBeChecked();
+  await expect.poll(() => points(0)).toEqual([[220, 40]]);
+  await expect.poll(() => points(1)).toEqual([[300, 120]]);
+  await expect(card(page)).not.toContainText("Loading trajectories…");
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
 
 test("track colors follow identity across frames and seeks, including OBB and interaction states", async ({
   page,
@@ -397,11 +523,11 @@ test("completed recording plays offline with exact empty, AABB and OBB frames wi
   await expect(page.getByText("Shared timeline", { exact: true })).toHaveCount(
     0,
   );
-  await next(page).click();
+  await (await next(page)).click();
   await expect(
     card(page).getByRole("button", { name: "Select Person track 1" }),
   ).toBeVisible();
-  await next(page).click();
+  await (await next(page)).click();
   await expect(
     card(page).getByRole("button", { name: "Select Person track 2" }),
   ).toBeVisible();
@@ -473,14 +599,14 @@ test("seeking loads bounded result pages and selecting a run resets to its first
   await expect(
     card(page).getByRole("button", { name: "Select Person track 241" }),
   ).toBeVisible();
-  await expect(next(page)).toBeDisabled();
+  await expect(await next(page)).toBeDisabled();
   expect(state.pages.every((page) => page.limit <= 120)).toBe(true);
   expect(state.images.length).toBeLessThan(8);
   await page.getByLabel("Result run for mot17-04").selectOption("run-old");
   await expect(
     card(page).getByRole("group", { name: "Tracked objects in frame 1" }),
   ).toBeVisible();
-  await next(page).click();
+  await (await next(page)).click();
   await expect(
     card(page).getByRole("button", { name: "Select Person track 99" }),
   ).toBeVisible();
@@ -512,14 +638,14 @@ test("a processing run gains saved frames and enables playback", async ({
   await expect(
     card(page).getByRole("group", { name: "Tracked objects in frame 1" }),
   ).toBeVisible({ timeout: 6000 });
-  await next(page).click();
+  await (await next(page)).click();
   await expect(
     card(page).getByRole("button", { name: "Select Person track 1" }),
   ).toBeVisible();
-  await expect(next(page)).toBeDisabled();
+  await expect(await next(page)).toBeDisabled();
   state.runs[0] = { ...baseRun, state: "processing", processed_frames: 4 };
-  await expect(next(page)).toBeEnabled({ timeout: 6000 });
-  await next(page).click();
+  await expect(await next(page)).toBeEnabled({ timeout: 6000 });
+  await (await next(page)).click();
   await expect(
     card(page).getByRole("button", { name: "Select Person track 2" }),
   ).toBeVisible();
@@ -599,7 +725,7 @@ test("server byte-limited metadata pages remain seekable", async ({ page }) => {
     card(page).getByRole("button", { name: "Select Person track 25" }),
   ).toBeVisible();
   expect(state.pages.some((page) => page.start === 25)).toBe(true);
-  await next(page).click();
+  await (await next(page)).click();
   await expect(
     card(page).getByRole("button", { name: "Select Person track 26" }),
   ).toBeVisible();
@@ -621,7 +747,7 @@ test("a newly processing run does not replace the results currently selected", a
   await expect(page.getByLabel("Result run for mot17-04")).toHaveValue(
     "run-old",
   );
-  await next(page).click();
+  await (await next(page)).click();
   await expect(
     card(page).getByRole("button", { name: "Select Person track 99" }),
   ).toBeVisible();

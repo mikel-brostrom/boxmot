@@ -669,7 +669,8 @@ The left navigation separates daily work from configuration:
 
 | Group | Page | Use it to |
 | --- | --- | --- |
-| Workspace | Live view | Watch cameras and inspect tracked objects. |
+| Workspace | Live view | Watch camera feeds and inspect tracked objects. |
+| Workspace | Recordings | Play uploaded sequences with saved tracking overlays. |
 | Workspace | Alerts | Review alerts, inspect evidence and mark alerts as reviewed. |
 | Workspace | Search | Find retained observations by time, camera or attributes. |
 | Setup | Cameras | Connect feeds, start tracking and organize camera groups. |
@@ -677,11 +678,19 @@ The left navigation separates daily work from configuration:
 | Advanced | Calibration | Align overlapping cameras for shared object identities. |
 
 Start in **Cameras**, enable tracking, then choose **Set up rules** for that
-camera. Use **Live view** for monitoring and **Alerts** for review. Calibration
+camera. Select a camera to see its connection and tracking status; choose
+**Edit connection** to change it, then save or cancel. Capture backends are under
+**Advanced capture settings**. Recordings show their saved source instead of
+stream connection fields. Use **Live view** for monitoring, **Recordings** for
+playback and **Alerts** for review. Calibration
 is optional for rules that run on a single camera.
 
 **Live view** shows a camera grid, selectable tracking boxes, an object list and
-one shared inspector. **Search** searches retained observations by camera,
+one shared inspector. Camera feeds stay here even when disconnected. Uploaded
+sequences appear under **Recordings**, with Play, speed and a seek timeline
+below each video. **Playback details** contains frame stepping, result-run
+selection and run settings. Processing progress appears while a run is active.
+**Search** searches retained observations by camera,
 time, class ID, keywords, or an attribute key/value. Both retain the selected
 camera/session/generation/track identity. Equal track IDs across cameras or
 sessions do not identify the same object. Optional [cross-camera association](#cross-camera-association)
@@ -690,15 +699,24 @@ inspector; the selected local identity remains explicit.
 
 Tracking boxes and labels use a stable color per local track ID, matching the
 Python video renderer. Saved playback and alert evidence use the same colors.
-Live view labels scale with the box size and stay between 10 and 14 screen
+Video labels scale with the box size and stay between 10 and 14 screen
 pixels when you resize or enlarge a camera, keeping small objects readable.
 Selection adds a thicker outline; keyboard focus also adds a dashed outline.
 Colors repeat for the same ID across cameras and sessions, so use the full
 identity when comparing objects.
 
+Use **Trajectories** below a video to show recent movement for that camera.
+It is off by default. Trails connect up to 50 box-centroid positions in the
+track's color, with a dot at the current position. Only currently visible
+tracks are drawn. A missing object or a new tracking session starts a new trail.
+Saved recordings use the preceding result frames, including after a seek;
+live previews accumulate incoming observations while the view is active.
+Raw **Live video** and individual frames on the shared archive timeline do not
+provide trajectory overlays. Switch to tracked frames for live trajectories.
+
 Use **Camera group** to choose **All cameras**, a named group or **Ungrouped
 cameras** when available. Groups are the same saved camera sets used by the
-[Calibration workspace](#camera-calibration). The choice carries between Live view
+[Calibration workspace](#camera-calibration). The choice carries between Live view, Recordings
 and Search until you reload, limiting cameras, object history, search and
 linked sightings to that scope. Changing groups clears the selected object and
 search results so each area can be checked separately.
@@ -1049,7 +1067,7 @@ workspace is open. Each notification identifies the rule, camera and observed
 condition. **View alert** clears the notification and opens its camera and exact
 event in **Alerts**, where retained evidence, full details and **Mark as reviewed**
 are available. Evidence loads when you open the alert.
-Notifications follow the selected camera group in **Live view** and **Search**.
+Notifications follow the selected camera group in **Live view**, **Recordings** and **Search**.
 In **Rules**, **Alerts**, **Cameras** and **Calibration**, notifications
 cover all cameras and the dashboard labels that scope. Initial loading does not replay
 the existing inbox as alerts; polling and workspace navigation do not repeat
@@ -1266,12 +1284,12 @@ are separate from the existing retention budgets for generated evidence.
    and uses recording time for dwell. Each run saves its frame-by-frame tracks,
    media timestamps and processing settings in PostgreSQL, including frames
    with no detections. Source images stay on the recordings volume. Progress bars
-   in **Cameras** and **Live view** show saved frames against the sequence total.
+   in **Cameras** and, while processing, **Recordings** show saved frames against the sequence total.
    While processing, the detail view estimates throughput and remaining time from
    observed progress; the FPS in `seqinfo.ini` does not limit processing speed.
-5. Open **Live view** to play saved results with matching tracking overlays. Select
-   a run, play or pause, seek to a frame, step forward or backward, or change
-   playback speed. Playback works after processing finishes and with the camera
+5. Open **Recordings** to play saved results with matching tracking overlays.
+   Play or pause, seek to a frame, or change playback speed. Open **Playback
+   details** to select a run or step forward and backward. Playback works after processing finishes and with the camera
    stopped; it does not run inference again. A processing or interrupted run
    exposes the frames already saved.
 6. Select **Run again** to process from the first frame in a new tracking session.
@@ -1386,7 +1404,7 @@ receive only `builds/`. Network-camera workers receive neither.
    a reference to the published cached outputs.
 2. Add the imported sequences as cameras. Draw regions or lines in **Rules**,
    then select **Process recording**.
-3. Review progress in **Cameras** and play the saved overlays in **Live view**.
+3. Review progress in **Cameras** and play the saved overlays in **Recordings**.
    **Run again** creates another tracking run using the same cached perception.
 
 The build picker shows frame, detection and embedding counts, embedding dimensions,

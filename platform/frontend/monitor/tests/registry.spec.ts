@@ -8,13 +8,15 @@ type RecordCamera = {
   id: string;
   name: string;
   location: string;
-  source_secret: { name: string; key: string };
+  source_type?: "network" | "recording";
+  recording_id?: string | null;
+  source_secret: { name: string; key: string } | null;
   capture_backend: "ffmpeg" | "gstreamer";
   enabled: boolean;
   revision: number;
   status: { phase: string; message: string; observed_revision: number };
 };
-const north: RecordCamera = {
+const north = {
   id: "north-gate",
   name: "North entrance",
   location: "Ground floor",
@@ -27,7 +29,7 @@ const north: RecordCamera = {
     message: "Tracking is disabled.",
     observed_revision: 1,
   },
-};
+} satisfies RecordCamera;
 
 async function fixture(page: Page, enabled = true, calibration = false) {
   const state = {
@@ -64,6 +66,8 @@ async function fixture(page: Page, enabled = true, calibration = false) {
               "capture_backend",
               "enabled",
               "revision",
+              "source_type",
+              "recording_id",
             ].includes(key),
         )
       )
@@ -168,6 +172,7 @@ async function fixture(page: Page, enabled = true, calibration = false) {
     if (path === "/api/camera-groups") return respond({ groups: state.groups });
     if (path === "/api/association/status")
       return respond({ available: false, status: "disabled", groups: [] });
+    if (path.endsWith("/recording-runs")) return respond({ runs: [] });
     if (path.endsWith("/frame")) {
       const camera = state.cameras.find(
         (item) => item.id === path.split("/").at(-2),
@@ -235,11 +240,15 @@ test("register, verify and group a camera without calibration", async ({
   );
   finishInitialLoad();
   await expectOpenCameraManagement(page);
+  await page
+    .getByRole("button", { name: "Register camera", exact: true })
+    .click();
   await page.getByLabel("Camera ID", { exact: true }).fill(north.id);
   await page.getByLabel("Display name").fill(north.name);
   await page.getByLabel("Location", { exact: true }).fill(north.location);
   await page.getByLabel("Stream Secret name").fill(north.source_secret.name);
   await page.getByLabel("Stream Secret key").fill(north.source_secret.key);
+  await page.getByText("Advanced capture settings", { exact: true }).click();
   await expect(page.getByLabel("Capture backend", { exact: true })).toHaveValue(
     "ffmpeg",
   );
@@ -338,17 +347,21 @@ test("capture backend is saved per camera and changes require stopped tracking",
   await page.goto("/");
   await openWorkspace(page, "Cameras");
   await expectOpenCameraManagement(page);
+  await page
+    .getByRole("button", { name: "Register camera", exact: true })
+    .click();
   await page.getByLabel("Camera ID", { exact: true }).fill("south-gate");
   await page.getByLabel("Display name").fill("South entrance");
   await page.getByLabel("Stream Secret name").fill("camera-streams");
   await page.getByLabel("Stream Secret key").fill("SOUTH_GATE_URL");
+  await page.getByText("Advanced capture settings", { exact: true }).click();
   const selector = page.getByLabel("Capture backend", { exact: true });
   await selector.selectOption("gstreamer");
   await page.getByRole("button", { name: "Save camera", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("tracking disabled");
   expect(state.writes.at(-1)?.body.capture_backend).toBe("gstreamer");
-  const workload = page.getByRole("region", { name: "Camera workload" });
-  await expect(workload.locator("dd")).toHaveText("GStreamer");
+  const connection = page.getByRole("region", { name: "Camera details" });
+  await expect(connection).toContainText("GStreamer");
 
   await page.reload();
   await openWorkspace(page, "Cameras");
@@ -359,13 +372,15 @@ test("capture backend is saved per camera and changes require stopped tracking",
   await expect(selector).toHaveValue("ffmpeg");
   await cameras.getByRole("button", { name: /South entrance/ }).click();
   await expect(
-    page.getByText("Connection settings", { exact: true }),
+    page.getByRole("heading", { name: "Connection", exact: true }),
   ).toHaveCount(1);
   await openConnectionSettings(page);
   await expect(selector).toHaveValue("gstreamer");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await page
     .getByRole("button", { name: "Enable tracking", exact: true })
     .click();
+  await openConnectionSettings(page);
   await expect(selector).toBeDisabled();
   await expect(
     page.getByText("Stop tracking to change the capture backend.", {
@@ -373,9 +388,11 @@ test("capture backend is saved per camera and changes require stopped tracking",
     }),
   ).toBeVisible();
   expect(state.writes.at(-1)?.body.capture_backend).toBe("gstreamer");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await page
     .getByRole("button", { name: "Disable tracking", exact: true })
     .click();
+  await openConnectionSettings(page);
   await expect(selector).toBeEnabled();
   expect(state.writes.at(-1)?.body.capture_backend).toBe("gstreamer");
   await selector.selectOption("ffmpeg");
@@ -384,7 +401,8 @@ test("capture backend is saved per camera and changes require stopped tracking",
     .click();
   await expect(page.getByRole("status")).toContainText("Camera settings saved");
   expect(state.writes.at(-1)?.body.capture_backend).toBe("ffmpeg");
-  await expect(workload.locator("dd")).toHaveText("FFmpeg");
+  await expect(connection).toContainText("FFmpeg");
+  await openConnectionSettings(page);
   await page
     .getByRole("button", { name: "Reload camera settings", exact: true })
     .click();
@@ -453,6 +471,132 @@ test("stale camera edits require reload and management stays open after navigati
   await expect(page.getByLabel("Stream Secret name")).toHaveValue(
     north.source_secret.name,
   );
+});
+
+test("connection details belong to the selected camera and cancelled edits do not persist", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  state.cameras.push(structuredClone(north), {
+    ...structuredClone(north),
+    id: "south-gate",
+    name: "South entrance",
+    source_secret: { name: "other-streams", key: "SOUTH_URL" },
+    capture_backend: "gstreamer",
+  });
+  await page.goto("/");
+  await openWorkspace(page, "Cameras");
+  await expectOpenCameraManagement(page);
+  await expect(page.getByRole("form", { name: "Camera settings" })).toHaveCount(
+    0,
+  );
+  const cameras = page.getByRole("region", { name: "Registered cameras" });
+  await cameras.getByRole("button", { name: /North entrance/ }).click();
+  const details = page.getByRole("region", { name: "Camera details" });
+  await expect(
+    details.getByRole("heading", { name: "North entrance", exact: true }),
+  ).toBeVisible();
+  await expect(
+    details.getByRole("heading", { name: "Connection", exact: true }),
+  ).toBeVisible();
+  await expect(details).toContainText("NORTH_GATE_URL");
+  await expect(page.getByLabel("Stream Secret name")).toHaveCount(0);
+  await openConnectionSettings(page);
+  await page.getByLabel("Display name").fill("Discard this name");
+  await page.getByLabel("Stream Secret key").fill("DISCARD_URL");
+  await page
+    .getByLabel("Capture backend", { exact: true })
+    .selectOption("gstreamer");
+  await expect(
+    page.getByRole("button", { name: "Enable tracking", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(details).toContainText("NORTH_GATE_URL");
+  await expect(details).not.toContainText("Discard this name");
+  expect(state.writes).toEqual([]);
+  await openConnectionSettings(page);
+  await expect(page.getByLabel("Display name")).toHaveValue(north.name);
+  await expect(page.getByLabel("Capture backend", { exact: true })).toHaveValue(
+    "ffmpeg",
+  );
+  await cameras.getByRole("button", { name: /South entrance/ }).click();
+  await expect(page.getByRole("form", { name: "Camera settings" })).toHaveCount(
+    0,
+  );
+  await expect(details).toContainText("other-streams");
+  await expect(details).not.toContainText("NORTH_GATE_URL");
+  await openConnectionSettings(page);
+  await page.getByLabel("Stream Secret key").fill("SOUTH_UPDATED_URL");
+  await page
+    .getByRole("button", { name: "Save camera settings", exact: true })
+    .click();
+  await expect(details).toContainText("SOUTH_UPDATED_URL");
+  await expect(page.getByRole("form", { name: "Camera settings" })).toHaveCount(
+    0,
+  );
+  expect(state.writes).toHaveLength(1);
+  expect(state.writes[0].path).toBe("/api/registry/cameras/south-gate");
+  expect(state.writes[0].body).toMatchObject({
+    revision: 1,
+    capture_backend: "gstreamer",
+  });
+
+  await page
+    .getByRole("button", { name: "Register camera", exact: true })
+    .click();
+  await page.getByLabel("Camera ID", { exact: true }).fill("unused-camera");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("form", { name: "Camera settings" })).toHaveCount(
+    0,
+  );
+  expect(state.writes).toHaveLength(1);
+});
+
+test("recording details omit network connection fields and preserve the saved source", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  state.cameras.push({
+    ...structuredClone(north),
+    id: "mot17-02",
+    name: "MOT17-02",
+    source_type: "recording",
+    recording_id: "saved-sequence-id",
+    source_secret: null,
+  });
+  await page.goto("/");
+  await openWorkspace(page, "Cameras");
+  await page
+    .getByRole("region", { name: "Registered cameras" })
+    .getByRole("button", { name: /MOT17-02/ })
+    .click();
+  const details = page.getByRole("region", { name: "Camera details" });
+  await expect(details).toContainText("Image sequence");
+  await expect(
+    details.getByRole("heading", { name: "Connection", exact: true }),
+  ).toHaveCount(0);
+  await details
+    .getByRole("button", { name: "Edit details", exact: true })
+    .click();
+  await expect(page.getByLabel("Stream Secret name")).toHaveCount(0);
+  await expect(page.getByLabel("Capture backend", { exact: true })).toHaveCount(
+    0,
+  );
+  await page.getByLabel("Display name").fill("Station sequence");
+  await page
+    .getByRole("button", { name: "Save camera settings", exact: true })
+    .click();
+  await expect(
+    details.getByRole("heading", { name: "Station sequence", exact: true }),
+  ).toBeVisible();
+  expect(state.writes.at(-1)?.body).toMatchObject({
+    source_type: "recording",
+    recording_id: "saved-sequence-id",
+    source_secret: null,
+    capture_backend: "ffmpeg",
+    enabled: false,
+    revision: 1,
+  });
 });
 
 test("Helm cameras remain inspectable without registry provisioning", async ({

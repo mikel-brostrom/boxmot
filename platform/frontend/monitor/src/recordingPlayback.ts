@@ -1,6 +1,8 @@
 import { apiFetch } from "./auth.ts";
 import type { Frame } from "./domain";
-import { recordingWindow } from "./recordingTiming";
+import { recordingWindow } from "./recordingTiming.ts";
+import { TRAJECTORY_LENGTH } from "./trajectories.ts";
+import type { TrajectoryFrame } from "./trajectories.ts";
 
 export type RecordingRun = {
   id: string;
@@ -38,6 +40,37 @@ export async function recordingRequest<T>(
 
 type Pending<T> = { value: Promise<T>; controller: AbortController; ready?: T };
 
+/** Retain only trajectory metadata, never decoded images, object URLs or attribute payloads. */
+const trajectoryFrame = (frame: Frame): TrajectoryFrame => ({
+  camera_id: frame.camera_id,
+  session_id: frame.session_id,
+  generation: frame.generation,
+  frame_index: frame.frame_index,
+  timestamp_s: frame.timestamp_s,
+  width: frame.width,
+  height: frame.height,
+  tracks: frame.tracks.map((track) => ({
+    track_id: track.track_id,
+    class_id: track.class_id,
+    geometry_mode: track.geometry_mode,
+    geometry: track.geometry,
+    score: track.score,
+    attributes: null,
+  })),
+});
+
+function abortable<T>(value: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted)
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", abort, { once: true });
+    value
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 /** A bounded lookahead belonging to one run, with at most four image requests in flight. */
 export class RecordingBuffer {
   private pages = new Map<number, Pending<Frame[]>>();
@@ -49,15 +82,196 @@ export class RecordingBuffer {
   private active = 0;
   private aheadPage: number | null = null;
   private waiting = new Set<() => void>();
+  private historyRows = new Map<number, TrajectoryFrame>();
+  private historyPages = new Map<number, Pending<TrajectoryFrame[]>>();
+  private historyController: AbortController | null = null;
+  private historyTarget: number | null = null;
+  private camera: string;
+  private run: string;
   readonly capacity: number;
 
-  constructor(
-    private camera: string,
-    private run: string,
-    width: number,
-    height: number,
-  ) {
+  constructor(camera: string, run: string, width: number, height: number) {
+    this.camera = camera;
+    this.run = run;
     this.capacity = recordingWindow(width, height);
+  }
+
+  /** Clear and cancel trajectory-only work without interrupting video playback. */
+  clearHistory(): void {
+    this.historyController?.abort();
+    this.historyController = null;
+    this.historyTarget = null;
+    for (const entry of this.historyPages.values()) entry.controller.abort();
+    this.historyRows.clear();
+    this.historyPages.clear();
+  }
+
+  private historical(index: number): TrajectoryFrame | undefined {
+    const retained = this.historyRows.get(index);
+    if (retained) return retained;
+    for (const entry of this.historyPages.values()) {
+      const frame = entry.ready?.find((value) => value.frame_index === index);
+      if (frame) return frame;
+    }
+    for (const entry of this.pages.values()) {
+      const frame = entry.ready?.find((value) => value.frame_index === index);
+      if (frame) return trajectoryFrame(frame);
+    }
+    const image = this.images.get(index)?.ready;
+    return image ? trajectoryFrame(image) : undefined;
+  }
+
+  private retainHistory(frames: TrajectoryFrame[]): void {
+    const target = this.historyTarget;
+    if (target === null) return;
+    const merged = new Map(this.historyRows);
+    for (const frame of frames) merged.set(frame.frame_index, frame);
+    this.historyRows = new Map(
+      [...merged].filter(
+        ([index]) =>
+          index >= Math.max(0, target - TRAJECTORY_LENGTH + 1) &&
+          index <= target,
+      ),
+    );
+  }
+
+  /** Return an already cached, complete history window without an asynchronous update. */
+  historyReady(index: number): TrajectoryFrame[] | undefined {
+    if (this.disposed || !Number.isSafeInteger(index) || index < 0)
+      return undefined;
+    this.historyTarget = index;
+    const frames: TrajectoryFrame[] = [];
+    for (
+      let cursor = Math.max(0, index - TRAJECTORY_LENGTH + 1);
+      cursor <= index;
+      cursor++
+    ) {
+      const frame = this.historical(cursor);
+      if (
+        !frame ||
+        frame.camera_id !== this.camera ||
+        frame.session_id !== this.run
+      )
+        return undefined;
+      frames.push(frame);
+    }
+    this.retainHistory(frames);
+    return frames;
+  }
+
+  private historyPage(
+    start: number,
+    signal: AbortSignal,
+  ): Promise<TrajectoryFrame[]> {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) controller.abort();
+    this.requests.add(controller);
+    const entry: Pending<TrajectoryFrame[]> = {
+      controller,
+      value: recordingRequest<{ frames: Frame[] }>(
+        `/api/cameras/${encodeURIComponent(this.camera)}/recording-runs/${encodeURIComponent(this.run)}/frames?start=${start}&limit=${RESULT_PAGE_SIZE}`,
+        controller.signal,
+      )
+        .then(({ frames }) => {
+          if (controller.signal.aborted || this.disposed)
+            throw new DOMException("Aborted", "AbortError");
+          const rows = frames.map(trajectoryFrame);
+          if (
+            rows.some(
+              (frame) =>
+                frame.camera_id !== this.camera ||
+                frame.session_id !== this.run,
+            )
+          )
+            throw new Error(
+              "Trajectory history does not match this result run.",
+            );
+          entry.ready = rows;
+          return rows;
+        })
+        .catch((error) => {
+          if (this.historyPages.get(start) === entry)
+            this.historyPages.delete(start);
+          throw error;
+        })
+        .finally(() => {
+          signal.removeEventListener("abort", abort);
+          this.requests.delete(controller);
+        }),
+    };
+    this.historyPages.set(start, entry);
+    while (this.historyPages.size > 2) {
+      const oldest = this.historyPages.keys().next().value!;
+      this.historyPages.get(oldest)?.controller.abort();
+      this.historyPages.delete(oldest);
+    }
+    return entry.value;
+  }
+
+  /** Load preceding saved metadata, including the displayed frame, without downloading images. */
+  async history(
+    index: number,
+    signal: AbortSignal,
+  ): Promise<TrajectoryFrame[]> {
+    if (this.disposed || signal.aborted)
+      throw new DOMException("Aborted", "AbortError");
+    if (!Number.isSafeInteger(index) || index < 0)
+      throw new Error("Invalid trajectory frame.");
+    this.historyTarget = index;
+    this.historyController?.abort();
+    const controller = new AbortController();
+    this.historyController = controller;
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    const frames: TrajectoryFrame[] = [];
+    try {
+      for (
+        let cursor = Math.max(0, index - TRAJECTORY_LENGTH + 1);
+        cursor <= index;
+        cursor++
+      ) {
+        if (controller.signal.aborted || this.disposed)
+          throw new DOMException("Aborted", "AbortError");
+        let frame = this.historical(cursor);
+        if (!frame) {
+          // A playback page already in flight can serve history without another HTTP request.
+          const shared = [...this.pages].find(
+            ([start, entry]) =>
+              !entry.ready &&
+              start <= cursor &&
+              cursor < start + RESULT_PAGE_SIZE,
+          );
+          if (shared) {
+            const page = await abortable(shared[1].value, controller.signal);
+            const found = page.find((value) => value.frame_index === cursor);
+            if (found) frame = trajectoryFrame(found);
+          }
+          if (!frame) {
+            const page = await abortable(
+              this.historyPage(cursor, controller.signal),
+              controller.signal,
+            );
+            frame = page.find((value) => value.frame_index === cursor);
+          }
+        }
+        if (
+          !frame ||
+          frame.camera_id !== this.camera ||
+          frame.session_id !== this.run
+        )
+          throw new Error("Trajectory history is unavailable.");
+        frames.push(frame);
+      }
+      if (controller.signal.aborted || this.disposed)
+        throw new DOMException("Aborted", "AbortError");
+      this.retainHistory(frames);
+      return frames;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      if (this.historyController === controller) this.historyController = null;
+    }
   }
 
   pin(index: number): void {
@@ -110,6 +324,7 @@ export class RecordingBuffer {
 
   dispose(): void {
     this.disposed = true;
+    this.clearHistory();
     for (const entry of [...this.pages.values(), ...this.images.values()])
       entry.controller.abort();
     for (const controller of this.requests) controller.abort();

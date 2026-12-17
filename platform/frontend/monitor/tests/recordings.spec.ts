@@ -337,15 +337,32 @@ test("upload a MOT folder, configure rules from the first frame and run a finish
     ).toContainText("Completed", { timeout: 6000 });
     await page.getByRole("button", { name: "Run again", exact: true }).click();
     expect(state.cameras[0].revision).toBe(3);
+    // Opening results must carry the selected camera across the workspace
+    // remount, rather than showing the whole grid or its first recording.
+    state.cameras.unshift({
+      ...state.cameras[0],
+      id: "other-recording",
+      name: "Another recording",
+      recording_id: "recording-other",
+      enabled: false,
+    });
     await page
       .getByRole("button", { name: "Play saved results", exact: true })
       .click();
+    await expect(page).toHaveURL(/#recordings$/);
     await expect(
-      page.getByRole("heading", { name: "Live view", exact: true }),
+      page.getByRole("heading", { name: "Recordings", exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("region", { name: "mot17-05", exact: true }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Show grid mot17-05", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".camera-card")).toHaveCount(1);
+    await expect(
+      page.getByRole("region", { name: "other-recording", exact: true }),
+    ).toHaveCount(0);
     expect(state.deleted).toEqual([]);
     expect(state.errors).toEqual([]);
     await page.setViewportSize({ width: 390, height: 844 });

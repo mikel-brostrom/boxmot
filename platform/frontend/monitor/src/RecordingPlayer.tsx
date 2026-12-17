@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FeedState } from "./CameraFeed";
 import type { Camera, Frame } from "./domain";
 import {
@@ -9,14 +9,21 @@ import {
 import type { RecordingRun } from "./recordingPlayback";
 import { RecordingClock, recordingLead } from "./recordingTiming";
 import { RecordingProgress } from "./RecordingProgress";
+import { buildTrajectories } from "./trajectories";
+import type { TrackTrajectory } from "./trajectories";
+
+const trajectoryKey = (frame: Frame): string =>
+  `${frame.camera_id}:${frame.session_id}:${frame.generation}:${frame.frame_index}:${frame.timestamp_s}`;
 
 /** Play persisted results against original source frames, independently of the worker. */
 export function RecordingPlayer({
   camera,
+  showTrajectories,
   onSnapshot,
   children,
 }: {
   camera: Camera;
+  showTrajectories: boolean;
   onSnapshot: (
     id: string,
     frame: Frame | null,
@@ -38,6 +45,16 @@ export function RecordingPlayer({
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [trajectoryEpoch, setTrajectoryEpoch] = useState(0);
+  const [trajectoryState, setTrajectoryState] = useState<{
+    key: string;
+    trajectories: TrackTrajectory[];
+    status: string;
+  }>({ key: "", trajectories: [], status: "" });
+  const trajectoryRefresh = useRef<() => void>(() => undefined);
+  const trajectoryFrame = useRef<Frame | null>(null);
+  trajectoryFrame.current =
+    frame?.session_id === runId && frame.camera_id === camera.id ? frame : null;
   const snapshot = useRef(onSnapshot);
   snapshot.current = onSnapshot;
   const buffer = useRef<RecordingBuffer | null>(null);
@@ -215,11 +232,129 @@ export function RecordingPlayer({
     return () => document.removeEventListener("visibilitychange", visibility);
   }, []);
 
+  useEffect(() => {
+    const current = buffer.current;
+    const controller = new AbortController();
+    let active = true;
+    let pending = false;
+    let retryAt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setTrajectoryState({ key: "", trajectories: [], status: "" });
+    current?.clearHistory();
+    if (!showTrajectories || !visible || !current) {
+      trajectoryRefresh.current = () => undefined;
+      return;
+    }
+    const latest = () => {
+      const selected = trajectoryFrame.current;
+      return selected?.session_id === runId &&
+        selected.camera_id === camera.id &&
+        selected.frame_index === position.current
+        ? selected
+        : null;
+    };
+    const refresh = () => {
+      const selected = latest();
+      if (!active || controller.signal.aborted || !selected) return;
+      const key = trajectoryKey(selected);
+      const ready = current.historyReady(selected.frame_index);
+      if (ready) {
+        retryAt = 0;
+        setTrajectoryState({
+          key,
+          trajectories: buildTrajectories(ready, selected),
+          status: "",
+        });
+        return;
+      }
+      setTrajectoryState({
+        key,
+        trajectories: buildTrajectories([selected], selected),
+        status:
+          retryAt > performance.now()
+            ? "Trajectories unavailable"
+            : "Loading trajectories…",
+      });
+      if (pending || retryAt > performance.now()) return;
+      pending = true;
+      clearTimeout(timer);
+      let failed = false;
+      void current
+        .history(selected.frame_index, controller.signal)
+        .then((frames) => {
+          if (!active || controller.signal.aborted) return;
+          const displayed = latest();
+          // A late response can populate metadata caches, but never draws on another frame.
+          if (displayed && trajectoryKey(displayed) === key)
+            setTrajectoryState({
+              key,
+              trajectories: buildTrajectories(frames, displayed),
+              status: "",
+            });
+        })
+        .catch(() => {
+          if (!active || controller.signal.aborted) return;
+          failed = true;
+          retryAt = performance.now() + 2000;
+          const displayed = latest();
+          if (displayed)
+            setTrajectoryState({
+              key: trajectoryKey(displayed),
+              trajectories: buildTrajectories([displayed], displayed),
+              status: "Trajectories unavailable",
+            });
+          timer = setTimeout(refresh, 2000);
+        })
+        .finally(() => {
+          pending = false;
+          const displayed = latest();
+          if (
+            active &&
+            !failed &&
+            displayed &&
+            trajectoryKey(displayed) !== key
+          )
+            refresh();
+        });
+    };
+    trajectoryRefresh.current = refresh;
+    refresh();
+    return () => {
+      active = false;
+      controller.abort();
+      clearTimeout(timer);
+      current.clearHistory();
+      trajectoryRefresh.current = () => undefined;
+    };
+  }, [
+    camera.id,
+    runId,
+    runWidth,
+    runHeight,
+    retry,
+    visible,
+    showTrajectories,
+    trajectoryEpoch,
+  ]);
+
+  useLayoutEffect(() => {
+    trajectoryRefresh.current();
+  }, [frame, index]);
+
   const available = Boolean(run && count);
-  const visibleFrame = frame?.session_id === runId ? frame : null;
+  const visibleFrame =
+    frame?.session_id === runId && frame.camera_id === camera.id ? frame : null;
+  const matchingTrajectories =
+    showTrajectories &&
+    visible &&
+    visibleFrame &&
+    visibleFrame.frame_index === index &&
+    trajectoryState.key === trajectoryKey(visibleFrame);
   const displayed = visibleFrame?.frame_index ?? 0;
   const busy = available && (!frame || frame.frame_index !== index);
   const seek = (value: number) => {
+    buffer.current?.clearHistory();
+    setTrajectoryEpoch((epoch) => epoch + 1);
     setPlaying(false);
     setBuffering(false);
     setError("");
@@ -241,36 +376,13 @@ export function RecordingPlayer({
       className="recording-player"
       aria-label={`${camera.id} recording player`}
     >
-      <div className="recording-run-heading">
-        <label>
-          Result run
-          <select
-            aria-label={`Result run for ${camera.id}`}
-            value={runId}
-            disabled={!runs.length}
-            onChange={(event) => {
-              setRunId(event.target.value);
-              setIndex(0);
-              setFrame(null);
-              setPlaying(false);
-            }}
-          >
-            {!runs.length && <option value="">No runs yet</option>}
-            {runs.map((value, position) => (
-              <option key={value.id} value={value.id}>
-                {new Date(value.created_at).toLocaleString()} · {value.state} ·{" "}
-                {value.id.slice(0, 8)}
-                {position === 0 ? " · Latest" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <RecordingProgress
-        run={run ?? null}
-        loading={!loaded}
-        label={`Processing progress for ${camera.id}`}
-      />
+      {run?.state === "processing" && (
+        <RecordingProgress
+          run={run}
+          compact
+          label={`Processing progress for ${camera.id}`}
+        />
+      )}
       {run?.error && <p role="alert">{run.error}</p>}
       {(error || listError) && (
         <p role="alert">
@@ -287,19 +399,13 @@ export function RecordingPlayer({
         <>
           <div className="recording-playback-controls">
             <button
-              className="button"
-              aria-label={`Previous frame for ${camera.id}`}
-              disabled={index === 0}
-              onClick={() => seek(Math.max(0, index - 1))}
-            >
-              Previous
-            </button>
-            <button
               className="button primary"
               aria-label={`${playing ? "Pause" : "Play"} results for ${camera.id}`}
               disabled={Boolean(error)}
               onClick={() => {
                 if (!playing && index >= count - 1) {
+                  buffer.current?.clearHistory();
+                  setTrajectoryEpoch((epoch) => epoch + 1);
                   position.current = 0;
                   setIndex(0);
                 }
@@ -307,14 +413,6 @@ export function RecordingPlayer({
               }}
             >
               {playing ? "Pause" : "Play results"}
-            </button>
-            <button
-              className="button"
-              aria-label={`Next frame for ${camera.id}`}
-              disabled={index >= count - 1}
-              onClick={() => seek(Math.min(count - 1, index + 1))}
-            >
-              Next
             </button>
             <label>
               Speed{" "}
@@ -370,14 +468,68 @@ export function RecordingPlayer({
         </p>
       )}
       {runs.length > 0 && (
-        <p className="muted">
-          Older result runs may expire under the storage retention policy.
-        </p>
-      )}
-      {run && (
-        <details className="recording-run-settings">
-          <summary>Run settings</summary>
-          <pre>{JSON.stringify(run.settings, null, 2)}</pre>
+        <details className="recording-details">
+          <summary>Playback details</summary>
+          <div className="recording-run-heading">
+            <label>
+              Result run
+              <select
+                aria-label={`Result run for ${camera.id}`}
+                value={runId}
+                disabled={!runs.length}
+                onChange={(event) => {
+                  setRunId(event.target.value);
+                  setIndex(0);
+                  setFrame(null);
+                  setPlaying(false);
+                }}
+              >
+                {!runs.length && <option value="">No runs yet</option>}
+                {runs.map((value, position) => (
+                  <option key={value.id} value={value.id}>
+                    {new Date(value.created_at).toLocaleString()} ·{" "}
+                    {value.state} · {value.id.slice(0, 8)}
+                    {position === 0 ? " · Latest" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {available && (
+            <div className="recording-playback-controls">
+              <button
+                className="button"
+                aria-label={`Previous frame for ${camera.id}`}
+                disabled={index === 0}
+                onClick={() => seek(Math.max(0, index - 1))}
+              >
+                Previous
+              </button>
+              <button
+                className="button"
+                aria-label={`Next frame for ${camera.id}`}
+                disabled={index >= count - 1}
+                onClick={() => seek(Math.min(count - 1, index + 1))}
+              >
+                Next
+              </button>
+            </div>
+          )}
+          {run && (
+            <p className="muted">
+              {run.state} · {run.processed_frames.toLocaleString()} /{" "}
+              {run.frame_count.toLocaleString()} frames saved · {run.fps} FPS
+            </p>
+          )}
+          <p className="muted">
+            Older result runs may expire under the storage retention policy.
+          </p>
+          {run && (
+            <details className="recording-run-settings">
+              <summary>Run settings</summary>
+              <pre>{JSON.stringify(run.settings, null, 2)}</pre>
+            </details>
+          )}
         </details>
       )}
     </div>
@@ -392,6 +544,10 @@ export function RecordingPlayer({
         videoMode: false,
         controls,
         trackingFps: null,
+        trajectories: matchingTrajectories ? trajectoryState.trajectories : [],
+        trajectoryStatus: matchingTrajectories
+          ? trajectoryState.status
+          : undefined,
         statusText: playing
           ? buffering
             ? "Buffering results"

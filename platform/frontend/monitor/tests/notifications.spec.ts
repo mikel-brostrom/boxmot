@@ -2,7 +2,7 @@ import { openWorkspace } from "./navigation";
 import { openSession } from "./session";
 import { expect, test, type Page } from "@playwright/test";
 import type { IncidentEvent, IncidentZone } from "../src/incidents";
-import type { Track } from "../src/domain";
+import type { Frame, Track } from "../src/domain";
 
 const image =
   "data:image/svg+xml," +
@@ -80,6 +80,8 @@ async function mockIncidents(
     acknowledged: [] as string[],
     evidence: [] as string[],
     errors: [] as string[],
+    frames: {} as Record<string, Partial<Frame>>,
+    framePolls: {} as Record<string, number>,
   };
   page.on("pageerror", (error) => state.errors.push(error.message));
   await page.route("**/api/**", async (route) => {
@@ -116,11 +118,13 @@ async function mockIncidents(
           archive: null,
         })),
       });
-    if (path.endsWith("/frame"))
+    if (path.endsWith("/frame")) {
+      const cameraId = path.split("/")[3];
+      state.framePolls[cameraId] = (state.framePolls[cameraId] ?? 0) + 1;
       return respond({
         frame: {
           id: "frame-1",
-          camera_id: path.split("/")[3],
+          camera_id: cameraId,
           session_id: "notification-session",
           generation: 1,
           frame_index: 42,
@@ -132,8 +136,10 @@ async function mockIncidents(
           height: 1080,
           image,
           tracks,
+          ...state.frames[cameraId],
         },
       });
+    }
     if (path === "/api/incidents/status") return respond({ enabled: true });
     if (path === "/api/incidents/summary") {
       state.summaryPolls++;
@@ -202,6 +208,122 @@ async function nextPoll(
   await page.clock.runFor(5100);
   await expect.poll(() => state.polls[cameraId]).toBeGreaterThan(previous);
 }
+
+test("live trajectory toggles are independent per camera and reset at gaps and tracking boundaries", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const person: Track = { ...incident("trajectory").track!, track_id: 0 };
+  const state = await mockIncidents(page, [], [person]);
+  await page.goto("/");
+  const north = page.getByRole("region", { name: "north-gate", exact: true });
+  const south = page.getByRole("region", { name: "south-gate", exact: true });
+  const northToggle = page.getByRole("checkbox", {
+    name: "Show trajectories for north-gate",
+    exact: true,
+  });
+  const southToggle = page.getByRole("checkbox", {
+    name: "Show trajectories for south-gate",
+    exact: true,
+  });
+  const points = async (camera: "north-gate" | "south-gate") =>
+    (await page
+      .getByRole("region", { name: camera, exact: true })
+      .locator(
+        '.track-trajectory[aria-label="Trajectory for track 0"] polyline',
+      )
+      .getAttribute("points"))!
+      .split(" ")
+      .map((point) => point.split(",").map(Number));
+  const publish = async (frame: Partial<Frame>) => {
+    state.frames["north-gate"] = { ...state.frames["north-gate"], ...frame };
+    const previous = state.framePolls["north-gate"];
+    await page.clock.runFor(1100);
+    await expect
+      .poll(() => state.framePolls["north-gate"])
+      .toBeGreaterThan(previous);
+  };
+  const move = (left: number): Track[] => [
+    { ...person, geometry: [left, 80, left + 120, 300] },
+  ];
+  await expect(north.locator(".track-box")).toHaveCount(1);
+  await expect(south.locator(".track-box")).toHaveCount(1);
+  await expect(northToggle).not.toBeChecked();
+  await expect(southToggle).not.toBeChecked();
+  await northToggle.check();
+  await expect.poll(() => points("north-gate")).toEqual([[260, 190]]);
+  await expect(south.locator(".track-trajectory")).toHaveCount(0);
+  await publish({ frame_index: 43, timestamp_s: 126, tracks: move(220) });
+  await expect
+    .poll(() => points("north-gate"))
+    .toEqual([
+      [260, 190],
+      [280, 190],
+    ]);
+  await expect(north.locator(".track-trajectory polyline")).toHaveCSS(
+    "stroke",
+    "rgb(242, 60, 60)",
+  );
+  await expect(north.locator(".track-trajectory")).toHaveCSS(
+    "pointer-events",
+    "none",
+  );
+  await southToggle.check();
+  await expect.poll(() => points("south-gate")).toEqual([[260, 190]]);
+  await expect
+    .poll(() => points("north-gate"))
+    .toEqual([
+      [260, 190],
+      [280, 190],
+    ]);
+
+  await publish({ frame_index: 44, timestamp_s: 127, tracks: [] });
+  await expect(north.locator(".track-trajectory")).toHaveCount(0);
+  await publish({ frame_index: 45, timestamp_s: 128, tracks: move(260) });
+  await expect.poll(() => points("north-gate")).toEqual([[320, 190]]);
+  await publish({
+    session_id: "restarted-session",
+    frame_index: 0,
+    timestamp_s: 0,
+    tracks: move(280),
+  });
+  await expect.poll(() => points("north-gate")).toEqual([[340, 190]]);
+  await publish({ frame_index: 1, timestamp_s: 1, tracks: move(300) });
+  await expect
+    .poll(() => points("north-gate"))
+    .toEqual([
+      [340, 190],
+      [360, 190],
+    ]);
+  await publish({
+    generation: 2,
+    frame_index: 2,
+    timestamp_s: 2,
+    tracks: move(320),
+  });
+  await expect.poll(() => points("north-gate")).toEqual([[380, 190]]);
+  await publish({
+    width: 960,
+    height: 540,
+    frame_index: 3,
+    timestamp_s: 3,
+    tracks: move(100),
+  });
+  await expect.poll(() => points("north-gate")).toEqual([[160, 190]]);
+  await publish({ frame_index: 1, timestamp_s: 1, tracks: move(120) });
+  await expect.poll(() => points("north-gate")).toEqual([[180, 190]]);
+  await northToggle.uncheck();
+  await expect(north.locator(".track-trajectory")).toHaveCount(0);
+  await expect(southToggle).toBeChecked();
+  await expect.poll(() => points("south-gate")).toEqual([[260, 190]]);
+  await openWorkspace(page, "Alerts");
+  await openWorkspace(page, "Live view");
+  await expect(northToggle).not.toBeChecked();
+  await expect(southToggle).toBeChecked();
+  await expect.poll(() => points("south-gate")).toEqual([[260, 190]]);
+  expect(state.acknowledged).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
 
 test("live and incident evidence preserve distinct track colors for AABB and OBB objects", async ({
   page,

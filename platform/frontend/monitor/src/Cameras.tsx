@@ -227,6 +227,7 @@ export function Cameras({
   const [managedGroups, setManagedGroups] = useState<CameraGroup[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [editing, setEditing] = useState<RegisteredCamera | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
   const [draft, setDraft] = useState<CameraDraft>(emptyDraft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -422,7 +423,8 @@ export function Cameras({
     setShowMaterializations(false);
     const camera = registered.find((item) => item.id === id) || null;
     setSelectedId(id);
-    setEditing(camera);
+    setEditing(null);
+    setShowSettings(!id);
     setDraft(camera ? cameraDraft(camera) : emptyDraft());
     setError("");
     setNotice("");
@@ -434,8 +436,22 @@ export function Cameras({
       ),
     );
     setSelectedId(camera.id);
+    setEditing(null);
+    setShowSettings(false);
+    setDraft(cameraDraft(camera));
+  }
+  function editCamera(camera: RegisteredCamera) {
     setEditing(camera);
     setDraft(cameraDraft(camera));
+    setShowSettings(true);
+    setError("");
+    setNotice("");
+  }
+  function cancelSettings() {
+    setEditing(null);
+    setShowSettings(false);
+    setDraft(record ? cameraDraft(record) : emptyDraft());
+    setError("");
   }
   async function processRecording(camera: RegisteredCamera) {
     const result = await request<{ camera: RegisteredCamera }>(
@@ -444,7 +460,7 @@ export function Cameras({
     );
     keep(result.camera);
     setNotice(
-      "Processing requested. A new result run will appear in Live view; previous runs remain available.",
+      "Processing requested. A new result run will appear in Recordings; previous runs remain available.",
     );
   }
   async function changeEnabled(camera: RegisteredCamera) {
@@ -466,7 +482,7 @@ export function Cameras({
       camera.source_type === "recording"
         ? result.camera.enabled
           ? "Processing requested. Frames will be processed once, in recording order."
-          : "Processing stopped. Saved results remain available in Live view."
+          : "Processing stopped. Saved results remain available in Recordings."
         : result.camera.enabled
           ? "Tracking requested. Watch the connection and preview while the camera starts."
           : "Tracking disabled. Retained history remains available under its retention policy.",
@@ -480,6 +496,7 @@ export function Cameras({
     const latest = result.cameras.find((camera) => camera.id === id);
     if (!latest) throw new Error("This camera is no longer available.");
     keep(latest);
+    editCamera(latest);
     setNotice("Latest camera settings loaded.");
   }
 
@@ -618,193 +635,294 @@ export function Cameras({
               }}
             />
           )}
-          {managed && !showFolderUpload && !showMaterializations && (
-            <details
-              key={`connection:${selectedId || "new-camera"}`}
-              className="cal-panel camera-settings"
-              open={!editing}
-            >
-              <summary>
-                {editing?.source_type === "recording"
-                  ? "Recording settings"
-                  : editing
-                    ? "Connection settings"
-                    : "Register a camera"}
-              </summary>
-              <form
-                aria-label="Camera settings"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void perform(async () => {
-                    const result = await request<{ camera: RegisteredCamera }>(
-                      editing
-                        ? `/api/registry/cameras/${encodeURIComponent(editing.id)}`
-                        : "/api/registry/cameras",
-                      {
-                        ...draft,
-                        ...(editing?.source_type === "recording"
-                          ? {
-                              source_type: "recording",
-                              recording_id: editing.recording_id,
-                              source_secret: null,
-                            }
-                          : {}),
-                        enabled: editing?.enabled || false,
-                        ...(editing ? { revision: editing.revision } : {}),
-                      },
-                    );
-                    keep(result.camera);
-                    setNotice(
-                      editing
-                        ? "Camera settings saved."
-                        : "Camera registered with tracking disabled. Enable tracking to verify the feed.",
-                    );
-                  });
-                }}
+          {managed &&
+            (record || showSettings) &&
+            !showFolderUpload &&
+            !showMaterializations && (
+              <section
+                className="cal-panel camera-settings"
+                aria-label="Camera details"
               >
-                <p>
-                  {editing?.source_type === "recording"
-                    ? "Name this recording so it is easy to find in Rules and Alerts."
-                    : "Give the camera a name and choose its stream connection. Credentials stay in the referenced Kubernetes Secret."}
-                </p>
-                <div className="cal-fields">
-                  <label>
-                    Camera ID
-                    <input
-                      value={draft.id}
-                      disabled={busy || Boolean(editing)}
-                      pattern="[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?"
-                      maxLength={20}
-                      required
-                      onChange={(event) =>
-                        setDraft({ ...draft, id: event.target.value })
-                      }
-                      placeholder="north-gate"
-                    />
-                  </label>
-                  <label>
-                    Display name
-                    <input
-                      value={draft.name}
-                      disabled={busy}
-                      required
-                      maxLength={100}
-                      onChange={(event) =>
-                        setDraft({ ...draft, name: event.target.value })
-                      }
-                      placeholder="North entrance"
-                    />
-                  </label>
-                </div>
-                <label>
-                  Location
-                  <input
-                    value={draft.location}
-                    disabled={busy}
-                    maxLength={200}
-                    onChange={(event) =>
-                      setDraft({ ...draft, location: event.target.value })
-                    }
-                    placeholder="Ground floor"
-                  />
-                </label>
-                {editing?.source_type !== "recording" && (
-                  <>
-                    <div className="cal-fields">
-                      <label>
-                        Stream Secret name
-                        <input
-                          value={draft.source_secret.name}
-                          disabled={busy}
-                          required
-                          maxLength={253}
-                          autoComplete="off"
-                          spellCheck={false}
-                          onChange={(event) =>
-                            setDraft({
-                              ...draft,
-                              source_secret: {
-                                ...draft.source_secret,
-                                name: event.target.value,
-                              },
-                            })
-                          }
-                          placeholder="camera-streams"
-                        />
-                      </label>
-                      <label>
-                        Stream Secret key
-                        <input
-                          value={draft.source_secret.key}
-                          disabled={busy}
-                          required
-                          maxLength={253}
-                          autoComplete="off"
-                          spellCheck={false}
-                          onChange={(event) =>
-                            setDraft({
-                              ...draft,
-                              source_secret: {
-                                ...draft.source_secret,
-                                key: event.target.value,
-                              },
-                            })
-                          }
-                          placeholder="NORTH_GATE_URL"
-                        />
-                      </label>
-                    </div>
-                    <p className="muted">
-                      The Secret must already exist in the deployment namespace.
-                    </p>
-                    <label>
-                      Capture backend
-                      <select
-                        aria-label="Capture backend"
-                        value={draft.capture_backend}
-                        disabled={busy || Boolean(editing?.enabled)}
-                        aria-describedby={
-                          editing?.enabled ? "capture-backend-help" : undefined
-                        }
-                        onChange={(event) =>
-                          setDraft({
-                            ...draft,
-                            capture_backend: event.target
-                              .value as CameraDraft["capture_backend"],
-                          })
-                        }
-                      >
-                        <option value="ffmpeg">FFmpeg</option>
-                        <option value="gstreamer">GStreamer</option>
-                      </select>
-                    </label>
-                    {editing?.enabled && (
-                      <p className="muted" id="capture-backend-help">
-                        Stop tracking to change the capture backend.
+                <div className="camera-detail-heading">
+                  <div>
+                    <h2>{record?.name || "Register a camera"}</h2>
+                    {record && (
+                      <p className="muted">
+                        {record.id}
+                        {record.location ? ` · ${record.location}` : ""}
                       </p>
                     )}
-                  </>
-                )}
-                <div className="cal-actions">
-                  <button className="button primary" disabled={busy}>
-                    {editing ? "Save camera settings" : "Save camera"}
-                  </button>
-                  {record && (
+                  </div>
+                  {record && !showSettings && (
                     <button
                       className="button"
-                      type="button"
                       disabled={busy}
-                      onClick={() =>
-                        void perform(() => reloadCamera(record.id))
-                      }
+                      onClick={() => editCamera(record)}
                     >
-                      Reload camera settings
+                      {record.source_type === "recording"
+                        ? "Edit details"
+                        : "Edit connection"}
                     </button>
                   )}
                 </div>
-              </form>
-            </details>
-          )}
+                {!showSettings && record && (
+                  <div className="camera-connection-summary">
+                    <h3>
+                      {record.source_type === "recording"
+                        ? "Source"
+                        : "Connection"}
+                    </h3>
+                    <dl className="camera-facts">
+                      <div>
+                        <dt>Input</dt>
+                        <dd>
+                          {record.source_type === "recording"
+                            ? "Image sequence"
+                            : "Network stream"}
+                        </dd>
+                      </div>
+                      {record.source_type === "recording" ? (
+                        <div>
+                          <dt>Recording ID</dt>
+                          <dd>{record.recording_id}</dd>
+                        </div>
+                      ) : (
+                        <>
+                          <div>
+                            <dt>Stream Secret</dt>
+                            <dd>
+                              {record.source_secret?.name || "Not configured"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Secret key</dt>
+                            <dd>
+                              {record.source_secret?.key || "Not configured"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Capture backend</dt>
+                            <dd>
+                              {record.capture_backend === "gstreamer"
+                                ? "GStreamer"
+                                : "FFmpeg"}
+                            </dd>
+                          </div>
+                        </>
+                      )}
+                    </dl>
+                    <p className="muted">
+                      {record.source_type === "recording"
+                        ? "This recording uses saved frames. It does not need a live camera connection."
+                        : "The stream address and credentials stay in the referenced Kubernetes Secret."}
+                    </p>
+                  </div>
+                )}
+                {showSettings && (
+                  <form
+                    aria-label="Camera settings"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void perform(async () => {
+                        const result = await request<{
+                          camera: RegisteredCamera;
+                        }>(
+                          editing
+                            ? `/api/registry/cameras/${encodeURIComponent(editing.id)}`
+                            : "/api/registry/cameras",
+                          {
+                            ...draft,
+                            ...(editing?.source_type === "recording"
+                              ? {
+                                  source_type: "recording",
+                                  recording_id: editing.recording_id,
+                                  source_secret: null,
+                                }
+                              : {}),
+                            enabled: editing?.enabled || false,
+                            ...(editing ? { revision: editing.revision } : {}),
+                          },
+                        );
+                        keep(result.camera);
+                        setNotice(
+                          editing
+                            ? "Camera settings saved."
+                            : "Camera registered with tracking disabled. Enable tracking to verify the feed.",
+                        );
+                      });
+                    }}
+                  >
+                    <p>
+                      {editing?.source_type === "recording"
+                        ? "Name this recording so it is easy to find in Rules and Alerts."
+                        : "Give the camera a name and choose its stream connection. Credentials stay in the referenced Kubernetes Secret."}
+                    </p>
+                    <div className="cal-fields">
+                      <label>
+                        Camera ID
+                        <input
+                          value={draft.id}
+                          disabled={busy || Boolean(editing)}
+                          pattern="[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?"
+                          maxLength={20}
+                          required
+                          onChange={(event) =>
+                            setDraft({ ...draft, id: event.target.value })
+                          }
+                          placeholder="north-gate"
+                        />
+                      </label>
+                      <label>
+                        Display name
+                        <input
+                          value={draft.name}
+                          disabled={busy}
+                          required
+                          maxLength={100}
+                          onChange={(event) =>
+                            setDraft({ ...draft, name: event.target.value })
+                          }
+                          placeholder="North entrance"
+                        />
+                      </label>
+                    </div>
+                    <label>
+                      Location
+                      <input
+                        value={draft.location}
+                        disabled={busy}
+                        maxLength={200}
+                        onChange={(event) =>
+                          setDraft({ ...draft, location: event.target.value })
+                        }
+                        placeholder="Ground floor"
+                      />
+                    </label>
+                    {editing?.source_type !== "recording" && (
+                      <div className="camera-connection-summary">
+                        <h3>Connection</h3>
+                        <div className="cal-fields">
+                          <label>
+                            Stream Secret name
+                            <input
+                              value={draft.source_secret.name}
+                              disabled={busy}
+                              required
+                              maxLength={253}
+                              autoComplete="off"
+                              spellCheck={false}
+                              onChange={(event) =>
+                                setDraft({
+                                  ...draft,
+                                  source_secret: {
+                                    ...draft.source_secret,
+                                    name: event.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="camera-streams"
+                            />
+                          </label>
+                          <label>
+                            Stream Secret key
+                            <input
+                              value={draft.source_secret.key}
+                              disabled={busy}
+                              required
+                              maxLength={253}
+                              autoComplete="off"
+                              spellCheck={false}
+                              onChange={(event) =>
+                                setDraft({
+                                  ...draft,
+                                  source_secret: {
+                                    ...draft.source_secret,
+                                    key: event.target.value,
+                                  },
+                                })
+                              }
+                              placeholder="NORTH_GATE_URL"
+                            />
+                          </label>
+                        </div>
+                        <p className="muted">
+                          The Secret must already exist in the deployment
+                          namespace.
+                        </p>
+                        <details className="camera-advanced-settings">
+                          <summary>Advanced capture settings</summary>
+                          <label>
+                            Capture backend
+                            <select
+                              aria-label="Capture backend"
+                              value={draft.capture_backend}
+                              disabled={busy || Boolean(editing?.enabled)}
+                              aria-describedby={
+                                editing?.enabled
+                                  ? "capture-backend-help"
+                                  : undefined
+                              }
+                              onChange={(event) =>
+                                setDraft({
+                                  ...draft,
+                                  capture_backend: event.target
+                                    .value as CameraDraft["capture_backend"],
+                                })
+                              }
+                            >
+                              <option value="ffmpeg">FFmpeg</option>
+                              <option value="gstreamer">GStreamer</option>
+                            </select>
+                          </label>
+                          {editing?.enabled && (
+                            <p className="muted" id="capture-backend-help">
+                              Stop tracking to change the capture backend.
+                            </p>
+                          )}
+                        </details>
+                      </div>
+                    )}
+                    <div className="cal-actions">
+                      <button className="button primary" disabled={busy}>
+                        {editing ? "Save camera settings" : "Save camera"}
+                      </button>
+                      <button
+                        className="button"
+                        type="button"
+                        disabled={busy}
+                        onClick={cancelSettings}
+                      >
+                        Cancel
+                      </button>
+                      {record && (
+                        <button
+                          className="button"
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void perform(() => reloadCamera(record.id))
+                          }
+                        >
+                          Reload camera settings
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
+              </section>
+            )}
+          {!selectedId &&
+            !showSettings &&
+            !showFolderUpload &&
+            !showMaterializations && (
+              <section className="cal-panel">
+                <h2>Choose a camera</h2>
+                <p>
+                  Select a camera to see its connection, tracking status and
+                  rules.
+                </p>
+              </section>
+            )}
           {managed && record && !showFolderUpload && !showMaterializations && (
             <section className="cal-panel" aria-label="Camera workload">
               <h3>
@@ -825,25 +943,18 @@ export function Cameras({
                 </p>
               )}
               {record.status.message && <p>{record.status.message}</p>}
-              <dl className="camera-facts">
-                <div>
-                  <dt>
-                    {record.source_type === "recording"
-                      ? "Source"
-                      : "Capture backend"}
-                  </dt>
-                  <dd>
-                    {record.source_type === "recording"
-                      ? "Image sequence"
-                      : record.capture_backend === "gstreamer"
-                        ? "GStreamer"
-                        : "FFmpeg"}
-                  </dd>
-                </div>
-              </dl>
+              {showSettings && (
+                <p className="muted">
+                  Save or cancel your edits before changing{" "}
+                  {record.source_type === "recording"
+                    ? "processing"
+                    : "tracking"}
+                  .
+                </p>
+              )}
               <button
                 className="button"
-                disabled={busy}
+                disabled={busy || showSettings}
                 onClick={() =>
                   void perform(() =>
                     record.source_type === "recording" &&
@@ -868,7 +979,7 @@ export function Cameras({
                 recordingFinished && (
                   <button
                     className="button"
-                    disabled={busy}
+                    disabled={busy || showSettings}
                     onClick={() => void perform(() => changeEnabled(record))}
                   >
                     Stop processing
@@ -885,8 +996,8 @@ export function Cameras({
               {record.source_type === "recording" && (
                 <p className="muted">
                   {recordingFinished
-                    ? "Processing ended. Play saved results in Live view, or run again to create a separate result set."
-                    : "Set up rules before processing. Every frame is saved with tracking results. Play results separately in Live view."}
+                    ? "Processing ended. Play saved results in Recordings, or run again to create a separate result set."
+                    : "Set up rules before processing. Every frame is saved with tracking results. Play results separately in Recordings."}
                 </p>
               )}
             </section>
