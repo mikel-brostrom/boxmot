@@ -149,6 +149,31 @@ def test_disabled_registration_has_no_management_routes(api):
     assert request("GET", "/api/registry/status") == (200, {"enabled": False})
     assert request("GET", "/api/registry/cameras")[0] == 404
     assert request("POST", "/api/registry/cameras", body="{}")[0] == 404
+    assert request("GET", "/api/registry/detectors")[0] == 404
+
+
+def test_detector_catalog_is_metadata_only_and_read_only(api):
+    """List authored selections without touching registry storage or model artifacts."""
+    request, registry, _, _ = api
+    status, payload = request("GET", "/api/registry/detectors")
+    assert status == 200
+    candidates = {item["id"]: item for item in payload["detectors"]}
+    assert candidates["yolo26n/default"]["image_size"] == [640, 640]
+    assert candidates["yolo26n/default"]["classes"]["0"] == "person"
+    assert candidates["yolo26n/default"]["confidence_threshold"] == 0.25
+    assert "config_path" not in json.dumps(payload)
+    assert "uri" not in json.dumps(payload)
+    assert request("POST", "/api/registry/detectors", body="{}")[0] == 404
+    assert request("GET", "/api/registry/detectors?path=/tmp/model.yaml")[0] == 400
+    assert registry.calls == []
+
+
+def test_detector_update_targets_only_the_selected_camera(api):
+    """Carry optimistic revision and the canonical selection to the existing store."""
+    request, registry, _, _ = api
+    body = {"revision": 4, "detector": "yolo26n/default"}
+    assert request("POST", "/api/registry/cameras/north", body=json.dumps(body))[0] == 200
+    assert registry.calls == [("POST", "/api/registry/cameras/north", body)]
 
 
 @pytest.mark.parametrize("headers", [

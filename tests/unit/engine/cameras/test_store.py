@@ -70,6 +70,14 @@ def camera_body(**updates):
         {"capture_backend": None},
         {"capture_backend": True},
         {"capture_backend": ["ffmpeg"]},
+        {"detector": "yolo26n"},
+        {"detector": "yolo26n/unknown"},
+        {"detector": "../yolo26n/default"},
+        {"detector": "https://example.com/model.pt"},
+        {"detector": " yolo26n/default"},
+        {"detector": ""},
+        {"detector": True},
+        {"detector": ["yolo26n/default"]},
         {"source_secret": {"name": "secret-", "key": "SOURCE"}},
         {"source_secret": {"name": "secret", "key": "SOURCE", "value": "rtsp://private"}},
         {"source_secret": {"name": "secret", "key": "bad/key"}},
@@ -79,6 +87,26 @@ def camera_body(**updates):
 def test_invalid_camera_configuration_is_rejected_without_database(change):
     with pytest.raises(ValueError):
         _spec(camera_body(**change))
+
+
+@pytest.mark.parametrize("detector", [None, "yolo26n/default", "yolox-x-mot17/ablation"])
+def test_detector_selection_is_canonical_and_survives_partial_configuration(detector):
+    """An omitted field inherits the saved selection; explicit null restores defaults."""
+    current = _spec(camera_body(detector=detector, enabled=True))
+    assert current["detector"] == detector
+    assert _spec({"name": "Renamed"}, current)["detector"] == detector
+    assert _spec({"detector": None}, current)["detector"] is None
+    assert _spec(camera_body())["detector"] is None
+
+
+def test_recorded_sources_cannot_select_a_live_detector():
+    body = camera_body(source_type="recording", source_secret=None, recording_id="a" * 32)
+    current = _spec(body)
+    assert current["detector"] is None
+    for payload, previous in (({**body, "detector": "yolo26n/default"}, None),
+                              ({"detector": "yolo26n/default"}, current)):
+        with pytest.raises(ValueError, match="Only live network cameras"):
+            _spec(payload, previous)
 
 
 @pytest.mark.parametrize(
@@ -106,6 +134,7 @@ def test_registration_persists_disabled_and_restricts_scope(registry):
     camera = store.request("POST", "/api/registry/cameras", payload)["camera"]
     assert camera["enabled"] is False
     assert camera["capture_backend"] == "ffmpeg"
+    assert camera["detector"] is None
     assert camera["source_type"] == "network"
     assert camera["recording_id"] is None
     assert camera["revision"] == 1
@@ -182,6 +211,47 @@ def test_capture_backend_persists_and_only_changes_after_disabling(registry, bac
         assert restarted.request("GET", path)["camera"] == updated
     finally:
         restarted.close()
+
+
+def test_live_detector_changes_persist_without_disabling_or_changing_other_cameras(registry):
+    """A revisioned detector edit schedules one active camera's new desired state."""
+    create, _ = registry
+    store = create()
+    camera = store.request("POST", "/api/registry/cameras", camera_body(enabled=True))["camera"]
+    other = store.request("POST", "/api/registry/cameras", camera_body(
+        enabled=True, detector="yolox-x-mot17/ablation",
+    ))["camera"]
+    path = "/api/registry/cameras/" + camera["id"]
+    changed = store.request("POST", path, {"revision": 1, "detector": "yolo26n/default"})["camera"]
+    assert changed["enabled"] is True and changed["revision"] == 2
+    assert changed["detector"] == "yolo26n/default" and changed["status"]["phase"] == "pending"
+    assert changed["processing_generation"] == camera["processing_generation"]
+    assert store.request("GET", "/api/registry/cameras/" + other["id"])["camera"] == other
+    with pytest.raises(RegistryConflict, match="changed"):
+        store.request("POST", path, {"revision": 1, "detector": None})
+    renamed = store.request("POST", path, {"revision": 2, "name": "Renamed"})["camera"]
+    assert renamed["detector"] == "yolo26n/default"
+    restarted = RegistryStore(store.database_url_env, store.scope)
+    try:
+        assert restarted.request("GET", path)["camera"] == renamed
+        assert next(row for row in restarted.list() if row["id"] == camera["id"])["detector"] == "yolo26n/default"
+        restored = restarted.request("POST", path, {"revision": 3, "detector": None})["camera"]
+        assert restored["detector"] is None and restored["enabled"] is True
+        assert restored["revision"] == 4 and restored["status"]["phase"] == "pending"
+    finally:
+        restarted.close()
+
+
+def test_recorded_detector_update_fails_without_mutating_the_camera(registry):
+    create, _ = registry
+    store = create()
+    camera = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", source_secret=None, recording_id="a" * 32, enabled=True,
+    ))["camera"]
+    path = "/api/registry/cameras/" + camera["id"]
+    with pytest.raises(ValueError, match="Only live network cameras"):
+        store.request("POST", path, {"revision": 1, "detector": "yolo26n/default"})
+    assert store.request("GET", path)["camera"] == camera
 
 
 def test_competing_edits_have_one_winner_and_stale_status_cannot_overwrite(registry):
@@ -400,6 +470,7 @@ def test_recording_upgrade_preserves_network_camera_and_incident(attribute_datab
             "source_type": "network",
             "recording_id": None,
             "processing_generation": 0,
+            "detector": None,
         }
         assert (
             db.execute("SELECT image FROM boxmot_attributes.incidents WHERE id='saved'").fetchone()["image"] == b"jpg"
@@ -414,6 +485,54 @@ def test_recording_upgrade_preserves_network_camera_and_incident(attribute_datab
         with pytest.raises(errors.CheckViolation), db.transaction():
             db.execute("UPDATE boxmot_attributes.camera_registry SET capture_backend='other' WHERE id='door'")
         raise Rollback
+
+
+def test_schema_eleven_upgrade_preserves_cameras_and_limits_detectors_to_network_sources(attribute_database):
+    """A real v11 upgrade adds an inheriting selector without altering source state."""
+    from boxmot_platform.attributes.database import SCHEMA_VERSION
+    from psycopg import errors
+
+    db = attribute_database
+    ensure_schema(db)
+    with db.transaction(force_rollback=True):
+        db.execute("ALTER TABLE boxmot_attributes.camera_registry DROP COLUMN detector")
+        db.execute("COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:11'")
+        for identity, source_type, source_secret, recording_id in (
+            ("detector-live", "network", '{"name":"camera-streams","key":"SOURCE"}', None),
+            ("detector-recorded", "recording", None, "a" * 32),
+        ):
+            db.execute(
+                "INSERT INTO boxmot_attributes.camera_registry "
+                "(scope,id,name,source_type,source_secret,recording_id,enabled,revision,status) "
+                "VALUES ('detector-upgrade',%s,'Existing camera',%s,%s,%s,TRUE,9,'{\"phase\":\"ready\"}')",
+                (identity, source_type, source_secret, recording_id),
+            )
+        before = db.execute(
+            "SELECT * FROM boxmot_attributes.camera_registry WHERE scope='detector-upgrade' ORDER BY id"
+        ).fetchall()
+        with pytest.raises(ConfigurationError, match="upgrade"):
+            ensure_schema(db)
+        ensure_schema(db, upgrade=True)
+        ensure_schema(db, upgrade=True)
+        after = db.execute(
+            "SELECT * FROM boxmot_attributes.camera_registry WHERE scope='detector-upgrade' ORDER BY id"
+        ).fetchall()
+        assert after == [{**row, "detector": None} for row in before]
+        assert db.execute(
+            "SELECT obj_description(oid,'pg_namespace') AS version FROM pg_namespace "
+            "WHERE nspname='boxmot_attributes'"
+        ).fetchone()["version"] == SCHEMA_VERSION
+        assert db.execute(
+            "SELECT to_regclass('boxmot_attributes.recording_frames') AS frames, "
+            "to_regclass('boxmot_attributes.materializations') AS materializations"
+        ).fetchone() == {
+            "frames": "boxmot_attributes.recording_frames", "materializations": "boxmot_attributes.materializations",
+        }
+        db.execute("UPDATE boxmot_attributes.camera_registry SET detector='yolo26n/default' WHERE id='detector-live'")
+        for identity, detector in (("detector-recorded", "yolo26n/default"),
+                                   ("detector-live", ""), ("detector-live", "x" * 201)):
+            with pytest.raises(errors.CheckViolation), db.transaction():
+                db.execute("UPDATE boxmot_attributes.camera_registry SET detector=%s WHERE id=%s", (detector, identity))
 
 
 def test_process_recording_is_atomic_and_repeated_runs_have_distinct_generations(registry):

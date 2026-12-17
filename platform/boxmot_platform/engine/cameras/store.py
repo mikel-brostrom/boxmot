@@ -9,15 +9,17 @@ from contextlib import contextmanager
 from typing import Any
 
 from boxmot_platform.attributes.database import connect, ensure_schema
+from boxmot_platform.engine.cameras.detectors import validate_camera_detector
 from boxmot_platform.engine.config.cameras import dns_label
 
 _LOCK_NAMESPACE = 1128352842
 _FIELDS = (
-    "id,name,location,source_type,source_secret,recording_id,capture_backend,enabled,"
+    "id,name,location,source_type,source_secret,recording_id,capture_backend,detector,enabled,"
     "processing_generation,revision,status,created_at,updated_at"
 )
 _SPEC_FIELDS = frozenset({
-    "id", "name", "location", "source_type", "source_secret", "recording_id", "capture_backend", "enabled", "revision",
+    "id", "name", "location", "source_type", "source_secret", "recording_id", "capture_backend", "detector",
+    "enabled", "revision",
 })
 _RESERVED_CAMERA_IDS = frozenset(
     {"monitor", "postgres", "vllm", "maintenance", "association", "camera-registry", "media", "media-udp"}
@@ -92,6 +94,9 @@ def _spec(body: dict[str, Any], current: dict[str, Any] | None = None) -> dict[s
     capture_backend = data.get("capture_backend", "ffmpeg")
     if capture_backend not in ("ffmpeg", "gstreamer"):
         raise ValueError("Camera capture_backend must be 'ffmpeg' or 'gstreamer'.")
+    detector = validate_camera_detector(data.get("detector"))
+    if source_type != "network" and detector is not None:
+        raise ValueError("Only live network cameras support detector selection.")
     return {
         "id": data["id"],
         "name": _text(data.get("name"), "Camera name", 100),
@@ -100,6 +105,7 @@ def _spec(body: dict[str, Any], current: dict[str, Any] | None = None) -> dict[s
         "recording_id": recording_id,
         "source_secret": source,
         "capture_backend": capture_backend,
+        "detector": detector,
         "enabled": enabled,
     }
 
@@ -236,8 +242,8 @@ class RegistryStore:
             raise RegistryConflict("This camera registry has reached its 64-camera limit.")
         row = db.execute(
             "INSERT INTO boxmot_attributes.camera_registry"
-            "(scope,id,name,location,source_type,source_secret,recording_id,capture_backend,enabled,status) "
-            f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING {_FIELDS}",
+            "(scope,id,name,location,source_type,source_secret,recording_id,capture_backend,detector,enabled,status) "
+            f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING {_FIELDS}",
             (
                 self.scope,
                 spec["id"],
@@ -247,6 +253,7 @@ class RegistryStore:
                 _json(spec["source_secret"]) if spec["source_secret"] is not None else None,
                 spec["recording_id"],
                 spec["capture_backend"],
+                spec["detector"],
                 spec["enabled"],
                 _json(self._pending()),
             ),
@@ -292,7 +299,7 @@ class RegistryStore:
                 raise RegistryConflict("Invalidate active calibration before changing this camera's source.")
         row = db.execute(
             "UPDATE boxmot_attributes.camera_registry SET name=%s,location=%s,source_secret=%s,"
-            "capture_backend=%s,enabled=%s,"
+            "capture_backend=%s,detector=%s,enabled=%s,"
             "revision=revision+1,status=%s,updated_at=clock_timestamp() WHERE scope=%s AND id=%s "
             f"RETURNING {_FIELDS}",
             (
@@ -300,6 +307,7 @@ class RegistryStore:
                 spec["location"],
                 _json(spec["source_secret"]) if spec["source_secret"] is not None else None,
                 spec["capture_backend"],
+                spec["detector"],
                 spec["enabled"],
                 _json(self._pending()),
                 self.scope,

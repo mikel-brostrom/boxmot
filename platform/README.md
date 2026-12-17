@@ -79,6 +79,15 @@ groups need no calibration; stream credentials remain in Kubernetes Secrets.
 Select **FFmpeg** or **GStreamer** independently for each camera. The choice is
 saved in PostgreSQL; stop tracking before editing it. Both CLI images include
 the capture dependencies, and FFmpeg remains the default.
+For registered live cameras, open **Cameras → select a camera → Tracking → Detector**
+to select an authored detector profile and **Apply detector**. PostgreSQL retains
+this per-camera choice. Applying it restarts only that camera's worker, resetting
+track IDs, live counts and dwell timers; saved rules and evidence remain. Initial
+model downloads can extend the pause. The profile supplies its image size and
+confidence threshold; the camera retains its tracker, device and class filter.
+Incompatible geometry or class meanings are rejected before changing the worker.
+Choose **Deployment default** to restore the administrator's original settings.
+Recordings continue to use their processing configuration and materializations.
 Enable [recording uploads](../docs/integrations/kubernetes.md#upload-recorded-image-sequences)
 to import image sequences or a complete MOT dataset folder. **Process recording**
 saves every frame's tracking results in PostgreSQL. **Recordings** plays the saved
@@ -139,7 +148,7 @@ rule type and review status to filter its inbox. Live region counts, queue dwell
 statistics and a time-weighted activity heatmap use the same observed tracks.
 The [incident overlay](deploy/helm/examples/incidents.yaml)
 sets independent per-camera age, count and byte limits; existing databases need
-the explicit schema upgrade (currently version 11).
+the explicit schema upgrade (currently version 12).
 
 <table>
   <thead>

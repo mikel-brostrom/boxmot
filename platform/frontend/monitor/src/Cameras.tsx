@@ -9,6 +9,7 @@ import { MaterializationImport } from "./MaterializationImport";
 import type { RecordingLimits } from "./recordings";
 import { RecordingProgress } from "./RecordingProgress";
 import type { RecordingRun } from "./recordingPlayback";
+import { CameraDetectorSettings } from "./CameraDetectorSettings";
 
 export type RegisteredCamera = {
   id: string;
@@ -21,6 +22,7 @@ export type RegisteredCamera = {
   enabled: boolean;
   revision: number;
   processing_generation?: number;
+  detector?: string | null;
   status: { phase: string; message: string; observed_revision: number };
 };
 type CameraDraft = Pick<
@@ -379,7 +381,14 @@ export function Cameras({
           ),
         ]);
         if (!controller.signal.aborted) {
-          setRegistered(cameraResult.cameras);
+          setRegistered((current) =>
+            cameraResult.cameras.map((camera) => {
+              const previous = current.find((item) => item.id === camera.id);
+              return previous && previous.revision > camera.revision
+                ? previous
+                : camera;
+            }),
+          );
           setManagedGroups(groupResult.groups);
           setLoaded(true);
         }
@@ -943,6 +952,21 @@ export function Cameras({
                 </p>
               )}
               {record.status.message && <p>{record.status.message}</p>}
+              {record.source_type !== "recording" && (
+                <CameraDetectorSettings
+                  key={record.id}
+                  camera={record}
+                  disabled={busy || showSettings}
+                  request={request}
+                  onSaved={(camera) =>
+                    setRegistered((items) =>
+                      items.map((item) =>
+                        item.id === camera.id ? camera : item,
+                      ),
+                    )
+                  }
+                />
+              )}
               {showSettings && (
                 <p className="muted">
                   Save or cancel your edits before changing{" "}

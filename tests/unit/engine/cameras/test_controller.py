@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 import pytest
 import yaml
 from boxmot_platform.engine.cameras.controller import ControllerConfig, reconcile_camera, render_camera
+from boxmot_platform.engine.cameras.detectors import CameraDetectorError
 from boxmot_platform.engine.cameras.kubernetes import (
     KubernetesClient,
     KubernetesError,
@@ -248,6 +249,77 @@ def test_capture_backend_changes_worker_config_and_restart_checksum(config, came
             render_camera(config, {**camera, "capture_backend": invalid})
 
 
+def test_detector_change_restarts_only_its_camera_and_default_restores_template(config, camera):
+    """A compatible switch changes only this worker's config and pod checksum."""
+    client = FakeKubernetes()
+    other = {**camera, "id": "yard"}
+    reconcile_camera(config, client, camera)
+    reconcile_camera(config, client, other)
+    client.converge()
+    client.converge("test-yard")
+    before = copy.deepcopy(client.objects)
+    writes = len(client.writes)
+    selected = {**camera, "detector": "yolo26n/default", "revision": 2}
+    assert reconcile_camera(config, client, selected)["phase"] == "starting"
+    assert client.writes[writes:] == [
+        ("replace", ("ConfigMap", "test-door-config")),
+        ("replace", ("Deployment", "test-door")),
+    ]
+    for key in before.keys() - {("ConfigMap", "test-door-config"), ("Deployment", "test-door")}:
+        assert client.objects[key] == before[key]
+    worker = client.objects[("Deployment", "test-door")]
+    assert worker["spec"]["template"]["spec"] == before[("Deployment", "test-door")]["spec"]["template"]["spec"]
+    profile = yaml.safe_load(client.objects[("ConfigMap", "test-door-config")]["data"]["stream.yaml"])
+    assert profile["tracking"] == {
+        "detector": "yolo26n/default", "conf": 0.25, "imgsz": [640, 640], "geometry": "aabb",
+    }
+    client.converge()
+    assert reconcile_camera(config, client, selected)["phase"] == "ready"
+    assert len(client.writes) == writes + 2
+    reconcile_camera(config, client, {**selected, "detector": None, "revision": 3})
+    restored = client.objects[("ConfigMap", "test-door-config")]
+    assert restored["data"] == before[("ConfigMap", "test-door-config")]["data"]
+    assert render_camera(config, {**camera, "detector": None}) == render_camera(config, camera)
+
+
+@pytest.mark.parametrize("selection", ["yolo11l-mmot-obb/default", "yolox-x-visdrone/default", "unknown/default"])
+def test_incompatible_detector_leaves_existing_camera_workload_untouched(config, camera, selection):
+    client = FakeKubernetes()
+    reconcile_camera(config, client, camera)
+    client.converge()
+    before = copy.deepcopy(client.objects)
+    writes = list(client.writes)
+    with pytest.raises(CameraDetectorError):
+        reconcile_camera(config, client, {**camera, "detector": selection, "revision": 2})
+    assert client.objects == before and client.writes == writes
+
+
+def test_unknown_deployment_detector_blocks_override_before_contacting_cluster(config, camera):
+    templates = list(yaml.safe_load_all(config.manifest_template))
+    stream = next(item for item in templates if item["kind"] == "ConfigMap")
+    profile = yaml.safe_load(stream["data"]["stream.yaml"])
+    profile["tracking"] = {"experiment": None, "detector": "/private/custom.pt"}
+    stream["data"]["stream.yaml"] = yaml.safe_dump(profile)
+    config = replace(config, manifest_template=yaml.safe_dump_all(templates))
+
+    class NoClusterAccess:
+        def get(self, *args):
+            raise AssertionError("Compatibility must be checked before accessing Kubernetes.")
+
+    with pytest.raises(CameraDetectorError, match="Cannot verify"):
+        reconcile_camera(config, NoClusterAccess(), {**camera, "detector": "yolo26n/default"})
+
+
+def test_recording_detector_override_is_rejected_without_writes(config, camera):
+    config = replace(config, recordings_claim="recorded-frames")
+    recorded = {**camera, "source_type": "recording", "source_secret": None,
+                "recording_id": "a" * 32, "detector": "yolo26n/default"}
+    client = FakeKubernetes()
+    with pytest.raises(CameraDetectorError, match="only for live cameras"):
+        reconcile_camera(config, client, recorded)
+    assert client.writes == []
+
+
 def test_enable_restart_and_disable_converge_without_replacing_storage(config, camera):
     client = FakeKubernetes()
     assert reconcile_camera(config, client, camera)["phase"] == "starting"
@@ -372,7 +444,8 @@ def test_api_client_reads_rotating_token_and_sanitizes_errors(tmp_path):
         client.get("Deployment", "../door")
 
 
-def test_runtime_binds_scope_and_acquires_leadership_once_across_poll_cycles(config, camera, monkeypatch):
+@pytest.mark.parametrize("detector", [None, "yolo11l-mmot-obb/default"])
+def test_runtime_binds_scope_and_acquires_leadership_once_across_poll_cycles(config, camera, monkeypatch, detector):
     """Repeated polls neither accumulate advisory locks nor duplicate unchanged pods."""
     from boxmot_platform.engine.cameras import controller, store
 
@@ -381,6 +454,7 @@ def test_runtime_binds_scope_and_acquires_leadership_once_across_poll_cycles(con
     clients = []
     client = FakeKubernetes()
     queries = []
+    camera = {**camera, "detector": detector}
 
     class Stop:
         stopped = False
@@ -439,7 +513,13 @@ def test_runtime_binds_scope_and_acquires_leadership_once_across_poll_cycles(con
     controller.run_controller(config, Stop())
     assert bound == [("boxmot", "test")]
     assert sum("pg_try_advisory_lock" in query for query in queries) == 1
-    assert len(statuses) == 2 and len(client.writes) == 5
+    assert len(statuses) == 2
+    if detector is None:
+        assert len(client.writes) == 5
+    else:
+        assert client.writes == []
+        assert all(status["phase"] == "error" and status["code"] == "detector_incompatible" for status in statuses)
+        assert all("different box geometry" in status["message"] for status in statuses)
     assert connection.closed and clients[0].closed
 
 

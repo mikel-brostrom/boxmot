@@ -244,6 +244,7 @@ def test_upgrade_version_nine_preserves_registered_recordings_and_existing_resul
         db.execute("DROP TABLE boxmot_attributes.recording_frames")
         db.execute("DROP TABLE boxmot_attributes.recording_runs")
         db.execute("ALTER TABLE boxmot_attributes.camera_registry DROP COLUMN processing_generation")
+        db.execute("ALTER TABLE boxmot_attributes.camera_registry DROP COLUMN detector")
         db.execute("COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:9'")
         # A schema-9 installation has recording cameras and sampled evidence.
         db.execute(

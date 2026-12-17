@@ -68,6 +68,71 @@ test("camera registration and independent groups persist through the real gatewa
   await expect(
     page.getByRole("button", { name: "Disable tracking", exact: true }),
   ).toBeVisible();
+  const detectorCatalog = await (
+    await page.request.get("/api/registry/detectors")
+  ).json();
+  const detector = detectorCatalog.detectors.find((item: { id: string }) =>
+    item.id.startsWith("yolo26n/"),
+  );
+  expect(detector).toBeDefined();
+  const workload = page.getByRole("region", {
+    name: "Camera workload",
+    exact: true,
+  });
+  const detectorSummary = workload.locator("summary", {
+    hasText: /^Detector$/,
+  });
+  await detectorSummary.click();
+  const detectorSelector = workload.getByRole("combobox", {
+    name: "Detector for fixture-reg-camera",
+    exact: true,
+  });
+  const beforeDetector = (
+    await (await page.request.get("/api/registry/cameras")).json()
+  ).cameras[0];
+  await detectorSelector.selectOption(detector.id);
+  await workload
+    .getByRole("button", { name: "Apply detector", exact: true })
+    .click();
+  await expect(workload).toContainText("Detector change requested.");
+  await expect(workload).not.toContainText("Running detector:");
+  const changedDetector = (
+    await (await page.request.get("/api/registry/cameras")).json()
+  ).cameras[0];
+  expect(changedDetector).toMatchObject({
+    detector: detector.id,
+    enabled: true,
+    source_secret: beforeDetector.source_secret,
+    capture_backend: "gstreamer",
+    revision: beforeDetector.revision + 1,
+  });
+  await page.reload();
+  await openCameras();
+  await page
+    .getByRole("region", { name: "Registered cameras" })
+    .getByRole("button", { name: /Saved registry check/ })
+    .click();
+  await detectorSummary.click();
+  await expect(detectorSelector).toHaveValue(detector.id);
+  await expect(workload).not.toContainText("Running detector:");
+  await detectorSelector.selectOption("");
+  await workload
+    .getByRole("button", { name: "Apply detector", exact: true })
+    .click();
+  await expect(workload).toContainText(
+    "Requested detector: Deployment default",
+  );
+  const restoredDetector = (
+    await (await page.request.get("/api/registry/cameras")).json()
+  ).cameras[0];
+  expect(restoredDetector).toMatchObject({
+    detector: null,
+    enabled: true,
+    source_secret: beforeDetector.source_secret,
+    capture_backend: "gstreamer",
+    revision: changedDetector.revision + 1,
+  });
+  await detectorSummary.click();
   await page.getByText("Create camera group", { exact: true }).click();
   await page.getByLabel("Group ID", { exact: true }).fill("fixture-reg-floor");
   await page.getByLabel("Group name", { exact: true }).fill("Registry floor");

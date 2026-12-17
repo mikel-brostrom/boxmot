@@ -17,6 +17,7 @@ import yaml
 from boxmot.utils import logger as LOGGER
 from boxmot.utils.config import ConfigurationError
 from boxmot_platform.attributes.database import connect
+from boxmot_platform.engine.cameras.detectors import CameraDetectorError, apply_camera_detector
 from boxmot_platform.engine.cameras.kubernetes import (
     KubernetesClient,
     KubernetesError,
@@ -133,7 +134,7 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
     """Replace exact identity/Secret-reference tokens without interpolating YAML.
 
     Human labels and locations never enter workload specs. Only the validated
-    camera ID, Secret reference, capture backend and desired enable flag affect Kubernetes.
+    camera ID, Secret reference, capture backend, detector and enable flag affect Kubernetes.
     """
     camera_id = camera["id"]
     if not isinstance(camera_id, str) or len(camera_id) > 20 or not _DNS.fullmatch(camera_id):
@@ -163,6 +164,9 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
     capture_backend = camera.get("capture_backend", "ffmpeg")
     if capture_backend not in ("ffmpeg", "gstreamer"):
         raise ValueError("Invalid camera capture backend.")
+    detector = camera.get("detector")
+    if recorded and detector is not None:
+        raise CameraDetectorError("Detector overrides are available only for live cameras.")
     prefix = f"{config.resource_prefix}-{_ID}"
     replacements = {_ID: camera_id, _SECRET: secret["name"], _KEY: secret["key"]}
     for suffix in ("", "-config", "-outputs", "-models", "-out-gc"):
@@ -181,6 +185,8 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
     if not isinstance(profile, dict):
         raise ValueError("Camera stream configuration must be a mapping.")
     profile["capture_backend"] = capture_backend
+    if detector is not None:
+        profile["tracking"] = apply_camera_detector(profile.get("tracking", {}), detector)
     if recorded:
         generation = camera.get("processing_generation", 0)
         if type(generation) is not int or generation < 0:
@@ -346,6 +352,14 @@ def run_controller(config: ControllerConfig, stop_event: threading.Event | None 
                     health.heartbeat = time.monotonic()
                     try:
                         status = reconcile_camera(config, client, camera)
+                    except CameraDetectorError as exc:
+                        health.failures += 1
+                        status = {
+                            "phase": "error",
+                            "observed_revision": camera["revision"],
+                            "message": str(exc),
+                            "code": "detector_incompatible",
+                        }
                     except (KubernetesError, ValueError, KeyError) as exc:
                         health.failures += 1
                         status = {

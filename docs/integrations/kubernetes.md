@@ -194,7 +194,7 @@ environment until restarted; increment `secretRevision` in `environment.yaml`
 and run the Helm upgrade again. This is credential injection, not a database
 password-rotation procedure.
 
-An existing schema version 1–10 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
+An existing schema version 1–11 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
 before camera clients start. A new database initializes automatically. The
 PostgreSQL role must be able to create the `boxmot_attributes` schema and
 read/write its tables and sequences.
@@ -509,7 +509,9 @@ and credentials are not in the chart.
 
 ## Upgrade the schema and install
 
-Schema version 11 adds the materialization catalog and recording bindings;
+Schema version 12 adds independent detector selections for registered live cameras;
+existing cameras retain deployment defaults. Version 11 added the materialization
+catalog and recording bindings;
 artifacts remain on shared storage. Version 10 added saved recording runs,
 per-frame tracking results and explicit processing requests. Version 9 introduced
 uploaded recording sources.
@@ -518,7 +520,7 @@ existing cameras. Version 7 introduced camera zones, dwell rules, incident
 snapshots and acknowledgement records; version 6 introduced camera registration,
 controller ownership and independent group modes. The additive
 upgrade preserves runs, outcomes, sampled frames/crops, calibration and registry records.
-New databases initialize automatically; existing version 1–10 databases
+New databases initialize automatically; existing version 1–11 databases
 need an explicit additive upgrade before updated clients start, even when
 incidents, registration and association are disabled. Existing groups retain overlapping mode
 and their saved calibration. Helm never runs
@@ -559,10 +561,10 @@ helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   --set dashboard.enabled=false \
   --set recordings.enabled=false --set materializations.enabled=false \
   --set association.enabled=false \
-  --set migration.enabled=true --set-string migration.id=v11-001
+  --set migration.enabled=true --set-string migration.id=v12-001
 kubectl -n boxmot-helm wait --for=condition=complete \
-  job/boxmot-db-upgrade-v11-001 --timeout=900s
-kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v11-001 > schema-upgrade.log
+  job/boxmot-db-upgrade-v12-001 --timeout=900s
+kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v12-001 > schema-upgrade.log
 helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml \
   --set migration.enabled=false --wait --timeout 30m
@@ -971,7 +973,7 @@ number waiting, while dwell alerts on an individual staying too long. Use the
 detector's vehicle class IDs for a loading or parking region. These rules
 measure observed presence in the drawn area.
 
-Upgrade existing databases to [schema version 11](#upgrade-the-schema-and-install)
+Upgrade existing databases to [schema version 12](#upgrade-the-schema-and-install)
 first. Layer the incident example onto your existing camera and image settings:
 
 ```bash
@@ -1338,7 +1340,7 @@ before importing. When using `persistence.existingClaim`, provision or expand
 that claim separately. Keep the appropriate access mode from the recordings
 overlay for your cluster.
 
-Existing installations must upgrade to database schema 11 with the documented
+Existing installations must upgrade to database schema 12 with the documented
 `stream-db upgrade` procedure before starting the new application version.
 Network-camera records, rules and evidence are retained by the upgrade.
 
@@ -1501,6 +1503,32 @@ active calibration before changing a camera's source reference. Also invalidate
 it after moving the camera, changing optics, or replacing the feed behind the
 same Secret key; Secret contents are outside the registry's visibility.
 
+For a registered live camera, expand **Tracking → Detector**, choose an authored
+model/checkpoint and select **Apply detector**. This persists an independent
+selection in PostgreSQL and restarts only that camera's worker. Track IDs, current
+counts and dwell timers restart; saved rules and evidence remain. Model download
+and startup time determine the pause. **Deployment default** clears the override.
+Recordings use their existing processing configuration and cached model provenance.
+
+The selected profile supplies confidence and input image size. The deployment
+still controls tracker, ReID, hardware and class filters. Geometry and active class
+IDs must retain their meanings; incompatible choices are reported without changing
+the running worker. Unknown custom base-model metadata also requires administrator
+configuration before switching. A failed model download or insufficient resources
+can keep the camera unavailable; choose its previous model or **Deployment default**
+and apply again. Models are loaded by the worker, not by the dashboard catalog.
+
+The read-only `GET /api/registry/detectors` endpoint lists authored selections and
+metadata. Update a live camera through its usual revision-checked API:
+
+```json
+{"revision": 4, "detector": "yolo26n/default"}
+```
+
+Send `"detector": null` to restore deployment defaults. Installations upgrading from
+an earlier version must run the explicit [schema 12 upgrade](#upgrade-the-schema-and-install)
+with application clients stopped before starting the new version.
+
 Registry mode needs a release/fullname of at most 24 characters so all generated
 resource names fit. Keep its registry scope, namespace and resource prefix
 stable. The controller records that binding and refuses a different destination
@@ -1523,7 +1551,7 @@ tracking continues independently. The optional association service below consume
 active versions. Calibration does not synchronize camera clocks or estimate lens
 parameters from a ChArUco board.
 
-Upgrade existing databases to schema version 11 using the procedure above, and
+Upgrade existing databases to schema version 12 using the procedure above, and
 build an image containing the calibration UI and backend:
 
 ```bash

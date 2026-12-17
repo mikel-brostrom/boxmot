@@ -490,6 +490,7 @@ def test_schema_ten_upgrade_preserves_recording_tables_and_catalogs_import(attri
     with db.transaction():
         db.execute("DROP TABLE boxmot_attributes.materialization_recordings")
         db.execute("DROP TABLE boxmot_attributes.materializations")
+        db.execute("ALTER TABLE boxmot_attributes.camera_registry DROP COLUMN detector")
         db.execute("COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:10'")
         with pytest.raises(ConfigurationError, match="schema version"):
             ensure_schema(db)

@@ -184,6 +184,10 @@ class MonitorGateway:
             return {"enabled": self._registry is not None}
         if self._registry is None:
             raise KeyError("Camera registration is not enabled.")
+        if method == "GET" and parsed.path == "/api/registry/detectors":
+            from boxmot_platform.engine.cameras.detectors import camera_detector_catalog
+
+            return {"detectors": camera_detector_catalog()}
         self._refresh_registry()
         if re.fullmatch(r"/api/registry/groups(?:/[a-z0-9-]+/mode)?", parsed.path):
             result = self._groups.request(
