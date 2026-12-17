@@ -122,6 +122,113 @@ async function settled(predicate: () => boolean): Promise<void> {
   assert.ok(predicate(), "Expected queued buffer work to settle.");
 }
 
+test("worker lookahead retains compressed images and promotes a cached SVG frame only once", async (context) => {
+  const pending = deferred<void>();
+  let decodes = 0;
+  const { buffer, requests, created } = setup(
+    context,
+    respondWithFrames,
+    () => {
+      decodes++;
+      return pending.promise;
+    },
+  );
+  buffer.setCapacity(2);
+  buffer.setDecodeImages(false);
+  await buffer.prepare(0, 10, 1);
+  const compressed = buffer.ready(0)!;
+  assert.ok(compressed.live_blob instanceof Blob);
+  assert.equal(buffer.isDecoded(compressed), false);
+  assert.equal(decodes, 0);
+  assert.deepEqual(imageIndices(requests), [0, 1]);
+  assert.equal(created.length, 2);
+
+  buffer.setDecodeImages(true);
+  assert.equal(buffer.ready(0), undefined);
+  const first = buffer.frame(0),
+    second = buffer.frame(0);
+  await settled(() => decodes === 1);
+  assert.equal(buffer.ready(0), undefined);
+  assert.equal(buffer.decodeLimited(0), true);
+  pending.resolve();
+  assert.equal(await first, compressed);
+  assert.equal(await second, compressed);
+  assert.equal(buffer.ready(0), compressed);
+  assert.equal(buffer.isDecoded(compressed), true);
+  assert.equal(await buffer.frame(0), compressed);
+  assert.equal(decodes, 1);
+  assert.deepEqual(imageIndices(requests), [0, 1]);
+  assert.equal(created.length, 2);
+});
+
+test("switching to SVG while an encoded request is arriving waits for decoding", async (context) => {
+  const response = deferred<Response>(),
+    decode = deferred<void>();
+  let decoding = false;
+  const { buffer, requests } = setup(
+    context,
+    (path) =>
+      path.startsWith("/images/") ? response.promise : respondWithFrames(path),
+    () => {
+      decoding = true;
+      return decode.promise;
+    },
+  );
+  buffer.setDecodeImages(false);
+  const result = buffer.frame(5);
+  await settled(() => imageIndices(requests).length === 1);
+  buffer.setDecodeImages(true);
+  response.resolve(imageResponse());
+  await settled(() => decoding);
+  assert.equal(buffer.ready(5), undefined);
+  decode.resolve();
+  const ready = await result;
+  assert.equal(buffer.ready(5), ready);
+  assert.equal(buffer.isDecoded(ready), true);
+});
+
+test("failed cached-image promotion releases its URL and a retry fetches a fresh image", async (context) => {
+  let decodes = 0;
+  const { buffer, requests, revoked } = setup(
+    context,
+    respondWithFrames,
+    async () => {
+      if (++decodes === 1) throw new Error("Invalid image");
+    },
+  );
+  buffer.setDecodeImages(false);
+  const compressed = await buffer.frame(3);
+  buffer.setDecodeImages(true);
+  await assert.rejects(buffer.frame(3), /Invalid image/);
+  assert.equal(buffer.ready(3), undefined);
+  assert.equal(revoked.filter((url) => url === compressed.image).length, 1);
+  const retried = await buffer.frame(3);
+  assert.notEqual(retried.image, compressed.image);
+  assert.equal(buffer.ready(3), retried);
+  assert.equal(buffer.isDecoded(retried), true);
+  assert.deepEqual(imageIndices(requests), [3, 3]);
+});
+
+test("disposing a buffer during promotion cannot publish or retain the decoded image", async (context) => {
+  const pending = deferred<void>();
+  let decoding = false;
+  const { buffer, revoked } = setup(context, respondWithFrames, () => {
+    decoding = true;
+    return pending.promise;
+  });
+  buffer.setDecodeImages(false);
+  const compressed = await buffer.frame(2);
+  buffer.setDecodeImages(true);
+  const result = buffer.frame(2);
+  await settled(() => decoding);
+  buffer.dispose();
+  pending.resolve();
+  await assert.rejects(result, { name: "AbortError" });
+  assert.equal(buffer.ready(2), undefined);
+  assert.equal(buffer.isDecoded(compressed), false);
+  assert.equal(revoked.filter((url) => url === compressed.image).length, 1);
+});
+
 test("sampled playback requests only display images while preserving complete metadata history", async (context) => {
   const { buffer, requests } = setup(context, respondWithFrames);
   buffer.setCapacity(4);

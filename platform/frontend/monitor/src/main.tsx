@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { Authentication, SessionControls } from "./Authentication";
 import { apiFetch } from "./auth.ts";
@@ -50,11 +56,16 @@ import type {
 } from "./Notifications";
 import { CameraFeed } from "./CameraFeed";
 import { recordingTime } from "./recordingPlayback";
+import { RecordingCanvas } from "./RecordingCanvas";
 import { retainFrame } from "./live";
 import { trackColor } from "./trackColors";
 import { selectionGuides } from "./selectionGuides";
 import { useVideoRules, VideoRules } from "./VideoRules";
-import type { TrackTrajectory } from "./trajectories";
+import {
+  buildTrajectories,
+  type TrackTrajectory,
+  type TrajectoryFrame,
+} from "./trajectories";
 import { AssociationStatus, GlobalIdentity } from "./Association";
 import {
   associationInScope,
@@ -236,6 +247,11 @@ function CameraView({
   emptyText,
   trajectories = [],
   trajectoryStatus,
+  trajectoryFrames,
+  recordingPlaying = false,
+  recordingWorker = false,
+  onRecordingWorkerFailure,
+  onFramePresented,
   showTrajectories,
   onToggleTrajectories,
   showRules,
@@ -260,6 +276,11 @@ function CameraView({
   emptyText?: string;
   trajectories?: TrackTrajectory[];
   trajectoryStatus?: string;
+  trajectoryFrames?: TrajectoryFrame[];
+  recordingPlaying?: boolean;
+  recordingWorker?: boolean;
+  onRecordingWorkerFailure?: () => void;
+  onFramePresented?: (frame: Frame) => void;
   showTrajectories: boolean;
   onToggleTrajectories: () => void;
   showRules: boolean;
@@ -293,6 +314,14 @@ function CameraView({
       : 1;
   const recording = camera.source_type === "recording";
   const cameraName = camera.name || camera.id;
+  const renderInWorker = recording && recordingWorker;
+  const renderedTrajectories =
+    recordingPlaying && !renderInWorker && frame && trajectoryFrames
+      ? buildTrajectories(trajectoryFrames, frame)
+      : trajectories;
+  useLayoutEffect(() => {
+    if (recordingPlaying && frame && !renderInWorker) onFramePresented?.(frame);
+  }, [recordingPlaying, frame, renderInWorker, onFramePresented]);
   const selectedTrack =
     frame && selected
       ? frame.tracks.find(
@@ -372,6 +401,20 @@ function CameraView({
           video || (
             <div className="camera-empty">Video paused while out of view.</div>
           )
+        ) : frame && renderInWorker ? (
+          <RecordingCanvas
+            frame={frame}
+            history={trajectoryFrames ?? []}
+            zones={rules.zones}
+            selected={selected}
+            showRules={rulesAvailable && showRules}
+            showTrajectories={showTrajectories}
+            width={imageSize.width}
+            height={imageSize.height}
+            choose={choose}
+            onPresented={onFramePresented!}
+            onFailure={onRecordingWorkerFailure!}
+          />
         ) : frame ? (
           <svg
             viewBox={`0 0 ${frame.width} ${frame.height}`}
@@ -414,7 +457,7 @@ function CameraView({
             )}
             {showTrajectories &&
               !historical &&
-              trajectories.map((trajectory) => (
+              renderedTrajectories.map((trajectory) => (
                 <g
                   key={trajectory.trackId}
                   className="track-trajectory"
@@ -534,7 +577,7 @@ function CameraView({
             </p>
           </div>
         )}
-        {!videoMode && frame && (
+        {!videoMode && frame && !renderInWorker && (
           <span className="frame-stamp">
             {recording
               ? `Frame ${frame.frame_index + 1} · ${recordingTime(frame.timestamp_s)}`

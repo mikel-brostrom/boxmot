@@ -97,9 +97,11 @@ and estimated remaining time. Processing runs as fast as available resources all
 source FPS controls timestamps and buffered playback. **Run again** creates a
 separate run. Source images remain on the
 recordings volume; saved results have independent per-camera retention limits.
-Playing recordings share a preview budget. When the browser is busy, the player
-loads fewer display frames to maintain the selected speed; **Playback details**
-shows the preview rate. Pausing and stepping still exposes every saved frame.
+Playing recordings share bounded image buffers. When the browser is busy, the player
+waits for each frame by default. Recordings have no shared frame-rate cap and use
+separate browser rendering workers where supported. Choose **Adaptive preview**
+in **Playback details** to allow frame sampling for that video. Seeking and
+stepping always expose every saved frame.
 Enable [materialization reuse](../docs/integrations/kubernetes.md#run-existing-materializations)
 to run trackers and rules on existing cached detections and embeddings. In
 **Cameras → Use materialization**, compare frame counts, detections, embeddings,

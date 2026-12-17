@@ -1303,13 +1303,21 @@ are separate from the existing retention budgets for generated evidence.
    **Run again** explicitly requests the next run.
 
 Processing speed follows available compute; playback follows the recording's
-FPS and the chosen playback speed. Playing recordings share a preview budget
-of up to 60 displayed frames per second. When decoding or rendering falls behind,
-the player reduces the display rate and downloads only the selected preview
-frames. The media clock still follows the chosen speed, and each displayed image
-keeps its exact tracking overlays. **Playback details** shows the current preview
-rate alongside the source FPS. Pausing another recording gives the remaining
-players more of the budget; stopping all playback resets the adaptive limit.
+FPS and the chosen playback speed. **Every frame** is the default playback mode:
+each saved frame is presented in order, and multiple recordings have no shared
+frame-rate cap. Each playing recording uses a separate browser worker for image
+rendering, track geometry, rule counts and trajectories where supported. Image
+and overlays are presented together before playback advances. Unsupported
+browsers or worker failures use the regular renderer. Paused inspection retains
+exact frame stepping and mouse/keyboard object selection.
+
+If the browser cannot keep up, **Every frame** slows playback rather than skipping
+frames. For time-based previews, select **Adaptive preview** in **Playback
+details**. Only that recording may sample display frames when it falls behind;
+its setting does not reduce other recordings' frame rates. Each player starts at
+full source FPS, and pausing resets its adaptive limit. **Playback details** shows
+the preview rate alongside source FPS; this is the scheduled rate, not a measured
+throughput guarantee. Extra server CPU does not allocate cores to the browser.
 Decoded lookahead targets 192 MiB shared and 96 MiB per player, with a minimum of
 two frames per player even for very large images. If required images are not
 available, playback holds the current image and overlays, pauses the media clock,

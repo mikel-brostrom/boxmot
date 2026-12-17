@@ -22,9 +22,15 @@ async function fixture(page: Page, cameraIds = cameras) {
   };
   page.on("pageerror", (error) => state.errors.push(error.message));
   await page.addInitScript(() => {
+    // Keep decode-pressure tests on the SVG fallback; the worker has its own integration cases.
+    Object.defineProperty(window, "Worker", {
+      value: undefined,
+      configurable: true,
+    });
     const probe = ((window as any).recordingProbe = {
       decodeDelay: 0,
       pairingErrors: [] as string[],
+      presented: {} as Record<string, number[]>,
       blobs: new Map<string, { camera: string; index: number }>(),
     });
     let tail: Promise<unknown> = Promise.resolve();
@@ -179,7 +185,7 @@ async function fixture(page: Page, cameraIds = cameras) {
   }
   await page.evaluate(() => {
     const probe = (window as any).recordingProbe;
-    const observer = new MutationObserver(() => {
+    const observe = () => {
       for (const card of document.querySelectorAll(".camera-card")) {
         const svg = card.querySelector(".camera-image > svg");
         const frame = probe.blobs.get(
@@ -195,6 +201,8 @@ async function fixture(page: Page, cameraIds = cameras) {
             ?.getAttribute("points")
             ?.split(",")[0],
         );
+        const presented = (probe.presented[frame.camera] ||= []);
+        if (presented.at(-1) !== index) presented.push(index);
         if (
           frame.camera !== card.getAttribute("aria-label") ||
           frame.index !== index ||
@@ -204,7 +212,9 @@ async function fixture(page: Page, cameraIds = cameras) {
             `${frame.camera}:${frame.index} image paired with frame ${index} and box ${x}`,
           );
       }
-    });
+    };
+    const observer = new MutationObserver(observe);
+    observe();
     observer.observe(document.querySelector(".camera-grid")!, {
       subtree: true,
       attributes: true,
@@ -282,80 +292,107 @@ async function sample(page: Page, milliseconds: number, ids = cameras) {
   );
 }
 
-test("concurrent recordings adapt preview work while keeping media speed, fair sharing and exact frame selection", async ({
+const mode = (page: Page, camera: string) =>
+  page.getByRole("combobox", {
+    name: `Playback mode for ${camera}`,
+    exact: true,
+  });
+const presented = (page: Page, camera: string): Promise<number[]> =>
+  page.evaluate(
+    (id) => [...((window as any).recordingProbe.presented[id] || [])],
+    camera,
+  );
+
+function expectConsecutive(indices: number[]) {
+  expect(indices.length).toBeGreaterThan(1);
+  expect(indices).toEqual(
+    Array.from({ length: indices.length }, (_, i) => indices[0] + i),
+  );
+}
+
+async function pauseAll(page: Page) {
+  await page.evaluate(() =>
+    document
+      .querySelectorAll<HTMLButtonElement>('[aria-label^="Pause results for "]')
+      .forEach((button) => button.click()),
+  );
+}
+
+test("every-frame is the default and presents consecutive frames under shared decode pressure", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  for (const camera of cameras)
+    await expect(mode(page, camera)).toHaveValue("every-frame");
+  await page.evaluate(() => {
+    (window as any).recordingProbe.decodeDelay = 40;
+  });
+  await startAll(page);
+  for (const camera of cameras) {
+    await expect
+      .poll(async () => (await presented(page, camera)).length)
+      .toBeGreaterThan(12);
+    await expect(preview(page, camera)).toContainText("Target: 30 FPS");
+  }
+  // A main-thread interruption must not make the media clock jump over source frames.
+  await page.evaluate(() => {
+    const until = performance.now() + 150;
+    while (performance.now() < until) {
+      /* deliberate browser pressure */
+    }
+  });
+  await page.waitForTimeout(600);
+  await pauseAll(page);
+  for (const camera of cameras)
+    expectConsecutive(await presented(page, camera));
+  expect(
+    await page.evaluate(() => (window as any).recordingProbe.pairingErrors),
+  ).toEqual([]);
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("only an opted-in adaptive recording samples frames and exact inspection remains available", async ({
   page,
 }) => {
   test.setTimeout(30000);
   const state = await fixture(page);
-  await startAll(page);
-  for (const camera of cameras) {
-    await expect(position(page, camera)).toContainText("Playing");
-    await expect(preview(page, camera)).toContainText("Preview: 30 FPS");
-  }
-  const fullRate = await sample(page, 700);
-  for (const camera of cameras)
-    expect(
-      fullRate.last[camera] - fullRate.first[camera],
-    ).toBeGreaterThanOrEqual(Math.floor(fullRate.elapsed * 0.03) - 3);
-
-  // One decode slot at 40 ms can supply 25 images/s, below two full 30 FPS streams.
+  await mode(page, "north").selectOption("adaptive");
+  await expect(mode(page, "south")).toHaveValue("every-frame");
   await page.evaluate(() => {
-    (window as any).recordingProbe.decodeDelay = 40;
+    (window as any).recordingProbe.decodeDelay = 20;
   });
+  await startAll(page);
   await expect
-    .poll(
-      async () =>
-        Math.max(
-          ...(await Promise.all(
-            cameras.map((camera) => previewFps(page, camera)),
-          )),
-        ),
-      { timeout: 12000 },
-    )
-    .toBeLessThanOrEqual(10);
-  for (const camera of cameras)
-    await expect(position(page, camera)).toContainText("Playing");
-  // Let the newly sized lookahead finish warming before measuring steady playback.
-  await page.waitForTimeout(600);
-  const requestStart = state.images.length;
-  const sampled = await sample(page, 1800);
-  let mediaAdvance = 0;
-  for (const camera of cameras) {
-    const advance = sampled.last[camera] - sampled.first[camera];
-    mediaAdvance += advance;
-    expect(advance).toBeGreaterThanOrEqual(
-      Math.floor(sampled.elapsed * 0.03) - 6,
-    );
-    expect(advance).toBeLessThanOrEqual(Math.ceil(sampled.elapsed * 0.03) + 6);
-  }
-  expect(sampled.buffering).toEqual([]);
-  expect(state.images.length - requestStart).toBeLessThan(mediaAdvance * 0.8);
-  for (const camera of cameras) {
-    const indices = state.images
-      .slice(requestStart)
-      .filter((image) => image.camera === camera)
-      .map((image) => image.index);
-    expect(
-      indices.some((index, i) => i > 0 && index - indices[i - 1] > 1),
-    ).toBe(true);
-  }
-
-  const previousRate = await previewFps(page, "north");
+    .poll(() => previewFps(page, "north"), { timeout: 12000 })
+    .toBeLessThanOrEqual(15);
+  await expect(preview(page, "south")).toContainText("Target: 30 FPS");
   await page
     .getByRole("button", { name: "Pause results for south", exact: true })
     .click();
-  await expect
-    .poll(() => previewFps(page, "north"))
-    .toBeGreaterThan(previousRate);
-  const single = await sample(page, 900, ["north"]);
-  expect(single.last.north - single.first.north).toBeGreaterThanOrEqual(
-    Math.floor(single.elapsed * 0.03) - 6,
+  expectConsecutive(await presented(page, "south"));
+  await expect(position(page, "north")).toContainText("Playing");
+  await page.waitForTimeout(600);
+  const requestStart = state.images.length;
+  const sampled = await sample(page, 1800, ["north"]);
+  const advance = sampled.last.north - sampled.first.north;
+  expect(advance).toBeGreaterThanOrEqual(
+    Math.floor(sampled.elapsed * 0.03) - 6,
+  );
+  expect(advance).toBeLessThanOrEqual(Math.ceil(sampled.elapsed * 0.03) + 6);
+  expect(sampled.buffering).toEqual([]);
+  expect(
+    state.images.slice(requestStart).filter((image) => image.camera === "north")
+      .length,
+  ).toBeLessThan(advance * 0.8);
+  const indices = await presented(page, "north");
+  expect(indices.some((index, i) => i > 0 && index - indices[i - 1] > 1)).toBe(
+    true,
   );
   await page
     .getByRole("button", { name: "Pause results for north", exact: true })
     .click();
 
-  // A paused seek must still request an exact frame outside the sampled lookahead.
   expect(
     state.images.some(
       (image) => image.camera === "north" && image.index === 501,
@@ -380,6 +417,7 @@ test("concurrent recordings adapt preview work while keeping media speed, fair s
       exact: true,
     }),
   ).toBeVisible();
+  await mode(page, "north").selectOption("every-frame");
   await page
     .getByRole("button", { name: "Play results for north", exact: true })
     .click();
@@ -397,7 +435,7 @@ test("concurrent recordings adapt preview work while keeping media speed, fair s
   expect(state.errors).toEqual([]);
 });
 
-test("four visible recordings share preview work while each media clock runs at its source rate", async ({
+test("four visible recordings retain their source rate without a global preview cap", async ({
   page,
 }) => {
   const ids = ["north", "south", "east", "west"];
@@ -405,27 +443,14 @@ test("four visible recordings share preview work while each media clock runs at 
   const state = await fixture(page, ids);
   await startAll(page);
   for (const camera of ids) {
-    await expect(position(page, camera)).toContainText("Playing");
-    await expect(preview(page, camera)).toContainText("Preview: 15 FPS");
+    await expect(mode(page, camera)).toHaveValue("every-frame");
+    await expect(preview(page, camera)).toContainText("Target: 30 FPS");
+    await expect
+      .poll(async () => (await presented(page, camera)).length)
+      .toBeGreaterThan(12);
   }
-  const requestStart = state.images.length;
-  const observed = await sample(page, 1200, ids);
-  let totalAdvance = 0;
-  for (const camera of ids) {
-    const advance = observed.last[camera] - observed.first[camera];
-    totalAdvance += advance;
-    expect(advance).toBeGreaterThanOrEqual(
-      Math.floor(observed.elapsed * 0.03) - 4,
-    );
-    expect(advance).toBeLessThanOrEqual(Math.ceil(observed.elapsed * 0.03) + 4);
-  }
-  expect(observed.buffering).toEqual([]);
-  expect(state.images.length - requestStart).toBeLessThan(totalAdvance * 0.8);
-  await page.evaluate(() =>
-    document
-      .querySelectorAll<HTMLButtonElement>('[aria-label^="Pause results for "]')
-      .forEach((button) => button.click()),
-  );
+  await pauseAll(page);
+  for (const camera of ids) expectConsecutive(await presented(page, camera));
   expect(
     await page.evaluate(() => (window as any).recordingProbe.pairingErrors),
   ).toEqual([]);
@@ -457,7 +482,7 @@ test("a network stall freezes one recording without slowing another or skipping 
       Math.floor(stalled.elapsed * 0.03) - 3,
     );
     for (const camera of cameras)
-      await expect(preview(page, camera)).toContainText("Preview: 30 FPS");
+      await expect(preview(page, camera)).toContainText("Target: 30 FPS");
     state.hold = null;
     release();
     await expect(position(page, "north")).toContainText("Playing");

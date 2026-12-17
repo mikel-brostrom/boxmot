@@ -4,7 +4,7 @@ import type { Camera, Frame } from "./domain";
 import { RecordingPlayer } from "./RecordingPlayer";
 import { connectWhep, fetchLiveFrame, releaseFrame } from "./live";
 import { TrajectoryHistory } from "./trajectories";
-import type { TrackTrajectory } from "./trajectories";
+import type { TrackTrajectory, TrajectoryFrame } from "./trajectories";
 
 export type FeedState = {
   frame: Frame | null;
@@ -18,6 +18,11 @@ export type FeedState = {
   emptyText?: string;
   trajectories?: TrackTrajectory[];
   trajectoryStatus?: string;
+  trajectoryFrames?: TrajectoryFrame[];
+  recordingPlaying?: boolean;
+  recordingWorker?: boolean;
+  onRecordingWorkerFailure?: () => void;
+  onFramePresented?: (frame: Frame) => void;
 };
 
 function LiveVideo({ endpoint }: { endpoint: string }) {

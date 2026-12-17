@@ -89,6 +89,9 @@ export class RecordingBuffer {
   private camera: string;
   private run: string;
   private decoding = new Map<number, AbortSignal>();
+  private decodeImages = true;
+  private decoded = new WeakSet<Frame>();
+  private decodePromises = new WeakMap<Frame, Promise<void>>();
   private window: { index: number; count: number; stride: number } | null =
     null;
   capacity: number;
@@ -282,12 +285,25 @@ export class RecordingBuffer {
   }
 
   ready(index: number): Frame | undefined {
-    return this.images.get(index)?.ready;
+    const frame = this.images.get(index)?.ready;
+    return frame && (!this.decodeImages || this.decoded.has(frame))
+      ? frame
+      : undefined;
+  }
+
+  /** Workers decode their own Blob; SVG presentation requires a decoded image. */
+  setDecodeImages(enabled: boolean): void {
+    this.decodeImages = enabled;
+  }
+
+  /** Check a frame rather than an index so replaced runs cannot reuse readiness. */
+  isDecoded(frame: Frame): boolean {
+    return this.decoded.has(frame);
   }
 
   /** Distinguish browser decode contention from an image still arriving over the network. */
   decodeLimited(index: number): boolean {
-    if (this.images.get(index)?.ready) return false;
+    if (this.ready(index)) return false;
     return (
       this.decoding.has(index) ||
       (this.images.has(index) &&
@@ -470,7 +486,49 @@ export class RecordingBuffer {
       this.images.set(index, entry);
       pending = entry;
     }
-    return pending.value;
+    if (!this.decodeImages) return pending.value;
+    const entry = pending;
+    return entry.value.then(async (frame) => {
+      try {
+        await this.decode(frame, index, entry.controller.signal);
+        return frame;
+      } catch (error) {
+        if (this.images.get(index) === entry) {
+          this.images.delete(index);
+          entry.controller.abort();
+          this.release(frame.image);
+        }
+        throw error;
+      }
+    });
+  }
+
+  private decode(
+    frame: Frame,
+    index: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (this.disposed || signal.aborted)
+      return Promise.reject(new DOMException("Aborted", "AbortError"));
+    if (this.decoded.has(frame)) return Promise.resolve();
+    const existing = this.decodePromises.get(frame);
+    if (existing) return existing;
+    const promise = Promise.resolve().then(async () => {
+      const image = new Image();
+      image.src = frame.image;
+      this.decoding.set(index, signal);
+      try {
+        await image.decode();
+        if (this.disposed || signal.aborted)
+          throw new DOMException("Aborted", "AbortError");
+        this.decoded.add(frame);
+      } finally {
+        if (this.decoding.get(index) === signal) this.decoding.delete(index);
+        this.decodePromises.delete(frame);
+      }
+    });
+    this.decodePromises.set(frame, promise);
+    return promise;
   }
 
   private async slot(signal: AbortSignal): Promise<void> {
@@ -507,17 +565,11 @@ export class RecordingBuffer {
       const url = URL.createObjectURL(blob);
       this.urls.add(url);
       try {
-        const image = new Image();
-        image.src = url;
-        this.decoding.set(index, signal);
-        try {
-          await image.decode();
-        } finally {
-          if (this.decoding.get(index) === signal) this.decoding.delete(index);
-        }
+        const loaded = { ...frame, image: url, live_blob: blob };
+        if (this.decodeImages) await this.decode(loaded, index, signal);
         if (this.disposed || signal.aborted)
           throw new DOMException("Aborted", "AbortError");
-        return { ...frame, image: url, live_blob: blob };
+        return loaded;
       } catch (error) {
         this.release(url);
         throw error;

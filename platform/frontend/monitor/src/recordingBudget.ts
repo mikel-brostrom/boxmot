@@ -2,8 +2,8 @@ export type RecordingAllocation = Readonly<{
   stride: number;
   capacity: number;
 }>;
+export type RecordingPlaybackMode = "every-frame" | "adaptive";
 
-const MAX_DISPLAY_FPS = 60;
 const PRESSURE_INTERVAL_MS = 1000;
 const SHARED_IMAGE_BYTES = 192 * 1024 * 1024;
 const PLAYER_IMAGE_BYTES = 96 * 1024 * 1024;
@@ -13,16 +13,17 @@ const INACTIVE: RecordingAllocation = Object.freeze({ stride: 1, capacity: 2 });
 type Player = {
   token: symbol;
   demand: number;
+  displayFPS: number;
+  lastPressure: number;
+  mode: RecordingPlaybackMode;
   imageBytes: number;
   allocation: RecordingAllocation;
 };
 
-/** Share image decoding and lookahead among active recording players. */
+/** Bound shared lookahead while keeping adaptive preview decisions per player. */
 export class RecordingBudget {
   private players = new Map<string, Player>();
   private listeners = new Set<() => void>();
-  private displayFPS = MAX_DISPLAY_FPS;
-  private lastPressure = -Infinity;
 
   /** Register a playing source; an older cleanup cannot remove its replacement. */
   register(
@@ -30,9 +31,12 @@ export class RecordingBudget {
     demandFPS: number,
     width: number,
     height: number,
+    mode: RecordingPlaybackMode = "every-frame",
   ): () => void {
     if (typeof id !== "string" || !id.trim())
       throw new TypeError("A recording player requires a nonempty identity.");
+    if (mode !== "every-frame" && mode !== "adaptive")
+      throw new TypeError("Select every-frame or adaptive recording playback.");
     if (
       !Number.isFinite(demandFPS) ||
       demandFPS <= 0 ||
@@ -50,6 +54,9 @@ export class RecordingBudget {
     this.players.set(id, {
       token,
       demand: demandFPS,
+      displayFPS: demandFPS,
+      lastPressure: -Infinity,
+      mode,
       imageBytes: width * height * 4,
       allocation: this.snapshot(id),
     });
@@ -58,10 +65,6 @@ export class RecordingBudget {
       const current = this.players.get(id);
       if (current?.token !== token) return;
       this.players.delete(id);
-      if (!this.players.size) {
-        this.displayFPS = MAX_DISPLAY_FPS;
-        this.lastPressure = -Infinity;
-      }
       this.allocate(current.allocation !== INACTIVE);
     };
   }
@@ -77,38 +80,35 @@ export class RecordingBudget {
     return this.players.get(id)?.allocation ?? INACTIVE;
   }
 
-  /** Reduce shared decode demand after a due frame exhausts the ready-image buffer. */
+  /** Reduce only an opted-in player's preview rate after measured contention. */
   reportPressure(id: string, now: number): boolean {
+    const player = this.players.get(id);
     if (
-      !this.players.has(id) ||
+      !player ||
+      player.mode !== "adaptive" ||
       !Number.isFinite(now) ||
       now < 0 ||
-      now - this.lastPressure < PRESSURE_INTERVAL_MS
+      now - player.lastPressure < PRESSURE_INTERVAL_MS
     )
       return false;
-    const sampledFPS = [...this.players.values()].reduce(
-      (total, player) => total + player.demand / player.allocation.stride,
-      0,
-    );
-    const minimumFPS = Math.min(MAX_DISPLAY_FPS, this.players.size);
-    const next = Math.min(
-      this.displayFPS,
-      Math.max(minimumFPS, sampledFPS / 2),
-    );
-    if (next >= this.displayFPS) return false;
-    this.displayFPS = next;
-    this.lastPressure = now;
+    const sampledFPS = player.demand / player.allocation.stride;
+    const next = Math.min(player.displayFPS, Math.max(1, sampledFPS / 2));
+    if (next >= player.displayFPS) return false;
+    player.displayFPS = next;
+    player.lastPressure = now;
     this.allocate();
     return true;
   }
 
   private allocate(changed = false): void {
     const count = this.players.size;
-    const fairFPS = this.displayFPS / count;
     const imageBytes = Math.min(PLAYER_IMAGE_BYTES, SHARED_IMAGE_BYTES / count);
     for (const player of this.players.values()) {
       // Timestamp-derived rates can round just above an integer sampling boundary.
-      const stride = Math.max(1, Math.ceil(player.demand / fairFPS - 1e-9));
+      const stride =
+        player.mode === "every-frame"
+          ? 1
+          : Math.max(1, Math.ceil(player.demand / player.displayFPS - 1e-9));
       // Two frames permit atomic image/overlay swaps even for oversized sources.
       const capacity = Math.max(
         2,

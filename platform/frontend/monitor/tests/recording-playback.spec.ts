@@ -552,6 +552,8 @@ test("completed recording plays offline with exact empty, AABB and OBB frames wi
   expect(state.writes).toEqual([]);
   expect(state.history).toBe(0);
   expect(state.errors).toEqual([]);
+  // Pausing promotes the cached source image before replacing the worker canvas.
+  await expect(card(page).locator(".camera-image > svg")).toBeVisible();
   await card(page)
     .getByRole("group", { name: /Tracked objects in frame/ })
     .scrollIntoViewIfNeeded();

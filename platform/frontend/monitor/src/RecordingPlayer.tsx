@@ -14,11 +14,17 @@ import {
   recordingTime,
 } from "./recordingPlayback";
 import type { RecordingRun } from "./recordingPlayback";
-import { RecordingClock, recordingLead } from "./recordingTiming";
+import {
+  RecordingClock,
+  RecordingScheduler,
+  recordingLead,
+} from "./recordingTiming";
 import { RecordingBudget } from "./recordingBudget";
+import type { RecordingPlaybackMode } from "./recordingBudget";
 import { RecordingProgress } from "./RecordingProgress";
+import { supportsRecordingWorker } from "./RecordingCanvas";
 import { buildTrajectories } from "./trajectories";
-import type { TrackTrajectory } from "./trajectories";
+import type { TrackTrajectory, TrajectoryFrame } from "./trajectories";
 
 const trajectoryKey = (frame: Frame): string =>
   `${frame.camera_id}:${frame.session_id}:${frame.generation}:${frame.frame_index}:${frame.timestamp_s}`;
@@ -52,8 +58,14 @@ export function RecordingPlayer({
   const [index, setIndex] = useState(0);
   const [frame, setFrame] = useState<Frame | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [workerFailed, setWorkerFailed] = useState(false);
+  const [, refreshDecoded] = useState(0);
+  const workerEnabled = !workerFailed && supportsRecordingWorker();
+  const recordingWorker = playing && workerEnabled;
+  const onRecordingWorkerFailure = useCallback(() => setWorkerFailed(true), []);
   const [buffering, setBuffering] = useState(false);
   const [speed, setSpeed] = useState(1);
+  const [mode, setMode] = useState<RecordingPlaybackMode>("every-frame");
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -61,9 +73,25 @@ export function RecordingPlayer({
   const [trajectoryState, setTrajectoryState] = useState<{
     key: string;
     trajectories: TrackTrajectory[];
+    frames?: TrajectoryFrame[];
     status: string;
   }>({ key: "", trajectories: [], status: "" });
   const trajectoryRefresh = useRef<() => void>(() => undefined);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const presentedFrame = useRef<Frame | null>(null);
+  const playbackIdentity = useRef("");
+  const activeIdentity = playing ? `${camera.id}/${runId}` : "";
+  if (playbackIdentity.current !== activeIdentity) {
+    playbackIdentity.current = activeIdentity;
+    presentedFrame.current = null;
+  }
+  const presentation = useRef<((frame: Frame) => void) | null>(null);
+  const onFramePresented = useCallback((presented: Frame) => {
+    if (!playingRef.current) return;
+    presentedFrame.current = presented;
+    presentation.current?.(presented);
+  }, []);
   const trajectoryFrame = useRef<Frame | null>(null);
   trajectoryFrame.current =
     frame?.session_id === runId && frame.camera_id === camera.id ? frame : null;
@@ -156,6 +184,7 @@ export function RecordingPlayer({
     let active = true;
     if (!buffer.current || !count || playing) return;
     const current = buffer.current;
+    current.setDecodeImages(true);
     // Paused viewing and seeking request one image, without downloading the sequence.
     current.prefetch(index, index + 1);
     void current
@@ -164,6 +193,8 @@ export function RecordingPlayer({
         if (!active) return;
         current.pin(index);
         setFrame(next);
+        // A compressed worker frame may be the same object already held in state.
+        refreshDecoded((value) => value + 1);
         snapshot.current(camera.id, next, null, true);
       })
       .catch((reason) => {
@@ -184,21 +215,60 @@ export function RecordingPlayer({
       runFps * speed,
       runWidth,
       runHeight,
+      mode,
     );
-  }, [budgetKey, playing, visible, runId, runFps, speed, runWidth, runHeight]);
+  }, [
+    budgetKey,
+    playing,
+    visible,
+    runId,
+    runFps,
+    speed,
+    runWidth,
+    runHeight,
+    mode,
+  ]);
 
   useEffect(() => {
     const current = buffer.current;
     if (!playing || !current || !visible) return;
+    current.setDecodeImages(!recordingWorker);
     let active = true;
-    let animation = 0;
     let preparing = false;
     let lastSnapshot = -Infinity;
     let lastTick = performance.now();
     let renderPressureAt = -Infinity;
     let stride = 1;
     let origin = position.current;
+    let pending: Frame | null = null;
+    let submittedAt = 0;
+    let resetAfterPresentation = false;
     const clock = new RecordingClock();
+    presentation.current = (presented) => {
+      if (
+        !active ||
+        !pending ||
+        trajectoryKey(presented) !== trajectoryKey(pending)
+      )
+        return;
+      const now = performance.now();
+      if (
+        mode === "adaptive" &&
+        now - submittedAt > Math.max(75, (2000 * stride) / (runFps * speed))
+      )
+        playbackBudget.reportPressure(budgetKey, now);
+      if (resetAfterPresentation)
+        clock.reset(presented.frame_index, now, runFps, speed);
+      else if (mode === "every-frame")
+        clock.clampAfterPresentation(presented.frame_index, now);
+      resetAfterPresentation = false;
+      pending = null;
+      if (!preparing)
+        scheduler.request(
+          clock.frameAt(now) > position.current ||
+            position.current >= availableCount.current - 1,
+        );
+    };
     const sampling = () => {
       const next = playbackBudget.snapshot(budgetKey);
       const changed =
@@ -209,6 +279,8 @@ export function RecordingPlayer({
       return changed;
     };
     const publish = (next: Frame) => {
+      pending = next;
+      submittedAt = performance.now();
       current.pin(next.frame_index);
       position.current = next.frame_index;
       setFrame(next);
@@ -219,6 +291,12 @@ export function RecordingPlayer({
         snapshot.current(camera.id, next, null);
       }
       current.prefetch(next.frame_index, availableCount.current, stride);
+      // The SVG fallback may acknowledge the initial frame before this effect runs.
+      if (
+        presentedFrame.current &&
+        trajectoryKey(presentedFrame.current) === trajectoryKey(next)
+      )
+        presentation.current?.(presentedFrame.current);
     };
     const prepare = async (target: number) => {
       preparing = true;
@@ -230,13 +308,14 @@ export function RecordingPlayer({
         if (!active) return;
         const next = current.ready(target);
         if (!next) return;
-        publish(next);
         clock.reset(target, performance.now(), runFps, speed);
+        resetAfterPresentation = true;
+        publish(next);
         origin = target;
         lastTick = performance.now();
         setBuffering(false);
         preparing = false;
-        animation = requestAnimationFrame(tick);
+        scheduler.request();
       } catch (reason) {
         if (!active) return;
         setPlaying(false);
@@ -247,7 +326,11 @@ export function RecordingPlayer({
       }
     };
     const tick = (now: number) => {
-      if (!active || preparing) return;
+      if (!active || preparing || pending) return;
+      if (position.current >= availableCount.current - 1) {
+        setPlaying(false);
+        return;
+      }
       const target = Math.min(availableCount.current - 1, clock.frameAt(now));
       if (now - lastTick > Math.max(75, (2000 * stride) / (runFps * speed)))
         renderPressureAt = now;
@@ -255,9 +338,12 @@ export function RecordingPlayer({
       if (sampling())
         current.prefetch(position.current, availableCount.current, stride);
       const scheduled =
-        target === availableCount.current - 1
-          ? target
-          : origin + Math.floor(Math.max(0, target - origin) / stride) * stride;
+        mode === "every-frame"
+          ? Math.min(target, position.current + 1)
+          : target === availableCount.current - 1
+            ? target
+            : origin +
+              Math.floor(Math.max(0, target - origin) / stride) * stride;
       if (scheduled > position.current) {
         const next = current.ready(scheduled);
         if (!next) {
@@ -268,20 +354,30 @@ export function RecordingPlayer({
           void prepare(scheduled);
           return;
         }
+        if (mode === "every-frame" && target > scheduled)
+          clock.reset(scheduled, now, runFps, speed);
         publish(next);
       }
-      if (target >= availableCount.current - 1) {
-        setPlaying(false);
-        return;
-      }
-      animation = requestAnimationFrame(tick);
+      if (!pending) scheduler.request();
     };
+    const scheduler = new RecordingScheduler(tick);
     void prepare(position.current);
     return () => {
       active = false;
-      cancelAnimationFrame(animation);
+      presentation.current = null;
+      scheduler.stop();
     };
-  }, [camera.id, runId, runFps, speed, playing, retry, visible]);
+  }, [
+    camera.id,
+    runId,
+    runFps,
+    speed,
+    mode,
+    playing,
+    retry,
+    visible,
+    recordingWorker,
+  ]);
 
   useEffect(() => {
     const visibility = () => {
@@ -312,6 +408,31 @@ export function RecordingPlayer({
         ? selected
         : null;
     };
+    const publish = (
+      frames: TrajectoryFrame[],
+      selected: Frame,
+      status = "",
+    ) => {
+      const key = trajectoryKey(selected);
+      setTrajectoryState((previous) => {
+        // A paused canvas stays mounted until its image is decoded for SVG.
+        // Keep its complete history unchanged while preparing SVG trajectories.
+        const retained =
+          previous.key === key &&
+          previous.frames?.length === frames.length &&
+          previous.frames.every((frame, index) => frame === frames[index])
+            ? previous.frames
+            : frames;
+        return {
+          key,
+          frames: retained,
+          trajectories: playingRef.current
+            ? []
+            : buildTrajectories(retained, selected),
+          status,
+        };
+      });
+    };
     const refresh = () => {
       const selected = latest();
       if (!active || controller.signal.aborted || !selected) return;
@@ -319,21 +440,16 @@ export function RecordingPlayer({
       const ready = current.historyReady(selected.frame_index);
       if (ready) {
         retryAt = 0;
-        setTrajectoryState({
-          key,
-          trajectories: buildTrajectories(ready, selected),
-          status: "",
-        });
+        publish(ready, selected);
         return;
       }
-      setTrajectoryState({
-        key,
-        trajectories: buildTrajectories([selected], selected),
-        status:
-          retryAt > performance.now()
-            ? "Trajectories unavailable"
-            : "Loading trajectories…",
-      });
+      publish(
+        [selected],
+        selected,
+        retryAt > performance.now()
+          ? "Trajectories unavailable"
+          : "Loading trajectories…",
+      );
       if (pending || retryAt > performance.now()) return;
       pending = true;
       clearTimeout(timer);
@@ -345,11 +461,7 @@ export function RecordingPlayer({
           const displayed = latest();
           // A late response can populate metadata caches, but never draws on another frame.
           if (displayed && trajectoryKey(displayed) === key)
-            setTrajectoryState({
-              key,
-              trajectories: buildTrajectories(frames, displayed),
-              status: "",
-            });
+            publish(frames, displayed);
         })
         .catch(() => {
           if (!active || controller.signal.aborted) return;
@@ -357,11 +469,7 @@ export function RecordingPlayer({
           retryAt = performance.now() + 2000;
           const displayed = latest();
           if (displayed)
-            setTrajectoryState({
-              key: trajectoryKey(displayed),
-              trajectories: buildTrajectories([displayed], displayed),
-              status: "Trajectories unavailable",
-            });
+            publish([displayed], displayed, "Trajectories unavailable");
           timer = setTimeout(refresh, 2000);
         })
         .finally(() => {
@@ -398,11 +506,25 @@ export function RecordingPlayer({
 
   useLayoutEffect(() => {
     trajectoryRefresh.current();
-  }, [frame, index]);
+  }, [frame, index, playing]);
 
   const available = Boolean(run && count);
-  const visibleFrame =
+  const matchingFrame =
     frame?.session_id === runId && frame.camera_id === camera.id ? frame : null;
+  // Keep the last worker bitmap while a paused frame is promoted for SVG viewing.
+  const keepWorkerFrame = Boolean(
+    !playing &&
+    workerEnabled &&
+    matchingFrame &&
+    !buffer.current?.isDecoded(matchingFrame),
+  );
+  const visibleFrame =
+    matchingFrame &&
+    (recordingWorker ||
+      keepWorkerFrame ||
+      buffer.current?.isDecoded(matchingFrame))
+      ? matchingFrame
+      : null;
   const matchingTrajectories =
     showTrajectories &&
     visible &&
@@ -410,7 +532,9 @@ export function RecordingPlayer({
     visibleFrame.frame_index === index &&
     trajectoryState.key === trajectoryKey(visibleFrame);
   const displayed = visibleFrame?.frame_index ?? 0;
-  const busy = available && (!frame || frame.frame_index !== index);
+  const busy =
+    available &&
+    (!visibleFrame || visibleFrame.frame_index !== index || keepWorkerFrame);
   const seek = (value: number) => {
     buffer.current?.clearHistory();
     setTrajectoryEpoch((epoch) => epoch + 1);
@@ -529,6 +653,19 @@ export function RecordingPlayer({
       {runs.length > 0 && (
         <details className="recording-details">
           <summary>Playback details</summary>
+          <label>
+            Playback mode
+            <select
+              aria-label={`Playback mode for ${camera.id}`}
+              value={mode}
+              onChange={(event) =>
+                setMode(event.target.value as RecordingPlaybackMode)
+              }
+            >
+              <option value="every-frame">Every frame</option>
+              <option value="adaptive">Adaptive preview</option>
+            </select>
+          </label>
           <div className="recording-run-heading">
             <label>
               Result run
@@ -586,15 +723,16 @@ export function RecordingPlayer({
               className="muted"
               aria-label={`Playback preview rate for ${camera.id}`}
             >
-              Preview:{" "}
+              {mode === "every-frame" ? "Target:" : "Preview:"}{" "}
               {Number(
                 ((runFps * speed) / (playing ? allocation.stride : 1)).toFixed(
                   1,
                 ),
               )}{" "}
-              FPS · source: {Number(runFps.toFixed(2))} FPS. Preview detail
-              adapts when the browser is busy; playback keeps the selected
-              speed. Pause and step to inspect every saved frame.
+              FPS · source: {Number(runFps.toFixed(2))} FPS.{" "}
+              {mode === "every-frame"
+                ? "Every saved frame is shown. Playback slows if rendering cannot keep up."
+                : "Preview detail adapts to keep the selected speed. Pause and step to inspect every saved frame."}
             </p>
           )}
           <p className="muted">
@@ -620,6 +758,13 @@ export function RecordingPlayer({
         videoMode: false,
         controls,
         trackingFps: null,
+        recordingPlaying: playing,
+        recordingWorker: recordingWorker || keepWorkerFrame,
+        onRecordingWorkerFailure,
+        onFramePresented,
+        trajectoryFrames: matchingTrajectories
+          ? trajectoryState.frames
+          : undefined,
         trajectories: matchingTrajectories ? trajectoryState.trajectories : [],
         trajectoryStatus: matchingTrajectories
           ? trajectoryState.status
