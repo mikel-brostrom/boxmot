@@ -292,6 +292,7 @@ function CameraView({
       ? Math.min(imageSize.width / frame.width, imageSize.height / frame.height)
       : 1;
   const recording = camera.source_type === "recording";
+  const cameraName = camera.name || camera.id;
   const selectedTrack =
     frame && selected
       ? frame.tracks.find(
@@ -344,7 +345,15 @@ function CameraView({
       <header>
         <span>
           <Icon name="camera" size={17} />
-          <strong>{camera.id}</strong>
+          <strong
+            title={
+              cameraName === camera.id
+                ? camera.id
+                : `${cameraName} (${camera.id})`
+            }
+          >
+            {cameraName}
+          </strong>
         </span>
         <span className={`state ${state === "Live" ? "healthy" : ""}`}>
           {state}
