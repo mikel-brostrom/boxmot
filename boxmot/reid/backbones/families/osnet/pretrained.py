@@ -34,7 +34,6 @@ def load_osnet_pretrained(model: nn.Module, key: str) -> None:
         filename=cached_filename,
         logger=LOGGER,
         quiet=False,
-        weights_only=False,
     )
     matched_layers, discarded_layers = load_partial_state_dict(model, state_dict)
     matched_count = len(matched_layers)

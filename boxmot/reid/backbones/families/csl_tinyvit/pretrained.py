@@ -89,7 +89,6 @@ def load_pretrained_tinyvit(model: CSLTinyViT, url: str, *, sha256: str | None =
     state_dict = load_hub_checkpoint(
         url,
         logger=LOGGER,
-        weights_only=True,
         sha256=sha256,
     )
     head_skipped = [key for key in state_dict if "head" in key]

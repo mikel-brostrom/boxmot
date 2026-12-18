@@ -293,6 +293,7 @@ class ReIDModelRegistry:
 
     @staticmethod
     def _load_checkpoint(weight_path: str | Path, *, strict: bool = False) -> Any | None:
+        """Load tensor/primitive checkpoints without executing arbitrary pickle globals."""
         cache = _CHECKPOINT_LOAD_CACHE.get()
         identity = ReIDModelRegistry._checkpoint_identity(weight_path) if cache is not None else None
         if cache is not None and identity is not None and identity in cache:
@@ -302,8 +303,7 @@ class ReIDModelRegistry:
             checkpoint = torch.load(
                 weight_path,
                 map_location="cpu",
-                weights_only=False,
-                encoding="latin1",
+                weights_only=True,
             )
         except Exception:
             if strict:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import pickle
+from pathlib import Path
 
 import pytest
 import torch
@@ -15,6 +17,19 @@ from boxmot.reid.training.resume import (
     run_fingerprint,
 )
 from boxmot.reid.training.trainer import ReIDTrainer
+
+
+def _write_pickle_marker(path: str) -> None:
+    """Record execution if an unrestricted checkpoint loader invokes this gadget."""
+    Path(path).write_text("executed", encoding="utf-8")
+
+
+class _UntrustedMetadata:
+    def __init__(self, marker: Path) -> None:
+        self.marker = marker
+
+    def __reduce__(self) -> tuple:
+        return _write_pickle_marker, (str(self.marker),)
 
 
 def _trainer(tmp_path, **kwargs) -> ReIDTrainer:
@@ -542,3 +557,31 @@ def test_discover_run_accepts_completed_metrics_without_retained_weights(tmp_pat
     )
 
     assert discover_run(project, "variant", spec)[:2] == ("complete", run_dir)
+
+
+def test_discover_run_rejects_pickle_code_without_execution(tmp_path: Path) -> None:
+    spec = _spec(_trainer(tmp_path, device="cpu"))
+    project = tmp_path / "runs"
+    run_dir = project / "variant"
+    _write_hparams(run_dir, spec)
+    marker = tmp_path / "executed.txt"
+    torch.save({"metadata": _UntrustedMetadata(marker)}, run_dir / "last.pt")
+
+    action, path, reason = discover_run(project, "variant", spec)
+
+    assert action == "incompatible"
+    assert path == run_dir
+    assert "invalid last.pt" in reason
+    assert not marker.exists()
+
+
+def test_resume_rejects_pickle_code_before_restoring_state(tmp_path: Path) -> None:
+    checkpoint_path = tmp_path / "last.pt"
+    marker = tmp_path / "executed.txt"
+    torch.save({"metadata": _UntrustedMetadata(marker)}, checkpoint_path)
+    trainer = _trainer(tmp_path, device="cpu", resume=str(checkpoint_path))
+
+    with pytest.raises(pickle.UnpicklingError, match="Weights only load failed"):
+        trainer._restore_if_needed(None, None, None, None)
+
+    assert not marker.exists()

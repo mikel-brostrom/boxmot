@@ -195,8 +195,9 @@ dependencies = [
   "pandas<3.0.0,>=2.0.0",
   # Keep benchmark preprocessing stable: newer OpenCV resize kernels change detections.
   "opencv-python==4.11.0.86",
-  "torch>=2.2.1,<3.0.0",
-  "torchvision>=0.17.1,<1.0.0",
+  # Restricted checkpoint loading requires the CVE-2025-32434 fix in PyTorch 2.6.
+  "torch>=2.6.0,<3.0.0",
+  "torchvision>=0.21.0,<1.0.0",
   # MobileNetV4 ImageNet backbones and weights from Hugging Face pytorch-image-models.
   "timm>=1.0.15,<2.0.0",
   "click>=8.1.8",
@@ -256,8 +257,8 @@ service-runtime = [
   "pyyaml>=6.0.0,<7.0.0",
   "rich>=15.0.0",
   "scipy>=1.11.0,<2.0.0",
-  "torch>=2.2.1,<3.0.0",
-  "torchvision>=0.17.1,<1.0.0",
+  "torch>=2.6.0,<3.0.0",
+  "torchvision>=0.21.0,<1.0.0",
   "uvicorn>=0.44.0,<1.0.0",
 ]
 
@@ -274,14 +275,14 @@ attributes = [
 
 cpu = [
   # Select the CPU wheel source for the project's PyTorch runtime.
-  "torch>=2.2.1,<3.0.0",
-  "torchvision>=0.17.1,<1.0.0",
+  "torch>=2.6.0,<3.0.0",
+  "torchvision>=0.21.0,<1.0.0",
 ]
 
 cu130 = [
   # Select the CUDA 13.0 wheel source for the project's PyTorch runtime.
-  "torch>=2.2.1,<3.0.0",
-  "torchvision>=0.17.1,<1.0.0",
+  "torch>=2.6.0,<3.0.0",
+  "torchvision>=0.21.0,<1.0.0",
 ]
 
 trackeval = ["trackeval==1.3.0"]

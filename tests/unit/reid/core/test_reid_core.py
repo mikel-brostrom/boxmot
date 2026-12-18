@@ -441,7 +441,7 @@ def test_osnet_pretrained_loader_uses_shared_gdrive_checkpoint(monkeypatch):
 
     assert calls["url"] == osnet_pretrained.pretrained_urls["osnet_x0_25"]
     assert calls["kwargs"]["filename"] == "osnet_x0_25_imagenet.pth"
-    assert calls["kwargs"]["weights_only"] is False
+    assert "weights_only" not in calls["kwargs"]
     assert torch.equal(model.weight, torch.ones_like(model.weight))
 
 
