@@ -93,7 +93,7 @@ jobs:
       - uses: ./.github/actions/setup-helm
       - name: Install chart validation dependencies
         run: |
-          python -m pip install 'PyYAML==6.0.2' 'pytest==8.3.5' 'platformdirs==4.9.4'
+          python -m pip install 'PyYAML==6.0.2' 'pytest==8.3.5' 'platformdirs==4.9.4' 'typing-extensions==4.12.2'
           python -m pip install --no-deps --editable ./platform
       - name: Lint and render CPU, GPU, external service, cloud and multi-camera configurations
         run: python -m tests.ci.helm_contract

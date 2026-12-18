@@ -79,3 +79,5 @@ def test_chart_validation_installs_real_config_loader_dependencies(name: str) ->
     )
     assert "PyYAML==6.0.2" in installation
     assert "platformdirs==4.9.4" in installation
+    assert "typing-extensions==4.12.2" in installation
+    assert "python -m pip install --no-deps --editable ./platform" in installation

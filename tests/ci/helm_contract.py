@@ -1,7 +1,8 @@
 """Render the actual chart and check deployment invariants without a cluster.
 
 Run ``python -m tests.ci.helm_contract`` from the repository root with Helm,
-PyYAML and platformdirs. Synthetic digests are never used for deployment.
+PyYAML, platformdirs, typing-extensions and the platform package installed.
+Synthetic digests are never used for deployment.
 """
 
 from __future__ import annotations
