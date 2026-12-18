@@ -145,7 +145,7 @@ def _assert_sample_equal(actual, expected) -> None:
 def test_mapped_replay_preserves_frame_and_detection_order_and_empty_frames(tmp_path, box_type) -> None:
     build = _sequence_build(tmp_path, box_type)
     expected = list(
-        CachedVisionDataset._stream_sequence(build, sequence_id="sequence", split="val", load_embeddings=True)
+        CachedVisionDataset.stream_sequence(build, sequence_id="sequence", split="val", load_embeddings=True)
     )
     path = cache.prepare_replay_sequence(build, sequence_id="sequence", split="val")
     replay = cache.open_replay_sequence(path)
@@ -170,7 +170,7 @@ def test_all_payloads_preserve_variable_frame_sizes_and_empty_masks(tmp_path, mo
 
     build = _sequence_build(tmp_path, box_type, payloads=True)
     options = dict(load_images=True, load_masks=True, load_embeddings=True)
-    expected = list(CachedVisionDataset._stream_sequence(build, sequence_id="sequence", **options))
+    expected = list(CachedVisionDataset.stream_sequence(build, sequence_id="sequence", **options))
     path = cache.prepare_replay_sequence(build, sequence_id="sequence", **options)
     packed = np.load(path / "masks.npy", mmap_mode="r", allow_pickle=False)
     assert packed.size == sum(len(item.detections) * packed_mask_size(*item.image_size) for item in expected)
@@ -199,7 +199,7 @@ def test_mask_cache_copies_key_aligned_packed_bytes_without_dense_decoding(tmp_p
     import boxmot.datasets.masks as mask_codec
 
     build = _sequence_build(tmp_path, "aabb", payloads=True)
-    expected = list(CachedVisionDataset._stream_sequence(build, sequence_id="sequence", load_masks=True))
+    expected = list(CachedVisionDataset.stream_sequence(build, sequence_id="sequence", load_masks=True))
     expected_bytes = b"".join(
         payload for sample in expected for payload in mask_codec.pack_mask_batch(sample.detections.masks.values)
     )
@@ -308,7 +308,7 @@ def test_warm_masks_and_images_do_not_read_source_payloads(materialized_build, m
 
     build = materialized_build["root"]
     expected = list(
-        CachedVisionDataset._stream_sequence(
+        CachedVisionDataset.stream_sequence(
             build, sequence_id="seq-a", load_images=True, load_masks=True, load_embeddings=True
         )
     )

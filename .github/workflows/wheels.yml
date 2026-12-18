@@ -91,12 +91,21 @@ jobs:
             --extra cpu \
             --extra yolo \
             --extra evolve \
-            --extra service \
-            --extra attributes \
+            --group platform \
             --extra mots \
             --group dev \
             --group test \
             --group docs
+
+      - name: Monitor build and browser workflows
+        uses: ./.github/actions/build-monitor
+        with:
+          browser-tests: 'true'
+
+      - name: Build and audit the separate platform package
+        run: |
+          uv build --package boxmot-platform --no-sources --out-dir dist/platform
+          uv run --no-sync python -c 'from pathlib import Path; from tests.ci.package_contract import check_platform_archives; check_platform_archives(Path("dist/platform"))'
 
       - name: Run Python tests in parallel
         run: |
@@ -143,49 +152,21 @@ jobs:
       - name: Build the in-tree version
         run: uv build --no-sources
 
-      - name: Validate wheel metadata and contents
+      - name: Validate wheel and source package boundaries
         id: release-version
         run: |
-          python - <<'PY'
-          import ast
-          import email
+          python - <<'PYCODE'
           import os
-          import pathlib
+          from pathlib import Path
           import tomllib
-          import zipfile
 
-          version = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
-          wheels = list(pathlib.Path("dist").glob("*.whl"))
-          sdists = list(pathlib.Path("dist").glob("*.tar.gz"))
-          assert len(wheels) == 1, f"expected one wheel, found {wheels}"
-          assert len(sdists) == 1, f"expected one source distribution, found {sdists}"
-          with zipfile.ZipFile(wheels[0]) as archive:
-              names = archive.namelist()
-              metadata_name = next(name for name in names if name.endswith(".dist-info/METADATA"))
-              metadata = email.message_from_bytes(archive.read(metadata_name))
-              module = ast.parse(archive.read("boxmot/__init__.py"))
-          assert metadata["Version"] == version
-          module_version = next(
-              ast.literal_eval(node.value)
-              for node in module.body
-              if isinstance(node, ast.Assign)
-              and any(isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets)
-          )
-          assert module_version == version
-          forbidden = [
-              name
-              for name in names
-              if name.startswith(("datasets/", "boxmot/datasets/mot/", "boxmot/datasets/reid/"))
-              or "/.staging/" in name
-              or "/builds/" in name
-              or name.endswith((".npy", ".npz", ".parquet"))
-          ]
-          assert not forbidden, f"wheel contains dataset/build artifacts: {forbidden[:20]}"
+          from tests.ci.package_contract import check_release_archives
 
-          output = pathlib.Path(os.environ["GITHUB_OUTPUT"])
-          with output.open("a", encoding="utf-8") as stream:
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          check_release_archives(Path("dist"), version)
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
               stream.write(f"version={version}\n")
-          PY
+          PYCODE
 
       - name: Upload immutable candidate distributions
         uses: actions/upload-artifact@v4
@@ -266,9 +247,9 @@ jobs:
             python -m "$module" --help > /dev/null
           done
           python - <<'PY'
-          from boxmot.engine.service.__main__ import main
+          import importlib.util
 
-          assert callable(main)
+          assert importlib.util.find_spec("boxmot_platform") is None
           PY
 
   release_artifacts:

@@ -100,7 +100,7 @@ def _child(options: argparse.Namespace) -> None:
         setup_s = time.perf_counter() - started
         spec = evaluator._tracker_spec(args)
         if options.mode == "preloaded":
-            dataset = CachedVisionDataset._stream_sequence(
+            dataset = CachedVisionDataset.stream_sequence(
                 options.build,
                 sequence_id=options.sequence,
                 split=args.split,

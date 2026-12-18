@@ -23,9 +23,6 @@ class _CommandSpec:
 
 
 _COMMAND_SPECS = (
-    _CommandSpec("stream", "boxmot.engine.commands.stream", "stream", "Supervise a continuous network camera"),
-    _CommandSpec("stream-db", "boxmot.engine.commands.stream", "stream_db", "Maintain stream attribute storage"),
-    _CommandSpec("stream-outputs", "boxmot.engine.commands.stream", "stream_outputs", "Maintain camera output files"),
     _CommandSpec("ui", "boxmot.engine.commands.ui", "ui", "Choose commands, models, and options interactively"),
     _CommandSpec("track", "boxmot.engine.commands.track", "track", "Track objects in streams or saved detections"),
     _CommandSpec(
@@ -223,9 +220,9 @@ class CommandFirstGroup(click.Group):
 def boxmot(ctx: click.Context, dashboard: bool) -> None:
     """Pluggable object tracking for detection, segmentation, and pose models."""
 
-    from boxmot.engine.ui.logging import configure_engine_logging
+    from boxmot.engine.ui.logging import engine_logging
 
-    configure_engine_logging()
+    ctx.with_resource(engine_logging())
     if dashboard:
         from boxmot.engine.ui.dashboard import dashboard_mode
 

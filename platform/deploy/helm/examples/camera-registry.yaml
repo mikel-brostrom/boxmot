@@ -1,0 +1,21 @@
+# Platform-managed cameras, independent tracking by default. Layer after your
+# hardware/storage overlay. Register existing stream Secret references in Cameras.
+# Camera source Secrets are provisioned separately.
+# This does not adopt existing Helm cameras. Stop/retire those explicitly first.
+cameras:
+  camera-01: null
+
+cameraRegistry:
+  enabled: true
+
+# Registering a camera does not start it. Enable tracking to verify the live feed,
+# then use Monitor and optional groups. Calibration is optional for local tracking.
+dashboard:
+  enabled: true
+
+# cameraDefaults is the administrator-owned processing/storage profile for all
+# registered cameras. Per-camera models, pod specs and source URLs are not UI inputs.
+# Set ReadWriteOnce here only for a single-node cluster; use RWX across nodes.
+# cameraDefaults:
+#   outputs:
+#     accessModes: [ReadWriteOnce]

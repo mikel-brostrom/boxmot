@@ -146,6 +146,37 @@ def test_workflow_persists_results_arriving_after_final_video_frame(tmp_path) ->
     assert attributes.calls[-1] == "finish"
 
 
+def test_attribute_owner_requires_a_resolved_session(tmp_path) -> None:
+    with pytest.raises(TypeError, match="enrichment session"):
+        AttributeRun("person-appearance-vllm-cpu", tmp_path / "unused")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_core_cli_advertises_standalone_enrichment() -> None:
+    result = CliRunner().invoke(boxmot, ["track", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "--attributes ID_OR_YAML" in result.output
+    assert "--attributes-host URL" in result.output
+
+
+def test_custom_enrichment_does_not_import_platform(tmp_path, monkeypatch) -> None:
+    original_import = __import__
+
+    def no_platform(name, *args, **kwargs):
+        if name.startswith("boxmot_platform"):
+            raise AssertionError(f"Core tracking imported {name}")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", no_platform)
+    attributes = Enricher()
+    run = run_track(
+        detector=Detector(), tracker=Tracker(), source=Source([_frame()]), attributes=attributes,
+        project=tmp_path, name="custom", geometry="aabb",
+    )
+    assert json.loads(run.attributes_path.read_text())["status"] == "completed"
+    assert attributes.closed
+
+
 @pytest.mark.parametrize("with_attributes", [False, True])
 def test_repeated_runs_preserve_outputs_and_share_one_directory(tmp_path: Path, with_attributes: bool) -> None:
     """Reusing a namespace must allocate once per run, including late attributes."""
@@ -208,11 +239,20 @@ def test_attribute_host_override_preserves_authored_profile(tmp_path, monkeypatc
     assert json.loads(path.read_text()) == json.loads(json.dumps(authored))
 
 
-def test_prepared_attribute_host_reaches_vllm_request(tmp_path, monkeypatch, attribute_database) -> None:
-    """The CLI namespace endpoint is used by the real backend without a network server."""
+def test_prepared_attribute_host_reaches_vllm_request(tmp_path, monkeypatch) -> None:
+    """The real local workflow needs neither platform nor PostgreSQL imports."""
     httpx = pytest.importorskip("httpx")
     pytest.importorskip("jsonschema")
     pytest.importorskip("referencing")
+    original_import = __import__
+
+    def standalone_only(name, *args, **kwargs):
+        if name.startswith(("boxmot_platform", "psycopg")):
+            raise AssertionError(f"Standalone extraction imported {name}")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", standalone_only)
+    monkeypatch.delenv("BOXMOT_ATTRIBUTES_DATABASE_URL", raising=False)
     client_type = httpx.AsyncClient
     requests = []
 
@@ -222,7 +262,6 @@ def test_prepared_attribute_host_reaches_vllm_request(tmp_path, monkeypatch, att
             "finish_reason": "stop", "message": {"content": '{"color":"red"}'},
         }]})
 
-    monkeypatch.setattr("boxmot.attributes.backends.http.require_extra", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         httpx, "AsyncClient", lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs),
     )
@@ -353,8 +392,8 @@ def test_attribute_failure_warnings_suppress_repeats_until_error_changes_or_reco
         ]
 
 
-def test_real_background_session_drains_short_tracks_across_sequences(tmp_path, attribute_database) -> None:
-    """Exercise the real PostgreSQL/worker boundary without model servers or weights."""
+def test_real_background_session_drains_short_tracks_across_sequences(tmp_path) -> None:
+    """Exercise the real local queue/worker boundary without model servers or weights."""
     from boxmot.attributes import AttributeConfig, create_attribute_enricher
 
     class Backend:

@@ -1,0 +1,6 @@
+{{- range $camera, $overrides := .Values.cameras }}
+{{- $settings := mergeOverwrite (deepCopy $.Values.cameraDefaults) $overrides }}
+{{- $name := printf "%s-%s" (include "boxmot.fullname" $) $camera }}
+{{- $ctx := dict "root" $ "settings" $settings "name" $name "component" "camera" "camera" $camera }}
+{{ include "boxmot.cameraResources" $ctx }}
+{{- end }}

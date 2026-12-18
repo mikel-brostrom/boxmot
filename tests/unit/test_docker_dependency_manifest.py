@@ -17,15 +17,15 @@ from tests.unit.test_docker_native_runtime import _stages
 tomllib = pytest.importorskip("tomllib", reason="Docker metadata preparation uses Python 3.11 or newer.")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "docker" / "dependency_manifest.py"
+SCRIPT = REPO_ROOT / "platform" / "docker" / "dependency_manifest.py"
 SPEC = importlib.util.spec_from_file_location("dependency_manifest", SCRIPT)
 dependency_manifest = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dependency_manifest)
 DOCKER_PROFILES = (
-    ("--extra", "cpu", "--extra", "yolo", "--extra", "trackeval", "--extra", "attributes"),
-    ("--extra", "cu130", "--extra", "yolo", "--extra", "trackeval", "--extra", "attributes"),
+    ("--extra", "cpu", "--extra", "yolo", "--extra", "trackeval", "--group", "platform", "--group", "gstreamer"),
+    ("--extra", "cu130", "--extra", "yolo", "--extra", "trackeval", "--group", "platform", "--group", "gstreamer"),
     ("--only-group", "service-runtime"),
-    ("--extra", "cu130", "--extra", "service", "--extra", "service-gpu"),
+    ("--extra", "cu130", "--group", "platform"),
 )
 
 
@@ -203,7 +203,8 @@ def test_repository_dependency_exports_are_unchanged_offline(tmp_path: Path, pro
     _normalize((REPO_ROOT / "pyproject.toml", REPO_ROOT / "uv.lock"), output)
     original = tmp_path / "original"
     original.mkdir()
-    for name in ("pyproject.toml", "uv.lock"):
+    for name in ("pyproject.toml", "uv.lock", "platform/pyproject.toml"):
+        (original / name).parent.mkdir(parents=True, exist_ok=True)
         (original / name).write_bytes((REPO_ROOT / name).read_bytes())
     environment = {
         **os.environ,
@@ -217,7 +218,7 @@ def test_repository_dependency_exports_are_unchanged_offline(tmp_path: Path, pro
     for directory in (original, output):
         before = tuple((directory / name).read_bytes() for name in ("pyproject.toml", "uv.lock"))
         result = subprocess.run(
-            [uv, "export", "--frozen", "--no-dev", "--no-emit-project", "--no-header", *profile],
+            [uv, "export", "--frozen", "--no-dev", "--no-emit-workspace", "--no-header", *profile],
             cwd=directory,
             env=environment,
             capture_output=True,
@@ -244,7 +245,8 @@ def test_repository_dependency_profiles_validate_and_plan_offline(tmp_path: Path
     _normalize((REPO_ROOT / "pyproject.toml", REPO_ROOT / "uv.lock"), output)
     original = tmp_path / "original"
     original.mkdir()
-    for name in ("pyproject.toml", "uv.lock"):
+    for name in ("pyproject.toml", "uv.lock", "platform/pyproject.toml"):
+        (original / name).parent.mkdir(parents=True, exist_ok=True)
         (original / name).write_bytes((REPO_ROOT / name).read_bytes())
 
     for directory in (original, output):
@@ -259,7 +261,7 @@ def test_repository_dependency_profiles_validate_and_plan_offline(tmp_path: Path
         }
         commands = (
             [uv, "lock", "--check", "--offline"],
-            [uv, "sync", "--frozen", "--dry-run", "--no-dev", "--no-install-package", "boxmot", *profile],
+            [uv, "sync", "--frozen", "--dry-run", "--no-dev", "--no-install-workspace", *profile],
         )
         for command in commands:
             result = subprocess.run(
@@ -291,18 +293,19 @@ def test_docker_sync_does_not_fetch_unselected_url_dependencies(tmp_path: Path, 
         '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
         '[project.optional-dependencies]\n'
         + "".join(f'{extra} = []\n' for extra in extras)
-        + '[dependency-groups]\nservice-runtime = []\n'
+        + '[dependency-groups]\nplatform = []\ngstreamer = []\nservice-runtime = []\n'
         + f'edgetam = ["edgetam @ {url}"]\n'
-        + '[tool.uv]\nrequired-version = "==0.12.4"\nno-build-isolation-package = ["edgetam"]\n',
+        + '[tool.uv]\nrequired-version = "==0.13.7"\nno-build-isolation-package = ["edgetam"]\n',
         encoding="utf-8",
     )
     lockfile.write_text(
         'version = 1\nrevision = 3\nrequires-python = ">=3.11"\n'
         '[[package]]\nname = "boxmot"\nversion = "24.0.0"\nsource = { editable = "." }\n'
-        '[package.dev-dependencies]\nedgetam = [{ name = "edgetam" }]\nservice-runtime = []\n'
+        '[package.dev-dependencies]\nedgetam = [{ name = "edgetam" }]\n'
+        'platform = []\ngstreamer = []\nservice-runtime = []\n'
         '[package.metadata]\nrequires-dist = []\n'
         + f'provides-extras = {extras!r}\n'
-        + '[package.metadata.requires-dev]\nservice-runtime = []\n'
+        + '[package.metadata.requires-dev]\nplatform = []\ngstreamer = []\nservice-runtime = []\n'
         + f'edgetam = [{{ name = "edgetam", url = "{url}" }}]\n'
         + '[[package]]\nname = "edgetam"\nversion = "1.0"\n'
         + f'source = {{ url = "{url}" }}\nsdist = {{ hash = "sha256:{"0" * 64}" }}\n'
@@ -359,7 +362,7 @@ def test_normalized_manifest_offline_check_rejects_stale_dependencies(tmp_path: 
         '[project]\nname = "boxmot"\nversion = "24.0.0"\nrequires-python = ">=3.11"\n'
         'dependencies = ["example==24.0.0"]\n'
         '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
-        '[tool.uv]\npreview-features = ["extra-build-dependencies"]\nrequired-version = "==0.12.4"\n'
+        '[tool.uv]\npreview-features = ["extra-build-dependencies"]\nrequired-version = "==0.13.7"\n'
         '[tool.uv.sources]\nexample = { path = "../example" }\n',
         encoding="utf-8",
     )

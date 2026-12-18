@@ -1,4 +1,4 @@
-# Mikel Broström 🔥 BoxMOT 🧾 AGPL-3.0 license
+# Mikel Broström 🔥 BoxMOT 🧾 Apache-2.0 license
 
 repos:
 -   repo: https://github.com/pre-commit/pre-commit-hooks
@@ -10,7 +10,7 @@ repos:
       - id: check-merge-conflict # checks for files that contain merge conflict strings.
       - id: check-yaml # Ordinary YAML, including multi-document manifests.
         args: [--allow-multiple-documents]
-        exclude: ^deploy/helm/boxmot/templates/
+        exclude: ^platform/deploy/helm/boxmot/templates/
       - id: detect-private-key # detects the presence of private keys.
       - id: end-of-file-fixer # ensures that a file is either empty, or ends with one newline.
       - id: fix-byte-order-marker # removes utf-8 byte order marker.
@@ -29,7 +29,24 @@ repos:
   rev: v1.5.5
   hooks:
     - id: insert-license
+      name: Insert Apache license for package and local tools
       files: .*\.py$
+      # Match the AGPL platform boundary in LICENSE and package exclusions.
+      # Retain upstream notices and leave unrelated nested repositories alone.
+      exclude: >-
+        (?x)^(?:
+          (?:platform|LibreChat|trackdeploy|trackforge|transmot)/
+          |boxmot/trackers/eagermot/(?:geometry|association|motion)\.py$
+          |boxmot/trackers/maf_hda/(?:association|appearance|fhog)\.py$
+          |boxmot/segmentors/propagation/(?:perceiver|inference)\.py$
+          |boxmot/engine/eval/(?:mots|kitti_boxes)\.py$
+        )
+      args:
+        - --license-filepath
+        - assets/file_banner_apache.txt
+    - id: insert-license
+      name: Insert AGPL license for hosted platform
+      files: ^platform/.*\.py$
       args:
         - --license-filepath
         - assets/file_banner.txt
@@ -41,5 +58,5 @@ repos:
       name: Render and validate Helm configurations
       entry: uv run --no-sync python -m tests.ci.helm_contract
       language: system
-      files: ^(deploy/helm/|tests/ci/helm_contract\.py$)
+      files: ^(platform/deploy/helm/|tests/ci/helm_contract\.py$)
       pass_filenames: false

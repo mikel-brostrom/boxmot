@@ -1,0 +1,18 @@
+# Overlay existing camera/environment values and an immutable application image.
+# Existing databases require the explicit schema v8 upgrade before enabling.
+dashboard:
+  enabled: true
+  incidents:
+    enabled: true
+  # A retained frame provides the image for drawing regions and counting lines.
+  preview:
+    enabled: true
+cameraDefaults:
+  config:
+    incidents:
+      enabled: true
+      max_gap_s: 2
+      retention_seconds: 604800
+      max_events: 1000
+      max_bytes: 134217728
+      width: 1280

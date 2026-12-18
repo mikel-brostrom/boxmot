@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 
+from boxmot.pipelines.enrichment import AttributeEnricher, AttributeResult
 from boxmot.utils import logger as LOGGER
-
-if TYPE_CHECKING:
-    from boxmot.attributes import AttributeEnricher, AttributeResult
 
 
 class AttributeRun:
@@ -18,19 +15,14 @@ class AttributeRun:
 
     def __init__(
         self,
-        reference: Any,
+        reference: AttributeEnricher,
         output_dir: Path,
         *,
         progress: Callable[[str], None] | None = None,
     ) -> None:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        self.enricher: AttributeEnricher
-        if callable(getattr(reference, "update", None)):
-            self.enricher = reference
-        else:
-            from boxmot.attributes import create_attribute_enricher
-
-            self.enricher = create_attribute_enricher(reference)
+        if isinstance(reference, Mapping) or not callable(getattr(reference, "update", None)):
+            raise TypeError("attributes must be an enrichment session; use boxmot.attributes.create_attribute_enricher.")
+        self.enricher = reference
         self.path = output_dir / "attributes.jsonl"
         self.progress = progress
         self._closed = False
@@ -38,6 +30,7 @@ class AttributeRun:
         self._completed_count = 0
         self._failed_count = 0
         try:
+            output_dir.mkdir(parents=True, exist_ok=True)
             self._handle = self.path.open("w", encoding="utf-8")
         except BaseException:
             try:

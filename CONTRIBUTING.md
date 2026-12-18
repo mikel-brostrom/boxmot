@@ -2,6 +2,17 @@
 
 Thank you for improving this project! Please follow these guidelines.
 
+## Contribution licensing
+
+Contributions use the license of the component they modify: Apache-2.0 for
+the tracker library and local CLI, and AGPL-3.0-or-later for the online
+platform. The root [LICENSE](LICENSE) defines the exact path map and
+links to both license texts. Changes spanning components follow each
+component's license.
+
+Retain third-party copyright and license notices, and identify the source
+and license of any code, dependency, or model weights you add.
+
 ## Development setup
 
 Fork the repository on GitHub, then clone your fork and install the contributor dependencies:
@@ -9,14 +20,17 @@ Fork the repository on GitHub, then clone your fork and install the contributor 
 ```bash
 git clone https://github.com/your-username/boxmot.git
 cd boxmot
-pip install "uv==0.12.4"
-uv sync --extra cpu --extra yolo --extra evolve --extra service \
+pip install "uv==0.13.7"
+uv sync --extra cpu --extra yolo --extra evolve --group platform \
   --group dev --group test --group docs
 ```
 
 Replace `your-username` with your GitHub username. Use `cu130` instead of `cpu`
 for CUDA 13.0. Repeat the chosen profile on later `uv sync` commands and run
 commands with `uv run --no-sync`, for example `uv run --no-sync pytest`.
+This editable source installation includes the online platform. Published
+PyPI wheels and source distributions contain only the library and local CLI;
+`--group platform` installs the separate platform workspace package.
 
 ## Pull Requests
 

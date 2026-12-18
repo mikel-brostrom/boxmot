@@ -1,0 +1,389 @@
+{
+  "date": "2026-11-24",
+  "method": {
+    "fixture": "120 sampled frames; 1,000 canonical events per visible track; one-track and 20-track cameras",
+    "event_sample_count": 1,
+    "camera_history_limit_bytes": 67108864,
+    "measured_requests_per_case": 5,
+    "warmup_requests_per_case": 1,
+    "reader_connections": 1,
+    "statement_timeout_ms": 3000,
+    "environment": "Isolated PostgreSQL database through localhost Minikube port-forward; other timed loads stopped",
+    "before": "Per-frame lateral JSON aggregate and sort of every event in a track history",
+    "after": "Immutable event_observed(payload) expression index with source-time range and order",
+    "same_fixtures_before_and_after": true,
+    "limitations": [
+      "Small latency sample; p95 uses inclusive interpolation.",
+      "Synthetic metadata and tiny JPEGs isolate query scaling; this is not a detector or network-capacity benchmark.",
+      "Timeout cancellation may return after the configured 3-second server deadline."
+    ]
+  },
+  "final_source_sha256": {
+    "platform/boxmot_platform/attributes/database.py": "2ce56975f01b55166eae81284a84285a83b6f134a35c3694cbefd2a0725fa28a",
+    "platform/boxmot_platform/engine/monitoring/archive.py": "5b9db1a8372144caf7df21fb2369b197b924243f155afb1d01b0e8fc25118c68"
+  },
+  "baseline": [
+    {
+      "tracks": 1,
+      "frames": 120,
+      "events": 1000,
+      "payload_bytes": 517341,
+      "query": "frame",
+      "median_ms": 41.97282300447114,
+      "p95_ms": 46.324623210239224,
+      "latencies_ms": [
+        32.44755198829807,
+        47.05512401415035,
+        25.006980999023654,
+        43.402619994594716,
+        41.97282300447114
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "tracks": 1,
+      "frames": 120,
+      "events": 1000,
+      "payload_bytes": 517341,
+      "query": "track_history",
+      "median_ms": 571.3060049893102,
+      "p95_ms": 735.2426168014063,
+      "latencies_ms": [
+        568.0599079933017,
+        537.3588139918866,
+        571.3060049893102,
+        743.0912440031534,
+        703.8481079944177
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        120,
+        120,
+        120,
+        120,
+        120
+      ]
+    },
+    {
+      "tracks": 1,
+      "frames": 120,
+      "events": 1000,
+      "payload_bytes": 517341,
+      "query": "camera_search",
+      "median_ms": 1940.8459589903941,
+      "p95_ms": 2706.8437412090134,
+      "latencies_ms": [
+        1585.5404210014967,
+        2105.869838007493,
+        1405.177590000676,
+        1940.8459589903941,
+        2857.0872170093935
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "tracks": 20,
+      "frames": 120,
+      "events": 20000,
+      "payload_bytes": 10377820,
+      "query": "frame",
+      "median_ms": 197.85269499698188,
+      "p95_ms": 303.3825689984951,
+      "latencies_ms": [
+        156.86303199618123,
+        193.2859649969032,
+        249.4622569938656,
+        197.85269499698188,
+        316.8626469996525
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "tracks": 20,
+      "frames": 120,
+      "events": 20000,
+      "payload_bytes": 10377820,
+      "query": "track_history",
+      "median_ms": 730.7593200093834,
+      "p95_ms": 856.9483274040977,
+      "latencies_ms": [
+        839.6467850107001,
+        730.7593200093834,
+        643.2478420028929,
+        596.2851189979119,
+        861.273713002447
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        120,
+        120,
+        120,
+        120,
+        120
+      ]
+    },
+    {
+      "tracks": 20,
+      "frames": 120,
+      "events": 20000,
+      "payload_bytes": 10377820,
+      "query": "camera_search",
+      "median_ms": 4420.436391010298,
+      "p95_ms": 8849.57765180443,
+      "latencies_ms": [
+        9205.337691004388,
+        4229.23959599575,
+        3878.6017789971083,
+        4420.436391010298,
+        7426.537495004595
+      ],
+      "errors": [
+        "QueryCanceled",
+        "QueryCanceled",
+        "QueryCanceled",
+        "QueryCanceled",
+        "QueryCanceled"
+      ],
+      "counts": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  ],
+  "optimized": [
+    {
+      "tracks": 1,
+      "frames": 120,
+      "events": 1000,
+      "payload_bytes": 517341,
+      "query": "frame",
+      "median_ms": 8.236346009653062,
+      "p95_ms": 52.71744460915215,
+      "latencies_ms": [
+        63.249217011616565,
+        7.030670996755362,
+        8.236346009653062,
+        7.348240993451327,
+        10.590354999294505
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "tracks": 1,
+      "frames": 120,
+      "events": 1000,
+      "payload_bytes": 517341,
+      "query": "track_history",
+      "median_ms": 17.565991001902148,
+      "p95_ms": 31.051293603377417,
+      "latencies_ms": [
+        34.121445001801476,
+        18.77068800968118,
+        15.915285999653861,
+        14.174764000927098,
+        17.565991001902148
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        120,
+        120,
+        120,
+        120,
+        120
+      ]
+    },
+    {
+      "tracks": 1,
+      "frames": 120,
+      "events": 1000,
+      "payload_bytes": 517341,
+      "query": "camera_search",
+      "median_ms": 13.97005800390616,
+      "p95_ms": 16.04451999592129,
+      "latencies_ms": [
+        11.353652997058816,
+        15.799628003151156,
+        16.105742994113825,
+        13.97005800390616,
+        10.524773999350145
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "tracks": 20,
+      "frames": 120,
+      "events": 20000,
+      "payload_bytes": 10377820,
+      "query": "frame",
+      "median_ms": 12.931025004945695,
+      "p95_ms": 13.105028992868029,
+      "latencies_ms": [
+        7.5545520085142925,
+        13.131959989550523,
+        12.931025004945695,
+        12.997305006138049,
+        7.3272879963042215
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "tracks": 20,
+      "frames": 120,
+      "events": 20000,
+      "payload_bytes": 10377820,
+      "query": "track_history",
+      "median_ms": 32.71944499283563,
+      "p95_ms": 46.4775625965558,
+      "latencies_ms": [
+        32.71944499283563,
+        41.99272900586948,
+        24.524027001461945,
+        26.01151198905427,
+        47.59877099422738
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        120,
+        120,
+        120,
+        120,
+        120
+      ]
+    },
+    {
+      "tracks": 20,
+      "frames": 120,
+      "events": 20000,
+      "payload_bytes": 10377820,
+      "query": "camera_search",
+      "median_ms": 164.2470999940997,
+      "p95_ms": 178.14038900251035,
+      "latencies_ms": [
+        180.59435600298457,
+        161.7582260078052,
+        168.32452100061346,
+        164.2470999940997,
+        118.88465599622577
+      ],
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "counts": [
+        20,
+        20,
+        20,
+        20,
+        20
+      ]
+    }
+  ]
+}

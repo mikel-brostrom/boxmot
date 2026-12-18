@@ -220,7 +220,7 @@ def test_sequence_replay_prefetch_keeps_tracker_on_worker_thread(
     monkeypatch.setattr(replay_module, "_owned_tracker", owned_tracker)
     monkeypatch.setattr(
         replay_module.CachedVisionDataset,
-        "_stream_sequence",
+        "stream_sequence",
         classmethod(lambda *args, **kwargs: _Dataset()),
     )
     monkeypatch.setattr(replay_module, "validate_build_compatibility", lambda *args, **kwargs: None)

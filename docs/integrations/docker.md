@@ -17,8 +17,8 @@ migrating; do not delete a database volume to resolve a schema mismatch.
 Run from the repository root:
 
 ```bash
-docker build --target cli-cpu -f docker/Dockerfile -t boxmot/boxmot:local-cpu .
-docker build --target cli-gpu -f docker/Dockerfile -t boxmot/boxmot:local-gpu .
+docker build --target cli-cpu -f platform/docker/Dockerfile -t boxmot/boxmot:local-cpu .
+docker build --target cli-gpu -f platform/docker/Dockerfile -t boxmot/boxmot:local-gpu .
 ```
 
 The CPU image uses CPU-only PyTorch; the GPU image uses the locked CUDA 13.0
@@ -67,7 +67,7 @@ profiles with explicit `models/...` paths use the working directory; bare
 checkpoint names use the [model-path policy](../python/index.md#model-files-and-logging).
 `XDG_CACHE_HOME` keeps installed-package caches under the mounted directory.
 
-Results go into a new `runs/docker/exp/` directory, incrementing its name on
+Results go into a new `runs/platform/docker/exp/` directory, incrementing its name on
 subsequent runs. Use `--exist-ok` only when deliberately reusing an output
 folder. Omit `--save` if you only need JSONL records.
 
@@ -100,10 +100,11 @@ A built-in webcam can be published as a network stream using the
 
 ## Attributes and services
 
-Attribute-enabled jobs need an existing PostgreSQL database and an Ollama or
-vLLM endpoint reachable from the container. Set `BOXMOT_ATTRIBUTES_DATABASE_URL`
-and pass `--attributes PROFILE --attributes-host URL`; see
-[Track attributes](../config/attributes.md) for profile and local database setup.
+Attribute-enabled `boxmot track` jobs need an Ollama or vLLM endpoint reachable
+from the container. Pass `--attributes PROFILE --attributes-host URL`; see
+[Track attributes](../config/attributes.md) for model and profile setup. These
+local jobs use a temporary disk queue. Continuous platform camera workers use
+PostgreSQL for their durable queues and retained evidence.
 `127.0.0.1` inside a container refers to that container, so use reachable service
 addresses instead of the host guide's loopback URLs. Use the Helm chart to
 operate the complete camera stack.

@@ -8,6 +8,7 @@ complete/resume/fresh run discovery.
 from __future__ import annotations
 
 import json
+import pickle
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -162,8 +163,8 @@ def _inspect_candidate(path: Path, spec: AblationSpec) -> RunCandidate:
             reason="incomplete run has no last.pt",
         )
     try:
-        checkpoint = torch.load(last_path, map_location="cpu", weights_only=False, mmap=True)
-    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        checkpoint = torch.load(last_path, map_location="cpu", weights_only=True, mmap=True)
+    except (OSError, RuntimeError, TypeError, ValueError, pickle.UnpicklingError) as exc:
         return RunCandidate(path, False, epoch=metrics_epoch, reason=f"invalid last.pt: {exc}")
     checkpoint_epoch = int(checkpoint.get("epoch", 0))
     if not checkpoint.get("resumable", "optimizer" in checkpoint):

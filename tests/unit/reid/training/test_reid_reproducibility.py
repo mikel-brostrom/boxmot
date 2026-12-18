@@ -562,13 +562,16 @@ def test_handle_oom_clears_gradients_and_memory(monkeypatch, tmp_path):
     assert not trainer._handle_oom(RuntimeError("unrelated failure"), optimizer)
 
 
-def test_rng_state_roundtrip_restores_all_process_rngs():
+def test_rng_state_roundtrip_restores_all_process_rngs(tmp_path):
     ReIDTrainer._seed_everything(91)
     state = ReIDTrainer._capture_rng_state()
+    checkpoint_path = tmp_path / "rng.pt"
+    torch.save(state, checkpoint_path)
+    loaded_state = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     expected = (random.random(), np.random.random(), torch.rand(1))
 
     ReIDTrainer._seed_everything(7)
-    ReIDTrainer._restore_rng_state(state)
+    ReIDTrainer._restore_rng_state(loaded_state)
     actual = (random.random(), np.random.random(), torch.rand(1))
 
     assert actual[0] == expected[0]

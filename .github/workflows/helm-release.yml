@@ -45,7 +45,9 @@ jobs:
           python-version: '3.11'
       - uses: ./.github/actions/setup-helm
       - name: Install chart validation dependencies
-        run: python -m pip install 'PyYAML==6.0.2' 'pytest==8.3.5' 'platformdirs==4.9.4'
+        run: |
+          python -m pip install 'PyYAML==6.0.2' 'pytest==8.3.5' 'platformdirs==4.9.4' 'typing-extensions==4.12.2'
+          python -m pip install --no-deps --editable ./platform
       - name: Verify chart tag, source commit and chart version
         run: |
           mkdir -p chart-release
@@ -60,7 +62,7 @@ jobs:
           python -m pytest -q tests/unit/test_deployment_release.py tests/unit/test_helm_streaming_harness.py
       - name: Package the validated chart
         run: |
-          helm package deploy/helm/boxmot --destination chart-release
+          helm package platform/deploy/helm/boxmot --destination chart-release
           sha256sum "chart-release/boxmot-$CHART_VERSION.tgz" > chart-release/SHA256SUMS
       - name: Authenticate Helm to GHCR
         env:
