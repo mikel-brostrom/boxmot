@@ -83,21 +83,51 @@ def test_preview_preserves_requested_rate_with_source_cadence_and_jitter(
     assert preview.replaced == len(selected) - 1
 
 
-def test_preview_rebases_after_processing_stall_without_catch_up(scheduled_preview):
+def test_preview_preserves_phase_with_irregular_processing_near_preview_rate(scheduled_preview):
+    """Alternating fast and slow inference must not discard every faster frame."""
+    preview, clock = scheduled_preview()
+    image = np.zeros((2, 2, 3), np.uint8)
+    elapsed_ms = 0
+    selected = 0
+    for index in range(201):
+        if index:
+            elapsed_ms += 80 if index % 2 else 190
+        clock[0] = 100 + elapsed_ms / 1000
+        preview.read()
+        wanted = preview.wants_frame()
+        preview.submit(image, {"frame_index": index}, captured_at=clock[0])
+        accepted = preview._pending[1]["frame_index"] == index
+        assert accepted == wanted
+        selected += int(accepted)
+        assert not preview.wants_frame()
+        assert selected <= int(elapsed_ms * preview.config.fps / 1000) + 1
+    # Source throughput is 7.4 FPS. Resetting the phase on each slow frame
+    # reduces previews to 3.7 FPS; preserving phase retains about 6.7 FPS.
+    assert 6.4 <= selected / (elapsed_ms / 1000) <= 7.4
+    assert preview.replaced == selected - 1
+
+
+def test_preview_skips_processing_stall_deadlines_without_catch_up(scheduled_preview):
     preview, clock = scheduled_preview()
     image = np.zeros((2, 2, 3), np.uint8)
     preview.read()
     preview.submit(image, {"frame_index": 0}, captured_at=clock[0])
-    clock[0] += 1.095
+    # Viewers remain interested while tracking stops delivering frames.
+    for now in (102, 104):
+        clock[0] = now
+        preview.read()
+    clock[0] = 105.095
     preview.read()
     assert preview.wants_frame()
     preview.submit(image, {"frame_index": 1}, captured_at=clock[0])
-    for offset in (0, 0.001, 0.01, 0.09):
-        clock[0] = 101.095 + offset
+    assert preview.replaced == 1
+    assert clock[0] < preview._next <= clock[0] + 1 / preview.config.fps
+    for offset in (0, 0.001, 0.004):
+        clock[0] = 105.095 + offset
         assert not preview.wants_frame()
         preview.submit(image, {"frame_index": 2}, captured_at=clock[0])
         assert preview._pending[1]["frame_index"] == 1
-    clock[0] = 101.196
+    clock[0] = 105.101
     assert preview.wants_frame()
     preview.submit(image, {"frame_index": 3}, captured_at=clock[0])
     assert preview._pending[1]["frame_index"] == 3

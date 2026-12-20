@@ -65,11 +65,13 @@ class LivePreview:
             if self._closed or now > self._interested_until or now < self._next:
                 return
             interval = 1 / self.config.fps
-            # Keep the sampling phase when source frames arrive a little late.
+            # Keep the sampling phase when source frames arrive late.
             # Starting a fresh interval at every arrival otherwise rounds the
             # preview rate down to a slower multiple of the source frame rate.
-            # A missed interval resets the phase instead of accumulating work.
-            self._next = self._next + interval if now - self._next < interval else now + interval
+            # Skip every missed deadline at once; no catch-up work is queued.
+            self._next += (int((now - self._next) / interval) + 1) * interval
+            if self._next <= now:  # Rounding at an exact deadline must still advance.
+                self._next += interval
             if now - captured_at > self.config.max_age_s:
                 self.expired += 1
                 return
