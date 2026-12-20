@@ -249,7 +249,7 @@ test("live trajectory and selection guides use the current global color without 
   expect(state.writes).toEqual([]);
 });
 
-test("live packets bridge bounded association lag without extending retained-frame mappings", async ({
+test("live identity stays stable through advancing frames with old motion evidence but historical and revoked links stay local", async ({
   page,
 }) => {
   const state = await fixture(page, true);
@@ -257,7 +257,7 @@ test("live packets bridge bounded association lag without extending retained-fra
   current.tracks[0].association = {
     ...current.tracks[0].association!,
     last_timestamp_s: 9.4,
-    live_valid_until_timestamp_s: 10.4,
+    live_identity_confirmed: true,
   };
   const first = track(page, "terrace-0", 7);
   await expect(first.locator("text")).toHaveText("Person · G72b39b31");
@@ -265,6 +265,27 @@ test("live packets bridge bounded association lag without extending retained-fra
     "href",
     /^blob:/,
   );
+  const color = await first.evaluate(
+    (element) => getComputedStyle(element).color,
+  );
+  // The gateway keeps the same confirmed identity while a delayed motion refresh
+  // leaves last_timestamp_s unchanged. Every iteration waits for a new live frame.
+  for (let index = 1; index <= 8; index++) {
+    const x = 80 + index;
+    state.frames.set("terrace-0", {
+      ...current,
+      id: `continued-${index}`,
+      timestamp_s: 10 + index * 2,
+      frame_index: 250 + index,
+      tracks: [{ ...current.tracks[0], geometry: [x, 60, x + 40, 180] }],
+    });
+    await expect(first.locator("polygon")).toHaveAttribute(
+      "points",
+      `${x},60 ${x + 40},60 ${x + 40},180 ${x},180`,
+    );
+    await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+    await expect(first.locator("polygon")).toHaveCSS("stroke", color);
+  }
   const slider = page.getByRole("slider", {
     name: "Playback time",
     exact: true,
@@ -277,10 +298,30 @@ test("live packets bridge bounded association lag without extending retained-fra
 
   state.frames.set("terrace-0", {
     ...current,
-    id: "expired-extension",
-    timestamp_s: 10.5,
+    id: "invalidated-epoch",
+    timestamp_s: 27,
+    tracks: [{ ...current.tracks[0], association: null }],
   });
   await expect(first.locator("text")).toHaveText("Person · L7");
+  state.frames.set("terrace-0", {
+    ...current,
+    id: "new-epoch",
+    timestamp_s: 28,
+    tracks: [
+      {
+        ...current.tracks[0],
+        association: {
+          ...current.tracks[0].association!,
+          calibration_epoch: 2,
+          global_id: "a9c39b31-9c55-5e86-80ea-6e078b30e3cd",
+          confirmed_timestamp_s: 27,
+          last_timestamp_s: 27,
+        },
+      },
+    ],
+  });
+  await expect(first.locator("text")).toHaveText("Person · Ga9c39b31");
+  await expect(first.locator("polygon")).not.toHaveCSS("stroke", color);
   expect(state.errors).toEqual([]);
   expect(state.writes).toEqual([]);
 });

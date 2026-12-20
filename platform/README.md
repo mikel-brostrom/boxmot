@@ -143,6 +143,9 @@ projection helper translates world motion and covariance into target-camera pixe
 without injecting state into those local trackers. Ambiguous matches remain unresolved.
 Confirmed links in **Live view** share a global `G…` label and color across
 cameras; `L…` labels identify camera-local tracks without a confirmed link.
+An established link stays with the same local track through gaps in motion
+updates. The monitor revalidates its calibration epoch and allows at most two
+seconds without a successful refresh; historical evidence stays time-bounded.
 [Synchronized video replay](../docs/integrations/kubernetes.md#testing-with-synchronized-video-replay)
 can exercise this with EPFL Terrace views; use the correct Tsai rectification and
 measure feed timing before interpreting identity continuity.

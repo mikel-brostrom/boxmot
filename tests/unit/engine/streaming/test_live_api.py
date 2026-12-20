@@ -78,21 +78,22 @@ def test_live_packet_receives_confirmed_global_identity_without_changing_pixels(
     origin, preview, _, gateway = live_server
     requests = []
 
-    def assignments(camera, session, generation):
-        requests.append((camera, session, generation))
-        return {9: {
+    def assignments(camera, session, generation, tracks):
+        requests.append((camera, session, generation, tracks))
+        return {"calibration": {
+            "group_id": "floor", "calibration_version": "version-one", "calibration_epoch": 9,
+        }, "assignments": {9: {
             "camera_id": "north", "session_id": "session-a", "generation": 3, "track_id": 9,
             "global_id": "global-one", "group_id": "floor", "calibration_version": "version-one",
             "calibration_epoch": 9, "confirmed_timestamp_s": 10.0, "last_timestamp_s": 20.0,
-            "live_valid_until_timestamp_s": 21.0, "_live_expires_at": time.time() + 2,
-        }}
+        }}}
 
     gateway._live_associations._reader = SimpleNamespace(live_assignments=assignments)
     with urlopen(origin + "/api/cameras/north/live") as response:
         assert response.status == 204
     preview.submit(np.zeros((180, 320, 3), dtype=np.uint8), {
         "camera_id": "north", "captured_at_unix_s": time.time(),
-        "session_id": "session-a", "generation": 3, "timestamp_s": 20.5, "tracks": [{"track_id": 9}],
+        "session_id": "session-a", "generation": 3, "timestamp_s": 200.0, "tracks": [{"track_id": 9}],
     }, captured_at=time.monotonic())
     deadline = time.monotonic() + 2
     match = None
@@ -106,8 +107,8 @@ def test_live_packet_receives_confirmed_global_identity_without_changing_pixels(
         time.sleep(0.02)
     assert match["global_id"] == "global-one"
     assert match["last_timestamp_s"] == 20.0
-    assert match["live_valid_until_timestamp_s"] == 21.0
-    assert requests == [("north", "session-a", 3)]
+    assert match["live_identity_confirmed"] is True
+    assert requests == [("north", "session-a", 3, [9])]
 
 
 @pytest.mark.parametrize("path,code", [

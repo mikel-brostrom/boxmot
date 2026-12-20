@@ -125,16 +125,24 @@ test("global colors depend on the complete identity and do not depend on camera 
   assert.match(first, /^#[0-9a-f]{6}$/);
 });
 
-test("only live packets may use the server's one-second bounded assignment extension", () => {
+test("active live identities remain stable after motion evidence stops updating", () => {
   const current = { ...frame, timestamp_s: 15.75, live_blob: new Blob() };
   const linked = {
     ...track,
-    association: { ...assignment, live_valid_until_timestamp_s: 16 },
+    association: { ...assignment, live_identity_confirmed: true },
   };
-  assert.equal(
-    cameraTrackPresentation(current, linked, "all", true).globalId,
-    globalId,
-  );
+  const original = cameraTrackPresentation(frame, track, "all");
+  for (const timestamp_s of [15.75, 16, 20, 50, 3600]) {
+    const result = cameraTrackPresentation(
+      { ...current, timestamp_s },
+      linked,
+      "all",
+      true,
+    );
+    assert.equal(result.globalId, globalId);
+    assert.equal(result.label, original.label);
+    assert.equal(result.color, original.color);
+  }
   assert.equal(
     cameraTrackPresentation(current, linked, "all", false).globalId,
     null,
@@ -148,23 +156,75 @@ test("only live packets may use the server's one-second bounded assignment exten
     ).globalId,
     null,
   );
-  for (const timestamp_s of [4.99, 16.01])
-    assert.equal(
-      cameraTrackPresentation({ ...current, timestamp_s }, linked, "all", true)
-        .globalId,
-      null,
-    );
-  for (const live_valid_until_timestamp_s of [14, 17, NaN, Infinity])
-    assert.equal(
-      cameraTrackPresentation(
-        current,
-        {
-          ...track,
-          association: { ...assignment, live_valid_until_timestamp_s },
-        },
-        "all",
-        true,
-      ).globalId,
-      null,
-    );
+  assert.equal(
+    cameraTrackPresentation(
+      { ...current, timestamp_s: 4.99 },
+      linked,
+      "all",
+      true,
+    ).globalId,
+    null,
+  );
+  assert.equal(
+    cameraTrackPresentation(current, track, "all", true).globalId,
+    null,
+  );
+  assert.equal(
+    cameraTrackPresentation(
+      current,
+      { ...track, association: null },
+      "all",
+      true,
+    ).globalId,
+    null,
+  );
+  assert.equal(
+    cameraTrackPresentation(
+      { ...current, session_id: "restarted" },
+      linked,
+      "all",
+      true,
+    ).globalId,
+    null,
+  );
+  assert.equal(
+    cameraTrackPresentation({ ...current, generation: 2 }, linked, "all", true)
+      .globalId,
+    null,
+  );
+  assert.equal(
+    cameraTrackPresentation(current, linked, "group:another", true).globalId,
+    null,
+  );
+});
+
+test("a new confirmed epoch replaces a live identity immediately instead of preserving its color", () => {
+  const current = { ...frame, timestamp_s: 20, live_blob: new Blob() };
+  const previous = cameraTrackPresentation(
+    current,
+    {
+      ...track,
+      association: { ...assignment, live_identity_confirmed: true },
+    },
+    "all",
+    true,
+  );
+  const nextId = "a9c39b31-9c55-5e86-80ea-6e078b30e3cd";
+  const next = cameraTrackPresentation(
+    current,
+    {
+      ...track,
+      association: {
+        ...assignment,
+        global_id: nextId,
+        calibration_epoch: 2,
+        live_identity_confirmed: true,
+      },
+    },
+    "all",
+    true,
+  );
+  assert.equal(next.globalId, nextId);
+  assert.notEqual(next.label, previous.label);
+  assert.notEqual(next.color, previous.color);
 });

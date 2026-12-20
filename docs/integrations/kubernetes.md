@@ -703,10 +703,16 @@ In **Live view**, confirmed cross-camera links show `G` followed by a short
 global ID and share one color across cameras. Tracks without a confirmed link
 show `L` followed by the camera-local ID. The inspector retains both identities;
 labels do not imply that one camera's box geometry was transferred to another.
-Links are checked against the exact camera, session, generation and observation
-time, so an old assignment does not label a new track. Fresh binary live packets
-can extend a confirmed assignment by at most one second while its calibration
-epoch and worker remain current; historical frames keep the strict saved interval.
+Live links are checked against the exact camera, session, generation and track,
+and the active calibration epoch. Once confirmed, the same local track keeps
+its global label and color even when motion updates pause or it leaves the
+calibrated region. This does not confirm new tracks or extend motion prediction.
+The monitor revalidates the binding in the database; a pending or failed refresh
+can retain the last verified binding for at most two seconds. An authoritative
+invalidation clears it when received. A new session, generation or calibration
+epoch requires its own confirmed binding. If two visible local tracks in one
+camera claim the same global identity, both show local labels until resolved.
+Historical frames keep the strict saved observation interval.
 
 Local tracking boxes and labels use a stable color per local track ID, matching
 the Python video renderer. Saved playback and alert evidence keep local colors.

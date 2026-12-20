@@ -140,44 +140,89 @@ def live_identity(identity_db, attribute_database):
         db.execute("DELETE FROM boxmot_attributes.association_service WHERE owner_id=%s", (identity,))
 
 
-def test_live_assignment_has_bounded_lead_without_changing_historical_frames(live_identity):
+def test_live_identity_proof_keeps_historical_intervals_unchanged(live_identity, attribute_database):
+    from boxmot_platform.engine.association.store import read_track_assignments
+
     reader, cameras, identity, _, _ = live_identity
-    rows = reader.live_assignments(cameras[0], cameras[0] + "-s", 1)
+    snapshot = reader.live_assignments(cameras[0], cameras[0] + "-s", 1, [42])
+    assert snapshot["calibration"] is not None
+    rows = snapshot["assignments"]
     assert rows[42]["global_id"] == identity
     assert rows[42]["last_timestamp_s"] == 20
-    assert rows[42]["live_valid_until_timestamp_s"] == 21
-    assert rows[42]["_live_expires_at"] <= time.time() + 2.0
+    assert "live_identity_confirmed" not in rows[42]
     later = reader.read(cameras[0], f"/viewer/frame?id={cameras[0]}-15")
-    assert "live_valid_until_timestamp_s" not in later["frame"]["tracks"][0]["association"]
-    assert reader.live_assignments(cameras[0], "different-session", 1) == {}
-    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 2) == {}
+    assert "live_identity_confirmed" not in later["frame"]["tracks"][0]["association"]
+    assert read_track_assignments(attribute_database, cameras[0], cameras[0] + "-s", 1, [42], 21) == {}
+    assert reader.live_assignments(cameras[0], "different-session", 1, [42])["assignments"] == {}
+    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 2, [42])["assignments"] == {}
+    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 1, [43])["assignments"] == {}
     reader.cameras = cameras[:1]
-    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 1) == {}
+    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 1, [42])["calibration"] is None
+    assert reader.live_assignments(cameras[1], cameras[1] + "-s", 1, [42])["calibration"] is None
 
 
 @pytest.mark.parametrize(
-    "change", ["stale_assignment", "future_assignment", "stale_worker", "worker_stopped", "inactive", "epoch"]
+    "change", ["old_assignment", "future_assignment", "stale_worker", "worker_stopped", "no_worker"]
 )
-def test_live_assignment_excludes_stale_workers_and_inactive_epochs(live_identity, attribute_database, change):
-    reader, cameras, identity, group, version = live_identity
+def test_live_identity_is_independent_of_motion_and_worker_health(live_identity, attribute_database, change):
+    reader, cameras, identity, group, _ = live_identity
     db = attribute_database
-    if change in {"stale_assignment", "future_assignment"}:
+    if change in {"old_assignment", "future_assignment"}:
         db.execute(
             "UPDATE boxmot_attributes.association_assignments SET last_seen=%s WHERE group_id=%s",
-            (time.time() + (1 if change == "future_assignment" else -3), group),
+            (time.time() + (1 if change == "future_assignment" else -300), group),
         )
     elif change == "stale_worker":
         db.execute("UPDATE boxmot_attributes.association_service SET heartbeat=clock_timestamp()-interval '3 seconds'")
     elif change == "worker_stopped":
         db.execute("UPDATE boxmot_attributes.association_service SET status='standby'")
-    elif change == "inactive":
-        db.execute("UPDATE boxmot_attributes.calibration_groups SET active_version=NULL WHERE id=%s", (group,))
     else:
+        db.execute("DELETE FROM boxmot_attributes.association_service WHERE id=1")
+    rows = reader.live_assignments(cameras[0], cameras[0] + "-s", 1, [42])["assignments"]
+    assert rows[42]["global_id"] == identity
+
+
+@pytest.mark.parametrize("change", ["inactive", "epoch", "camera_removed", "invalid_report"])
+def test_live_identity_excludes_inactive_or_changed_calibrations(live_identity, attribute_database, change):
+    from psycopg.types.json import Jsonb
+
+    reader, cameras, identity, group, version = live_identity
+    db = attribute_database
+    if change == "inactive":
+        db.execute("UPDATE boxmot_attributes.calibration_groups SET active_version=NULL WHERE id=%s", (group,))
+    elif change == "epoch":
         db.execute(
             "INSERT INTO boxmot_attributes.calibration_history(group_id,version_id,action) VALUES(%s,%s,'activate')",
             (group, version),
         )
-    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 1) == {}
+    elif change == "camera_removed":
+        db.execute(
+            "UPDATE boxmot_attributes.calibration_groups SET camera_ids=%s WHERE id=%s", (Jsonb(cameras[1:]), group)
+        )
+    else:
+        db.execute("UPDATE boxmot_attributes.calibration_versions SET report='{}' WHERE id=%s", (version,))
+    snapshot = reader.live_assignments(cameras[0], cameras[0] + "-s", 1, [42])
+    assert snapshot["assignments"] == {}
+    if change != "epoch":
+        assert snapshot["calibration"] is None
     # Historical evidence remains available after deactivation or epoch change.
     later = reader.read(cameras[0], f"/viewer/frame?id={cameras[0]}-15")
     assert later["frame"]["tracks"][0]["association"]["global_id"] == identity
+
+
+def test_live_identity_queries_visible_ids_after_many_previous_tracks(live_identity, attribute_database):
+    reader, cameras, _, group, _ = live_identity
+    attribute_database.execute(
+        """INSERT INTO boxmot_attributes.association_assignments
+        (group_id,calibration_version,calibration_epoch,camera_id,session_id,generation,track_id,
+         global_id,first_seen,last_seen,confirmed_at,first_timestamp_s,last_timestamp_s,confirmed_timestamp_s)
+        SELECT group_id,calibration_version,calibration_epoch,camera_id,session_id,generation,new_track,
+         'later-' || new_track,first_seen,last_seen,confirmed_at,
+         first_timestamp_s,last_timestamp_s,confirmed_timestamp_s
+        FROM boxmot_attributes.association_assignments CROSS JOIN generate_series(100,400) AS new_track
+        WHERE group_id=%s AND camera_id=%s AND track_id=42""",
+        (group, cameras[0]),
+    )
+    rows = reader.live_assignments(cameras[0], cameras[0] + "-s", 1, [400])["assignments"]
+    assert list(rows) == [400]
+    assert rows[400]["global_id"] == "later-400"

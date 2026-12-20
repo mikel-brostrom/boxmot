@@ -63,8 +63,8 @@ export type AssociationAssignment = Identity & {
   first_timestamp_s: number;
   last_timestamp_s: number;
   confirmed_timestamp_s: number;
-  // Live-only bound for a recent durable assignment; retained intervals stay exact.
-  live_valid_until_timestamp_s?: number;
+  // The live gateway verified this immutable local binding against the active epoch.
+  live_identity_confirmed?: boolean;
 };
 export type AssociationSighting = AssociationAssignment & {
   frame_id: string | null;
