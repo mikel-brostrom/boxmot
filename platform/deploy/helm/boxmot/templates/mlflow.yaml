@@ -66,12 +66,15 @@ spec:
           ports:
             - {name: http, containerPort: 5000}
           startupProbe:
-            httpGet: {path: /health, port: http, httpHeaders: [{name: Host, value: localhost}]}
+            httpGet: {path: /health, port: http, httpHeaders: [{name: Host, value: "localhost:5000"}]}
+            timeoutSeconds: 5
             failureThreshold: 30
           readinessProbe:
-            httpGet: {path: /health, port: http, httpHeaders: [{name: Host, value: localhost}]}
+            httpGet: {path: /health, port: http, httpHeaders: [{name: Host, value: "localhost:5000"}]}
+            timeoutSeconds: 5
           livenessProbe:
-            httpGet: {path: /health, port: http, httpHeaders: [{name: Host, value: localhost}]}
+            httpGet: {path: /health, port: http, httpHeaders: [{name: Host, value: "localhost:5000"}]}
+            timeoutSeconds: 5
           volumeMounts:
             - {name: mlflow, mountPath: /mlflow}
       volumes:

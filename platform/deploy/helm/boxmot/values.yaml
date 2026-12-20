@@ -114,8 +114,8 @@ research:
       # MLflow 3.18.2 official multi-platform image.
       image: ghcr.io/mlflow/mlflow@sha256:fd627a926b12cc242fa12617b5709dfe3b272a842b85ede1d7117a3edd4ee5e7
       resources:
-        requests: {cpu: 100m, memory: 256Mi}
-        limits: {cpu: "1", memory: 1Gi}
+        requests: {cpu: 100m, memory: 512Mi}
+        limits: {cpu: "1", memory: 2Gi}
       persistence:
         existingClaim: ""
         storageClass: ""

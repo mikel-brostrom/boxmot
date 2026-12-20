@@ -103,7 +103,10 @@ def test_bundled_mlflow_has_durable_storage_exact_hosts_and_network_boundary():
             "test-mlflow.test-streams.svc.cluster.local:5000", "localhost", "127.0.0.1:5001"} <= hosts
     assert "*" not in hosts and "test-mlflow:*" not in hosts
     for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
-        assert server[probe]["httpGet"]["httpHeaders"] == [{"name": "Host", "value": "localhost"}]
+        assert server[probe]["httpGet"]["httpHeaders"] == [{"name": "Host", "value": "localhost:5000"}]
+        assert server[probe]["timeoutSeconds"] == 5
+    assert server["resources"]["requests"]["memory"] == "512Mi"
+    assert server["resources"]["limits"]["memory"] == "2Gi"
     assert by_name(objects, "Service", "test-mlflow")["spec"]["type"] == "ClusterIP"
     claim = by_name(objects, "PersistentVolumeClaim", "test-mlflow")
     assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
