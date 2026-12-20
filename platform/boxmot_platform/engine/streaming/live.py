@@ -64,7 +64,12 @@ class LivePreview:
         with self._condition:
             if self._closed or now > self._interested_until or now < self._next:
                 return
-            self._next = now + 1 / self.config.fps
+            interval = 1 / self.config.fps
+            # Keep the sampling phase when source frames arrive a little late.
+            # Starting a fresh interval at every arrival otherwise rounds the
+            # preview rate down to a slower multiple of the source frame rate.
+            # A missed interval resets the phase instead of accumulating work.
+            self._next = self._next + interval if now - self._next < interval else now + interval
             if now - captured_at > self.config.max_age_s:
                 self.expired += 1
                 return
@@ -79,6 +84,8 @@ class LivePreview:
         with self._condition:
             if self._closed:
                 return None
+            if now > self._interested_until:
+                self._next = now
             self._interested_until = now + max(3, 2 / self.config.fps)
             if self._packet is None or now - self._packet_at > self.config.max_age_s:
                 return None

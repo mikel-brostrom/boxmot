@@ -81,7 +81,8 @@ pixels wide by default, expiring after two seconds. Each camera can override
 `config.live`; `dashboard.preview` continues to control retained evidence only.
 The monitor reads live frames directly from camera workers; it does not query
 the archive for every live tile refresh. Camera groups and visible-tile
-subscriptions bound browser work.
+subscriptions bound browser work. Live FPS limits preview sampling independently
+of detector/tracker throughput; increasing it does not allocate inference CPU.
 
 For optional raw WebRTC video, enable `mediaRelay` in `examples/live.yaml`, create
 its token Secret, and supply browser-reachable `additionalHosts`. The chart pins
@@ -200,6 +201,16 @@ synthetic run at five sampled frames per second each exhausted a 256 MiB
 database container limit. The Minikube example now requests 256 MiB and permits
 512 MiB; the [trial record](../kubernetes/VALIDATION.md) records the follow-up.
 Measure your workload before choosing production resources.
+
+Camera workers default `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and
+`OPENBLAS_NUM_THREADS` to `"1"` through `cameraDefaults.env`. These control
+math-library parallelism, independently of Kubernetes CPU requests and limits.
+Benchmark tracking throughput, receipt-to-result latency and CPU throttling
+under the actual Pod CPU quota before increasing them. Change
+`cameraDefaults.env` for all workers, including registered cameras, or
+`cameras.<id>.env` for an individual static camera. Keep the values quoted as
+strings. Increasing thread counts does not allocate more CPU; adjust resource
+requests and limits separately when the node has capacity.
 
 Local dashboard browser tests require an isolated PostgreSQL database through
 `BOXMOT_TEST_POSTGRES_URL`. From `platform/frontend/monitor`, run

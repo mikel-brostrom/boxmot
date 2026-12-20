@@ -181,7 +181,13 @@ cameraDefaults:
       max_events: 1000
       max_bytes: 134217728
       width: 1280
-  env: {}
+  # Keep math-library parallelism conservative for CPU-limited camera Pods.
+  # Benchmark against the Pod CPU quota before raising these; each static
+  # camera can override env, while registry cameras inherit this shared profile.
+  env:
+    OMP_NUM_THREADS: "1"
+    MKL_NUM_THREADS: "1"
+    OPENBLAS_NUM_THREADS: "1"
   # Select individual keys; reference the variable through attributes.api_key_env.
   secretEnv: {}
   resources:

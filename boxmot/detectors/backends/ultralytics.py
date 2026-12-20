@@ -159,7 +159,15 @@ class UltralyticsDetector:
             }
             if self.imgsz is not None:
                 predictor_options["imgsz"] = self.imgsz
-            self._yolo.predict(**predictor_options)
+            # Ultralytics may choose a process-wide CPU thread count during
+            # lazy device setup. Retain the caller's budget, including limits
+            # inherited from OMP/MKL in camera workers with a CPU quota.
+            threads = torch.get_num_threads()
+            try:
+                self._yolo.predict(**predictor_options)
+            finally:
+                if torch.get_num_threads() != threads:
+                    torch.set_num_threads(threads)
             self._predictor = self._yolo.predictor
 
         if conf is not None:

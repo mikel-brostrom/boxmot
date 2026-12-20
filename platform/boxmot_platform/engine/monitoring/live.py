@@ -50,7 +50,20 @@ class LiveFrames:
             cached = self._cameras[camera]
         with cached.lock:
             now = time.monotonic()
-            if now - cached.checked >= 1 / policy.fps:
+            interval = 1 / policy.fps
+            due = cached.checked + interval
+            remaining = due - now
+            if (
+                cached.packet is not None and after and after == cached.identity
+                and 0 < remaining <= min(0.01, interval * 0.1)
+            ):
+                # Browser timers can arrive just before the shared refresh. A
+                # short wait avoids another full polling interval of latency.
+                # Only this camera is locked, and concurrent viewers share the
+                # refresh rather than issuing additional upstream requests.
+                time.sleep(remaining)
+                now = time.monotonic()
+            if now >= due:
                 cached.checked = now
                 try:
                     with self._opener.open(origin.rstrip("/") + "/live", timeout=1) as response:

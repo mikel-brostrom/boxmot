@@ -37,6 +37,92 @@ class Response(io.BytesIO):
         self.headers = headers or {}
 
 
+@pytest.fixture
+def scheduled_preview(monkeypatch):
+    """Exercise admission timing independently of JPEG encoder thread scheduling."""
+    clock = [100.0]
+    previews = []
+    monkeypatch.setattr(live.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(LivePreview, "_run", lambda _self: None)
+
+    def create(fps: float = 10) -> tuple[LivePreview, list[float]]:
+        preview = LivePreview(LiveConfig(enabled=True, fps=fps))
+        previews.append(preview)
+        return preview, clock
+
+    yield create
+    for preview in previews:
+        preview.close()
+
+
+@pytest.mark.parametrize("source_fps", [29.97, 30])
+@pytest.mark.parametrize("preview_fps", [5, 10, 15])
+@pytest.mark.parametrize("jitter_s", [0, 0.003])
+def test_preview_preserves_requested_rate_with_source_cadence_and_jitter(
+    scheduled_preview, source_fps, preview_fps, jitter_s
+):
+    preview, clock = scheduled_preview(preview_fps)
+    image = np.zeros((2, 2, 3), np.uint8)
+    selected = []
+    for index in range(int(source_fps * 20)):
+        clock[0] = 100 + index / source_fps + (index % 7) * jitter_s
+        preview.read()
+        wanted = preview.wants_frame()
+        preview.submit(image, {"frame_index": index}, captured_at=clock[0])
+        accepted = preview._pending[1]["frame_index"] == index
+        assert accepted == wanted
+        if accepted:
+            selected.append(clock[0])
+            assert not preview.wants_frame()
+            # A high-rate input must not create more samples than the requested
+            # cadence permits, even though its arrival jitter changes the gaps.
+            assert len(selected) <= int((clock[0] - 100) * preview_fps) + 2
+    expected = int((clock[0] - 100) * preview_fps) + 1
+    assert abs(len(selected) - expected) <= 1
+    assert max(np.diff(selected)) <= 1 / preview_fps + 1 / source_fps + 6 * jitter_s + 1e-8
+    assert preview.replaced == len(selected) - 1
+
+
+def test_preview_rebases_after_processing_stall_without_catch_up(scheduled_preview):
+    preview, clock = scheduled_preview()
+    image = np.zeros((2, 2, 3), np.uint8)
+    preview.read()
+    preview.submit(image, {"frame_index": 0}, captured_at=clock[0])
+    clock[0] += 1.095
+    preview.read()
+    assert preview.wants_frame()
+    preview.submit(image, {"frame_index": 1}, captured_at=clock[0])
+    for offset in (0, 0.001, 0.01, 0.09):
+        clock[0] = 101.095 + offset
+        assert not preview.wants_frame()
+        preview.submit(image, {"frame_index": 2}, captured_at=clock[0])
+        assert preview._pending[1]["frame_index"] == 1
+    clock[0] = 101.196
+    assert preview.wants_frame()
+    preview.submit(image, {"frame_index": 3}, captured_at=clock[0])
+    assert preview._pending[1]["frame_index"] == 3
+    assert preview.replaced == 2
+
+
+def test_preview_resumes_on_demand_without_accumulating_inactive_samples(scheduled_preview):
+    preview, clock = scheduled_preview()
+    image = np.zeros((2, 2, 3), np.uint8)
+    preview.read()
+    preview.submit(image, {"frame_index": 0}, captured_at=clock[0])
+    clock[0] += 30.095
+    assert not preview.wants_frame()
+    preview.submit(image, {"frame_index": 1}, captured_at=clock[0])
+    assert preview._pending[1]["frame_index"] == 0
+    preview.read()
+    assert preview.wants_frame()
+    preview.submit(image, {"frame_index": 2}, captured_at=clock[0])
+    clock[0] += 0.01
+    assert not preview.wants_frame()
+    preview.submit(image, {"frame_index": 3}, captured_at=clock[0])
+    assert preview._pending[1]["frame_index"] == 2
+    assert preview.replaced == 1
+
+
 def test_preview_is_demand_driven_with_exact_metadata_and_original_coordinates(monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(live.time, "monotonic", lambda: clock[0])

@@ -25,6 +25,53 @@ def test_render_contract_rejects_yaml_that_runtime_cannot_load(override, match):
         check_stream_configs(objects)
 
 
+def test_static_camera_cpu_thread_defaults_and_independent_overrides():
+    """Per-camera math-library settings preserve the other workers' CPU profile."""
+    import shutil
+
+    from tests.ci.helm_contract import by_name, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate camera CPU thread settings.")
+    objects = render({"cameras": {"second": {
+        "sourceSecret": {"name": "second-source", "key": "url"},
+        "env": {"OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"},
+    }}})
+    expected = {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
+    for camera, overrides in (("camera-01", {}), ("second", {"OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"})):
+        worker = pod_spec(by_name(objects, "Deployment", f"test-{camera}"))["containers"][0]
+        actual = {entry["name"]: entry["value"] for entry in worker["env"] if entry["name"] in expected}
+        assert actual == {**expected, **overrides}
+
+
+@pytest.mark.parametrize("overrides", [{}, {"OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}])
+def test_registered_camera_inherits_cpu_thread_profile(overrides):
+    """The actual registry renderer retains shared defaults and authored tuning."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+    from tests.ci.helm_contract import ROOT, by_name, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate registered camera CPU thread settings.")
+    objects = render(
+        {"cameraDefaults": {"env": overrides}},
+        files=(ROOT / "platform/deploy/helm/examples/camera-registry.yaml",),
+    )
+    controller = ControllerConfig(**yaml.safe_load(
+        by_name(objects, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"]
+    ))
+    generated = render_camera(controller, {
+        "id": "door", "source_secret": {"name": "door-source", "key": "url"},
+        "enabled": True, "revision": 1,
+    })
+    worker = pod_spec(by_name(generated, "Deployment", "test-door"))["containers"][0]
+    expected = {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", **overrides}
+    actual = {entry["name"]: entry["value"] for entry in worker["env"] if entry["name"] in expected}
+    assert actual == expected
+
+
 def test_monitor_chart_has_private_gateway_and_reachable_unready_cameras():
     """The viewer receives the database URL while camera credentials stay scoped."""
     import shutil

@@ -175,6 +175,82 @@ def test_ultralytics_uses_backend_default_image_size_when_spec_omits_it() -> Non
     assert "imgsz" not in calls
 
 
+@pytest.mark.parametrize("caller_threads", [1, 2, 8])
+def test_ultralytics_lazy_setup_preserves_caller_cpu_threads(monkeypatch, caller_threads: int) -> None:
+    """Upstream CPU setup must not override deployment budgets for real frames."""
+    thread_state = [caller_threads]
+    thread_changes, warmups, inference_threads = [], [], []
+    monkeypatch.setattr(torch, "get_num_threads", lambda: thread_state[0])
+
+    def set_threads(count: int) -> None:
+        thread_changes.append(count)
+        thread_state[0] = count
+
+    monkeypatch.setattr(torch, "set_num_threads", set_threads)
+
+    class Predictor:
+        args = SimpleNamespace(conf=0.25, iou=0.7, classes=None, agnostic_nms=False)
+
+        def preprocess(self, images: list[np.ndarray]) -> list[np.ndarray]:
+            return images
+
+        def inference(self, images: list[np.ndarray]) -> list[np.ndarray]:
+            inference_threads.append(torch.get_num_threads())
+            return images
+
+        def postprocess(self, raw, preprocessed, images):
+            return [SimpleNamespace(obb=None, boxes=[], masks=None) for _ in images]
+
+    class Yolo:
+        def predict(self, **kwargs) -> None:
+            warmups.append(kwargs)
+            torch.set_num_threads(8)
+            self.predictor = Predictor()
+
+    detector = _detector(None)
+    detector._yolo = Yolo()
+    detector.device = torch.device("cpu")
+    detector.imgsz = (640, 640)
+    results = detector.predict([_frame()])
+
+    assert len(results) == 1 and len(results[0]) == 0
+    assert torch.get_num_threads() == caller_threads
+    assert inference_threads == [caller_threads]
+    assert thread_changes == ([8] if caller_threads == 8 else [8, caller_threads])
+    # A caller can change its budget after initialization; future predictions
+    # must neither redo warm-up nor restore an older captured thread count.
+    torch.set_num_threads(3)
+    detector.predict([_frame("next")])
+    assert len(warmups) == 1
+    assert inference_threads == [caller_threads, 3]
+    assert torch.get_num_threads() == 3
+
+
+def test_ultralytics_failed_lazy_setup_restores_caller_cpu_threads(monkeypatch) -> None:
+    """A failed warm-up must leave both the caller budget and failure intact."""
+    thread_state = [2]
+    monkeypatch.setattr(torch, "get_num_threads", lambda: thread_state[0])
+    monkeypatch.setattr(torch, "set_num_threads", lambda value: thread_state.__setitem__(0, value))
+    failure = RuntimeError("Predictor initialization failed")
+
+    class Yolo:
+        def predict(self, **_kwargs) -> None:
+            torch.set_num_threads(8)
+            raise failure
+
+    detector = _detector(None)
+    detector._yolo = Yolo()
+    detector.device = torch.device("cpu")
+    detector.imgsz = None
+
+    with pytest.raises(RuntimeError) as raised:
+        detector.predict([_frame()])
+
+    assert raised.value is failure
+    assert torch.get_num_threads() == 2
+    assert detector._predictor is None
+
+
 def test_ultralytics_empty_fallback_preserves_obb_mode() -> None:
     detector = UltralyticsDetector.__new__(UltralyticsDetector)
     detector._is_obb = True
