@@ -339,16 +339,21 @@ def test_recording_uploads_disabled_by_default(api):
     assert request("GET", "/api/recordings")[0] == 404
 
 
-def test_completed_source_remains_completed_when_network_connection_is_closed(api):
+def test_completed_source_remains_completed_without_a_worker(api, monkeypatch):
     _, gateway, registry, _ = api
     registry.records.append(
-        {"id": "mot17", "name": "MOT17", "location": "", "enabled": True, "revision": 1, "status": {},
+        {"id": "mot17", "name": "MOT17", "location": "", "enabled": True, "revision": 1,
+         "status": {"phase": "completed", "processing_generation": 1}, "processing_generation": 1,
          "source_type": "recording", "recording_id": "a" * 32}
     )
     gateway._refresh_registry()
-    gateway.fetch = lambda *_args: {"ready": True, "initialized": True, "connected": False, "source_state": "completed"}
+    monkeypatch.setattr(gateway._recording_results, "list", lambda *_: {
+        "runs": [{"state": "completed", "settings": {"processing_generation": 1}}],
+    })
+    gateway.fetch = lambda *_args: pytest.fail("Completed recordings have no worker")
     result = gateway._status("mot17")
     assert result["status"] == "completed"
+    assert result["health"] is None
     assert result["source_type"] == "recording" and result["recording_id"] == "a" * 32
 
 

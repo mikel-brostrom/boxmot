@@ -8,6 +8,7 @@ import re
 import signal
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,9 @@ class ControllerConfig:
     recordings_claim: str = ""
     materializations_claim: str = ""
     materializations_root: str | None = None
+    recording_manifest_template: str | None = None
+    materialized_manifest_template: str | None = None
+    max_concurrent_recordings: int = 1
 
     def __post_init__(self) -> None:
         for field in ("scope", "namespace", "resource_prefix"):
@@ -86,14 +90,20 @@ class ControllerConfig:
             raise ConfigurationError("Controller poll_interval_s must be between 1 and 60 seconds.")
         if type(self.health_port) is not int or not 1 <= self.health_port <= 65535:
             raise ConfigurationError("Controller health_port must be between 1 and 65535.")
+        if type(self.max_concurrent_recordings) is not int or not 1 <= self.max_concurrent_recordings <= 64:
+            raise ConfigurationError("Controller max_concurrent_recordings must be between 1 and 64.")
         self.templates()
+        for value in (self.recording_manifest_template, self.materialized_manifest_template):
+            if value is not None:
+                self.templates(value)
 
-    def templates(self) -> list[dict[str, Any]]:
+    def templates(self, template: str | None = None) -> list[dict[str, Any]]:
         """Validate the bounded manifest set before contacting the cluster."""
-        if not isinstance(self.manifest_template, str) or len(self.manifest_template.encode()) > 512 * 1024:
+        template = self.manifest_template if template is None else template
+        if not isinstance(template, str) or len(template.encode()) > 512 * 1024:
             raise ConfigurationError("Controller manifest_template must be YAML under 512 KiB.")
         try:
-            manifests = [value for value in yaml.safe_load_all(self.manifest_template) if value is not None]
+            manifests = [value for value in yaml.safe_load_all(template) if value is not None]
         except yaml.YAMLError:
             raise ConfigurationError("Controller manifest_template is invalid YAML.") from None
         if not 4 <= len(manifests) <= 8:
@@ -130,7 +140,9 @@ def load_controller_config(path: Path) -> ControllerConfig:
         raise ConfigurationError("Unknown or missing controller configuration fields.") from None
 
 
-def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict[str, Any]]:
+def render_camera(
+    config: ControllerConfig, camera: dict[str, Any], *, materialized: bool = False,
+) -> list[dict[str, Any]]:
     """Replace exact identity/Secret-reference tokens without interpolating YAML.
 
     Human labels and locations never enter workload specs. Only the validated
@@ -179,7 +191,12 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
             return [replace(item) for item in value]
         return replacements.get(value, value) if isinstance(value, str) else value
 
-    manifests = replace(config.templates())
+    template = config.manifest_template
+    if recorded:
+        template = config.recording_manifest_template or template
+        if materialized:
+            template = config.materialized_manifest_template or template
+    manifests = replace(config.templates(template))
     stream_config = next(item for item in manifests if item["kind"] == "ConfigMap")
     profile = replace(yaml.safe_load(stream_config["data"]["stream.yaml"]))
     if not isinstance(profile, dict):
@@ -205,6 +222,12 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
     deployment = next(item for item in manifests if item["kind"] == "Deployment")
     deployment["spec"]["replicas"] = int(camera["enabled"])
     if recorded:
+        # A finite run never needs overlapping old/new workers during rollout.
+        deployment["spec"]["strategy"] = {"type": "Recreate"}
+        deployment["spec"]["template"]["metadata"].setdefault("labels", {}).update({
+            "boxmot.io/registry-scope": config.scope,
+            "app.kubernetes.io/managed-by": "boxmot-camera-registry",
+        })
         pod = deployment["spec"]["template"]["spec"]
         worker = next(container for container in pod["containers"] if container["name"] == "camera")
         worker["env"] = [entry for entry in worker.get("env", []) if entry["name"] != "BOXMOT_CAMERA_URL"]
@@ -231,10 +254,12 @@ def render_camera(config: ControllerConfig, camera: dict[str, Any]) -> list[dict
     return [desired_resource(item, config.namespace, config.scope, camera_id) for item in manifests]
 
 
-def reconcile_camera(config: ControllerConfig, client: Any, camera: dict[str, Any]) -> dict[str, Any]:
+def reconcile_camera(
+    config: ControllerConfig, client: Any, camera: dict[str, Any], *, materialized: bool = False,
+) -> dict[str, Any]:
     """Apply one record safely, retaining storage and reporting bounded state."""
     revision = camera["revision"]
-    manifests = render_camera(config, camera)
+    manifests = render_camera(config, camera, materialized=materialized)
     # Check every identity before writing anything, refusing partial adoption.
     existing_deployment = None
     observed = {}
@@ -308,6 +333,7 @@ class ControllerHealth:
 
 def run_controller(config: ControllerConfig, stop_event: threading.Event | None = None) -> None:
     """Hold one PostgreSQL session lock per registry scope and reconcile until stopped."""
+    from boxmot_platform.engine.cameras.scheduling import plan_recordings
     from boxmot_platform.engine.cameras.store import RegistryStore
 
     stop = stop_event or threading.Event()
@@ -344,14 +370,41 @@ def run_controller(config: ControllerConfig, stop_event: threading.Event | None 
                 if client is None:
                     client = KubernetesClient(config.namespace)
                 health.status = "reconciling"
-                for camera in registry.list():
+                cameras = registry.list()
+                recordings = [camera for camera in cameras if camera.get("source_type") == "recording"]
+                plans = None
+                for camera in sorted(cameras, key=lambda item: item.get("source_type") == "recording"):
                     if stop.is_set():
                         break
                     # Detect a lost leader session before every resource batch.
                     leader.execute("SELECT 1")
                     health.heartbeat = time.monotonic()
+                    recorded = camera.get("source_type") == "recording"
+                    if recorded and plans is None:
+                        plans = plan_recordings(config, client, recordings, registry.recording_states())
+                    if recorded and plans[camera["id"]].terminal_state is not None:
+                        # Persist pre-inference startup failure before scaling down:
+                        # an API/DB interruption must not readmit the same generation.
+                        terminal = plans[camera["id"]].status(camera, {"phase": "stopping"})
+                        if not registry.set_status(camera["id"], camera["revision"], terminal):
+                            continue
                     try:
-                        status = reconcile_camera(config, client, camera)
+                        fence = (
+                            registry.reconciliation(camera["id"], camera["revision"])
+                            if recorded else nullcontext(camera)
+                        )
+                        with fence as current:
+                            if current is None:
+                                continue
+                            if recorded:
+                                decision = plans[camera["id"]]
+                                status = reconcile_camera(
+                                    config, client, {**current, "enabled": decision.run},
+                                    materialized=decision.materialized,
+                                )
+                                status = decision.status(current, status)
+                            else:
+                                status = reconcile_camera(config, client, current)
                     except CameraDetectorError as exc:
                         health.failures += 1
                         status = {
@@ -370,6 +423,8 @@ def run_controller(config: ControllerConfig, stop_event: threading.Event | None 
                             else "Camera workload configuration is invalid.",
                             "code": "ownership_conflict" if isinstance(exc, OwnershipConflict) else "reconcile_failed",
                         }
+                    if recorded:
+                        status["processing_generation"] = camera.get("processing_generation", 0)
                     registry.set_status(camera["id"], camera["revision"], status)
                 health.initialized = health.connected = True
                 health.status = "running"

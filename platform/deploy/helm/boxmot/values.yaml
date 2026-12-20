@@ -85,6 +85,15 @@ cameraRegistry:
   # Empty uses the release fullname; unique per registry sharing a database.
   scope: ""
   pollIntervalSeconds: 5
+  # Live cameras are independent. Enabled recordings share this processing queue,
+  # including recordings using cached detections/embeddings.
+  maxConcurrentRecordings: 1
+  # Each profile merges resources/env over cameraDefaults independently. These
+  # administrator-owned budgets do not change tracking settings or static cameras.
+  computeProfiles:
+    live: {}
+    recording: {}
+    materialized: {}
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}
@@ -183,7 +192,7 @@ cameraDefaults:
       width: 1280
   # Keep math-library parallelism conservative for CPU-limited camera Pods.
   # Benchmark against the Pod CPU quota before raising these; each static
-  # camera can override env, while registry cameras inherit this shared profile.
+  # camera can override env; registry computeProfiles can override it by workload.
   env:
     OMP_NUM_THREADS: "1"
     MKL_NUM_THREADS: "1"

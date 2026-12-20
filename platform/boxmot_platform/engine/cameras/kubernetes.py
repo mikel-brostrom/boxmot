@@ -12,6 +12,7 @@ from decimal import Decimal, DecimalException
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 _RESOURCES = {
@@ -20,6 +21,7 @@ _RESOURCES = {
     "PersistentVolumeClaim": ("api/v1", "persistentvolumeclaims"),
     "Deployment": ("apis/apps/v1", "deployments"),
     "CronJob": ("apis/batch/v1", "cronjobs"),
+    "Pod": ("api/v1", "pods"),
 }
 _NAME = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?\Z")
 _OWNER = "boxmot-camera-registry"
@@ -65,7 +67,8 @@ class KubernetesClient:
         self.opener = build_opener(HTTPSHandler(context=context), ProxyHandler({}), _NoRedirect())
 
     def _request(
-        self, method: str, kind: str, name: str | None = None, body: dict[str, Any] | None = None
+        self, method: str, kind: str, name: str | None = None, body: dict[str, Any] | None = None,
+        *, query: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """Make one bounded API request and suppress server bodies/credentials."""
         if kind not in _RESOURCES or (name is not None and not _NAME.fullmatch(name)):
@@ -74,6 +77,8 @@ class KubernetesClient:
         path = f"/{base}/namespaces/{self.namespace}/{resource}"
         if name is not None:
             path += f"/{name}"
+        if query:
+            path += "?" + urlencode(query)
         request = Request(
             self.origin + path,
             data=None if body is None else json.dumps(body, allow_nan=False).encode(),
@@ -103,12 +108,41 @@ class KubernetesClient:
         """Fetch one known resource by name."""
         return self._request("GET", kind, name)
 
+    def camera_pods(self) -> list[dict[str, Any]]:
+        """List bounded camera pods, including terminating pods from older generations.
+
+        Camera labels also cover workloads created before registry pod labels
+        were introduced. The scheduler verifies Deployment ownership separately.
+        """
+        query = {"labelSelector": "boxmot.io/camera", "limit": "64"}
+        pods = []
+        for _ in range(16):
+            response = self._request("GET", "Pod", query=query)
+            if not isinstance(response, dict) or not isinstance(response.get("items"), list):
+                raise KubernetesError("Kubernetes returned an invalid camera pod list.")
+            if any(not isinstance(item, dict) for item in response["items"]):
+                raise KubernetesError("Kubernetes returned an invalid camera pod list.")
+            pods.extend(response["items"])
+            if len(pods) > 1024:
+                break
+            token = response.get("metadata", {}).get("continue", "")
+            if not token:
+                return pods
+            if not isinstance(token, str) or len(token) > 4096:
+                break
+            query["continue"] = token
+        raise KubernetesError("Camera pod list exceeds the controller limit.")
+
     def create(self, manifest: dict[str, Any]) -> dict[str, Any]:
         """Create a resource in this namespace."""
+        if manifest["kind"] == "Pod":
+            raise ValueError("The controller may only observe pods.")
         return self._request("POST", manifest["kind"], body=manifest) or {}
 
     def replace(self, manifest: dict[str, Any]) -> dict[str, Any]:
         """Replace an owned resource using its resourceVersion concurrency fence."""
+        if manifest["kind"] == "Pod":
+            raise ValueError("The controller may only observe pods.")
         return self._request("PUT", manifest["kind"], manifest["metadata"]["name"], manifest) or {}
 
 

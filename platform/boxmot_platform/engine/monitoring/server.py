@@ -34,6 +34,22 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def _recording_status(record: dict[str, Any], current_state: str | None = None) -> str:
+    """Resolve requested work independently of workers that may already be stopped."""
+    if not record["enabled"]:
+        return "completed" if current_state == "completed" else "disabled"
+    status = record["status"]
+    generation = record.get("processing_generation", 0)
+    phase = status.get("phase") if status.get("processing_generation") == generation else None
+    if current_state in {"completed", "failed", "interrupted"}:
+        return "failed" if current_state == "interrupted" else current_state
+    if phase in {"error", "failed", "stopping", "disabled"}:
+        return phase
+    if current_state == "processing":
+        return "processing"
+    return phase if phase in {"queued", "starting", "processing", "completed", "failed"} else "queued"
+
+
 class MonitorGateway:
     """Read evidence from PostgreSQL and health from configured camera services."""
 
@@ -350,7 +366,12 @@ class MonitorGateway:
                 result.update({key: record[key] for key in ("name", "location", "enabled", "revision")})
                 result.update(source_type=record.get("source_type", "network"), recording_id=record.get("recording_id"))
                 result["provisioning"] = record["status"]
-                if not record["enabled"]:
+                if record.get("source_type") == "recording":
+                    generation = record.get("processing_generation", 0)
+                    current = result["status"] if result.get("processing_generation") == generation else None
+                    result["status"] = _recording_status(record, current)
+                    result["processing_generation"] = generation
+                elif not record["enabled"]:
                     result["status"] = "offline"
             return result
 
@@ -481,10 +502,28 @@ class MonitorGateway:
             raise ConnectionError("Camera group storage is unavailable.") from None
 
     def _status(self, camera: str) -> dict[str, Any]:
-        try:
-            health = self.fetch(camera, "healthz")
-        except Exception:
-            health = None
+        record = self._camera_records.get(camera)
+        recording_status = None
+        if record is not None and record.get("source_type") == "recording":
+            state = None
+            if self._recording_results is not None:
+                try:
+                    runs = self._recording_results.list(camera, record["recording_id"])["runs"]
+                    matching = [run for run in runs if run.get("settings", {}).get("processing_generation", 0)
+                                == record.get("processing_generation", 0)]
+                    current = next((run for run in matching if run["state"] == "completed"),
+                                   next(iter(matching), None))
+                    state = current["state"] if current is not None else None
+                except Exception:
+                    # Durable provisioning remains useful during a saved-results outage.
+                    pass
+            recording_status = _recording_status(record, state)
+        health = None
+        if recording_status is None or recording_status in {"starting", "processing"}:
+            try:
+                health = self.fetch(camera, "healthz")
+            except Exception:
+                pass
         try:
             archive = self.evidence(camera, "status")
         except Exception:
@@ -505,7 +544,7 @@ class MonitorGateway:
                 status = "offline"
             if health.get("source_state") == "completed":
                 status = "completed"
-        result = {"id": camera, "status": status, "health": health, "archive": archive}
+        result = {"id": camera, "status": recording_status or status, "health": health, "archive": archive}
         policy = self._live_config
         if health is not None and policy.enabled:
             settings = health.get("live_preview")
@@ -520,11 +559,12 @@ class MonitorGateway:
         result["live"] = asdict(policy)
         if self._media is not None:
             result["live"]["whep_url"] = f"/api/cameras/{camera}/whep"
-        if camera in self._camera_records:
-            record = self._camera_records[camera]
+        if record is not None:
             result.update({key: record[key] for key in ("name", "location", "enabled", "revision")})
             result.update(source_type=record.get("source_type", "network"), recording_id=record.get("recording_id"))
             result["provisioning"] = record["status"]
+            if record.get("source_type") == "recording":
+                result["processing_generation"] = record.get("processing_generation", 0)
         return result
 
     def live_camera(self, camera: str) -> str:

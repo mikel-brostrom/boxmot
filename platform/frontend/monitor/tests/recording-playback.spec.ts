@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openSession } from "./session";
-import type { Track } from "../src/domain";
+import type { Camera, Track } from "../src/domain";
 import type { RecordingRun } from "../src/recordingPlayback";
 
 const png = Buffer.from(
@@ -31,6 +31,7 @@ async function fixture(
     pageSize?: number;
     laterPageDelay?: number;
     tracksForFrame?: (index: number, run: RecordingRun) => Track[];
+    camera?: Partial<Camera>;
   } = {},
 ) {
   const state = {
@@ -73,6 +74,7 @@ async function fixture(
               failures: 0,
               dropped: 0,
             },
+            ...options.camera,
           },
         ],
       });
@@ -187,6 +189,51 @@ const seek = async (page: Page, index: number) => {
   });
   await range.fill(String(index));
 };
+
+test("queued newer processing leaves completed results playable without a worker", async ({
+  page,
+}) => {
+  const state = await fixture(
+    page,
+    [{ ...baseRun, settings: { processing_generation: 1 } }],
+    {
+      camera: {
+        enabled: true,
+        status: "queued",
+        processing_generation: 2,
+        revision: 2,
+        provisioning: {
+          phase: "queued",
+          processing_generation: 2,
+          queue_position: 3,
+          observed_revision: 2,
+          message: "",
+        },
+      },
+    },
+  );
+  await expect(
+    card(page).getByRole("progressbar", {
+      name: "Processing progress for mot17-04",
+    }),
+  ).toHaveAttribute(
+    "aria-valuetext",
+    "Queued · position 3: 0 of 242 frames, 0%",
+  );
+  await card(page)
+    .getByRole("button", { name: "Play results for mot17-04", exact: true })
+    .click();
+  await expect(
+    card(page).getByRole("button", {
+      name: "Pause results for mot17-04",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect.poll(() => state.images.length).toBeGreaterThan(1);
+  expect(state.history).toBe(0);
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
 
 test("recording trajectories reconstruct bounded saved history across seeks, toggles and run changes", async ({
   page,

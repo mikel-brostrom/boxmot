@@ -1292,6 +1292,9 @@ are separate from the existing retention budgets for generated evidence.
    in **Cameras** and, while processing, **Recordings** show saved frames against the sequence total.
    While processing, the detail view estimates throughput and remaining time from
    observed progress; the FPS in `seqinfo.ini` does not limit processing speed.
+   Registry-managed recordings wait in a processing queue when the configured
+   concurrency limit is reached. Completed workers stop automatically; this
+   does not remove their saved results or source images.
 5. Open **Recordings** to play saved results with matching tracking overlays.
    Play or pause, seek to a frame, or change playback speed. Open **Playback
    details** to select a run or step forward and backward. Playback works after processing finishes and with the camera
@@ -1518,8 +1521,9 @@ Open the dashboard through its existing port-forward, then:
 3. Enable the camera. Check provisioning and connection status, then inspect the retained preview, original resolution and measured processed FPS. Allow time for scheduling and first-time model preparation. A ready Deployment alone does not establish a healthy feed.
 4. Create an **Independent** group for ordinary monitoring, or an **Overlapping** group for shared floor tracking. Enable calibration separately before measuring and activating an overlapping group.
 
-The registry supports up to 64 cameras with one shared administrator-configured
-processing profile. Disable a camera to stop processing; its registration,
+The registry supports up to 64 cameras with shared administrator-configured
+tracking/storage defaults and separate compute budgets for live cameras,
+recording inference and cached materializations. Disable a camera to stop processing; its registration,
 volumes and retained evidence remain, subject to normal retention. Deletion is
 not exposed. Each camera's capture backend is saved in PostgreSQL and overrides
 the shared profile. Stop tracking before changing the backend, save the edit,
@@ -1568,6 +1572,44 @@ evidence and claims, and plan workload names and storage ownership. This release
 does not automatically adopt existing camera resources. Use a fresh release for
 evaluating registration. With registry mode disabled, Cameras displays existing
 Helm-managed feeds; their provisioning remains in deployment configuration.
+
+### Compute profiles and the recording queue
+
+`cameraRegistry.computeProfiles.live`, `.recording` and `.materialized` each
+merge `resources` and `env` over `cameraDefaults`. They cannot override camera
+identity, credentials, storage or tracking configuration. Empty profiles inherit
+the shared budget, and static Helm cameras continue using `cameras.<id>` and
+`cameraDefaults`. A verified recording materialization binding selects the
+cached profile automatically; an ordinary recording uses the inference profile.
+
+`cameraRegistry.maxConcurrentRecordings` defaults to `1` (range `1`–`64`). It
+limits recording processing across the registry scope, including materialized
+runs. Requests wait in submission order, which persists through camera renames
+and controller restarts. Live cameras do not consume queue slots. Completed,
+failed or interrupted workers scale to zero, and the controller checks that
+their Pods have exited before admitting replacement work. Saved recordings,
+runs and evidence remain subject to their
+existing retention policies. Playback does not need a recording worker.
+Failed/interrupted runs require an explicit retry. Lowering the concurrency
+limit lets already-admitted work finish while blocking further admissions until
+the active count falls below the new limit.
+
+For a single-node trial, the Minikube overlay reserves 2 CPUs per live camera
+with a 3-CPU limit and two OMP/MKL threads; recording inference requests and is
+limited to 2 CPUs with two threads; cached materializations request and are
+limited to 1 CPU with one thread. OpenBLAS remains limited to one thread. These
+are starting budgets, not FPS guarantees. Include the dashboard, database,
+attribute inference and operating system in the host budget before increasing
+the recording concurrency limit or enabling more live cameras.
+
+CPU requests protect scheduling capacity; CPU limits can throttle execution.
+The queue uses a fixed concurrency limit, not node utilization or measured FPS.
+It does not pin threads, assign exclusive cores, preempt work or enable
+autoscaling. Keep live requests realistic and measure processed FPS,
+receipt-to-result latency and throttling under concurrent load before raising
+thread counts. Use separate deployments or node scheduling for stronger workload
+isolation when needed.
+
 
 ## Camera calibration
 

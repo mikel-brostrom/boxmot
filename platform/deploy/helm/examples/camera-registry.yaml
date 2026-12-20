@@ -13,8 +13,10 @@ cameraRegistry:
 dashboard:
   enabled: true
 
-# cameraDefaults is the administrator-owned processing/storage profile for all
-# registered cameras. Per-camera models, pod specs and source URLs are not UI inputs.
+# cameraDefaults is the administrator-owned processing/storage base for all
+# registered cameras. cameraRegistry.computeProfiles can override resources/env
+# separately for live cameras, recording inference and cached materializations.
+# Pod specs and source URLs are not UI inputs.
 # Set ReadWriteOnce here only for a single-node cluster; use RWX across nodes.
 # cameraDefaults:
 #   outputs:

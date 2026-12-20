@@ -79,6 +79,13 @@ export type AnalysisCrop = Identity & {
   retained_at_unix_s: number;
   image: string;
 };
+export type CameraProvisioning = {
+  phase: string;
+  message: string;
+  observed_revision: number;
+  processing_generation?: number;
+  queue_position?: number;
+};
 export type Camera = {
   id: string;
   source_type?: "network" | "recording";
@@ -87,7 +94,8 @@ export type Camera = {
   location?: string;
   enabled?: boolean;
   revision?: number;
-  provisioning?: { phase: string; message: string; observed_revision: number };
+  processing_generation?: number;
+  provisioning?: CameraProvisioning;
   status: string;
   live?: {
     enabled: boolean;

@@ -93,7 +93,9 @@
 {{- end -}}
 {{- $cameras := deepCopy .Values.cameras -}}
 {{- if .Values.cameraRegistry.enabled -}}
-{{- $_ := set $cameras "registry-template" (dict "suspend" .Values.cameraRegistry.suspend) -}}
+{{- range $profile, $overrides := .Values.cameraRegistry.computeProfiles -}}
+{{- $_ := set $cameras (printf "profile-%s" $profile) (mergeOverwrite (deepCopy $overrides) (dict "suspend" $.Values.cameraRegistry.suspend)) -}}
+{{- end -}}
 {{- end -}}
 {{- range $camera, $overrides := $cameras -}}
 {{- if or (has $camera (list "vllm" "postgres" "maintenance" "monitor" "association" "camera-registry" "media" "media-udp")) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,18}[a-z0-9])?$" $camera)) -}}

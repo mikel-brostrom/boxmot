@@ -6,6 +6,7 @@ import re
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 from boxmot_platform.attributes.database import connect, ensure_schema
@@ -173,6 +174,24 @@ class RegistryStore:
             ).fetchall()
         return [_row(row) for row in rows]
 
+    def recording_states(self) -> dict[str, dict[str, Any]]:
+        """Read durable generation results and materialization bindings together."""
+        from boxmot_platform.recordings.results import RecordingResults
+
+        with self._connection() as db:
+            return RecordingResults.scheduled(db, self.scope)
+
+    @contextmanager
+    def reconciliation(self, camera_id: str, revision: int) -> Iterator[dict[str, Any] | None]:
+        """Fence recording workload writes against concurrent process/cancel requests."""
+        with self._connection() as db:
+            row = db.execute(
+                f"SELECT {_FIELDS} FROM boxmot_attributes.camera_registry "
+                "WHERE scope=%s AND id=%s AND revision=%s FOR UPDATE",
+                (self.scope, camera_id, revision),
+            ).fetchone()
+            yield _row(row) if row is not None else None
+
     def materialization_cameras(self) -> list[dict[str, Any]]:
         """List this scope's cameras bound to exact cached sequence identities."""
         with self._connection() as db:
@@ -286,7 +305,7 @@ class RegistryStore:
                 spec["capture_backend"],
                 spec["detector"],
                 spec["enabled"],
-                _json(self._pending()),
+                _json(self._recording_pending(spec, 0, 1) if spec["source_type"] == "recording" else self._pending()),
             ),
         ).fetchone()
         if row is None:
@@ -296,6 +315,22 @@ class RegistryStore:
     @staticmethod
     def _pending() -> dict[str, Any]:
         return {"phase": "pending", "message": "Waiting for the camera controller.", "observed_revision": 0}
+
+    @staticmethod
+    def _recording_pending(camera: dict[str, Any], generation: int, revision: int) -> dict[str, Any]:
+        """Persist queue arrival before the controller sees a processing request."""
+        status = {
+            "phase": "queued" if camera["enabled"] else "disabled",
+            "message": "Waiting for a recording processing slot." if camera["enabled"] else "Processing is stopped.",
+            "observed_revision": revision,
+            "processing_generation": generation,
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+        }
+        previous = camera.get("status", {})
+        if (previous.get("processing_generation") == generation
+                and previous.get("terminal_state") in {"completed", "failed"}):
+            status["terminal_state"] = previous["terminal_state"]
+        return status
 
     def _update(self, db: Any, current: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
         revision = body.get("revision")
@@ -313,7 +348,9 @@ class RegistryStore:
                 "processing_generation=processing_generation+1,revision=revision+1,"
                 "status=%s,updated_at=clock_timestamp() WHERE scope=%s AND id=%s "
                 f"RETURNING {_FIELDS}",
-                (_json(self._pending()), self.scope, current["id"]),
+                (_json(self._recording_pending(
+                    {**current, "enabled": True}, current["processing_generation"] + 1, revision + 1,
+                )), self.scope, current["id"]),
             ).fetchone()
             return _row(row)
         spec = _spec(body, current)
@@ -328,6 +365,11 @@ class RegistryStore:
             ).fetchall()
             if any(group["active_version"] is not None for group in groups):
                 raise RegistryConflict("Invalidate active calibration before changing this camera's source.")
+        pending = self._pending()
+        if current["source_type"] == "recording":
+            pending = self._recording_pending({**current, **spec}, current["processing_generation"], revision + 1)
+            if spec["enabled"] == current["enabled"]:
+                pending = {**current["status"], "observed_revision": revision + 1}
         row = db.execute(
             "UPDATE boxmot_attributes.camera_registry SET name=%s,location=%s,source_secret=%s,"
             "capture_backend=%s,detector=%s,enabled=%s,"
@@ -340,7 +382,7 @@ class RegistryStore:
                 spec["capture_backend"],
                 spec["detector"],
                 spec["enabled"],
-                _json(self._pending()),
+                _json(pending),
                 self.scope,
                 current["id"],
             ),
@@ -357,6 +399,9 @@ class RegistryStore:
             "observed_revision",
             "available_replicas",
             "code",
+            "processing_generation",
+            "queue_position",
+            "terminal_state",
         }:
             raise ValueError("Controller status contains unsupported fields.")
         value = {
@@ -374,10 +419,24 @@ class RegistryStore:
             if not isinstance(code, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) is None:
                 raise ValueError("Camera status code must be a lowercase identifier of at most 64 characters.")
             value["code"] = code
+        for field, minimum, maximum in (("processing_generation", 0, 2**63 - 1), ("queue_position", 1, 64)):
+            if field in status:
+                item = status[field]
+                if type(item) is not int or not minimum <= item <= maximum:
+                    raise ValueError(f"Camera {field} must be an integer between {minimum} and {maximum}.")
+                value[field] = item
+        if "terminal_state" in status:
+            if status["terminal_state"] not in {"completed", "failed"} or "processing_generation" not in value:
+                raise ValueError("Terminal recording status requires a generation and completed/failed state.")
+            value["terminal_state"] = status["terminal_state"]
         with self._connection() as db:
             row = db.execute(
-                "UPDATE boxmot_attributes.camera_registry SET status=%s "
-                "WHERE scope=%s AND id=%s AND revision=%s RETURNING id",
-                (_json(value), self.scope, camera_id, revision),
+                "UPDATE boxmot_attributes.camera_registry SET status="
+                "jsonb_strip_nulls(jsonb_build_object('requested_at',status->'requested_at',"
+                "'terminal_state',status->'terminal_state')) || %s "
+                "WHERE scope=%s AND id=%s AND revision=%s "
+                "AND (%s::bigint IS NULL OR processing_generation=%s) RETURNING id",
+                (_json(value), self.scope, camera_id, revision,
+                 value.get("processing_generation"), value.get("processing_generation")),
             ).fetchone()
         return row is not None

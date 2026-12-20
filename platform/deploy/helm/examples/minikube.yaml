@@ -28,6 +28,27 @@ cameraDefaults:
     size: 1Gi
     accessModes: [ReadWriteOnce]
 
+# Applied only with examples/camera-registry.yaml; static cameras keep the
+# cameraDefaults budget above. These budgets do not pin threads or cores.
+cameraRegistry:
+  maxConcurrentRecordings: 1
+  computeProfiles:
+    live:
+      resources:
+        requests: {cpu: "2"}
+        limits: {cpu: "3"}
+      env: {OMP_NUM_THREADS: "2", MKL_NUM_THREADS: "2"}
+    recording:
+      resources:
+        requests: {cpu: "2"}
+        limits: {cpu: "2"}
+      env: {OMP_NUM_THREADS: "2", MKL_NUM_THREADS: "2"}
+    materialized:
+      resources:
+        requests: {cpu: "1"}
+        limits: {cpu: "1"}
+      env: {OMP_NUM_THREADS: "1", MKL_NUM_THREADS: "1"}
+
 vllm:
   resources:
     requests: {cpu: "2", memory: 4Gi}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { RecordingRun } from "./recordingPlayback";
+import type { RecordingPhase } from "./recordingStatus";
 import "./recordingProgress.css";
 
 type ProgressSample = { frames: number; at: number };
@@ -48,6 +49,8 @@ export function RecordingProgress({
   label = "Recording processing progress",
   compact = false,
   totalFrames,
+  phase,
+  queuePosition,
 }: {
   run: RecordingRun | null;
   loading?: boolean;
@@ -56,6 +59,8 @@ export function RecordingProgress({
   label?: string;
   compact?: boolean;
   totalFrames?: number;
+  phase?: RecordingPhase;
+  queuePosition?: number;
 }) {
   const current = pending ? null : run;
   const total = current?.frame_count ?? totalFrames ?? 0;
@@ -64,31 +69,43 @@ export function RecordingProgress({
     Math.max(0, current?.processed_frames ?? 0),
   );
   const percentage = total > 0 ? Math.floor((processed / total) * 100) : null;
-  const rate = useProcessingRate(current);
+  const rate = useProcessingRate(phase ? null : current);
   const finalizing =
     current?.state === "processing" && processed === total && total > 0;
   const state = error
     ? "Progress unavailable"
     : pending === "queued"
-      ? "Queued"
+      ? queuePosition
+        ? `Queued · position ${queuePosition}`
+        : "Queued"
       : pending === "starting"
         ? "Starting processing"
-        : !current
-          ? loading
-            ? "Checking processing…"
-            : "Not processed"
-          : finalizing
-            ? "Finalizing results"
-            : {
-                processing: "Processing",
-                completed: "Completed",
-                interrupted: "Interrupted",
-                failed: "Failed",
-              }[current.state];
+        : phase
+          ? {
+              processing: "Processing",
+              completed: "Completed",
+              failed: "Failed",
+              stopping: "Stopping processing",
+              disabled: "Not processing",
+            }[phase]
+          : !current
+            ? loading
+              ? "Checking processing…"
+              : "Not processed"
+            : finalizing
+              ? "Finalizing results"
+              : {
+                  processing: "Processing",
+                  completed: "Completed",
+                  interrupted: "Interrupted",
+                  failed: "Failed",
+                }[current.state];
   return (
     <div
       className={`recording-progress${compact ? " recording-progress-compact" : ""}`}
-      data-state={error ? "unavailable" : pending || current?.state || "idle"}
+      data-state={
+        error ? "unavailable" : pending || phase || current?.state || "idle"
+      }
     >
       <div className="recording-progress-heading">
         <strong>{state}</strong>
@@ -120,18 +137,26 @@ export function RecordingProgress({
               ` · About ${remainingTime((total - processed) / rate)} remaining`}
           </span>
         )}
-      {!compact && (pending || current?.state === "processing") && (
+      {!compact && pending === "queued" && (
         <p className="muted">
-          Processing runs as fast as available resources allow. Source FPS sets
-          playback speed and recording timestamps, not processing speed.
+          Waiting for a recording processing slot. Saved results remain playable
+          while you wait.
         </p>
       )}
+      {!compact &&
+        !phase &&
+        (pending === "starting" || current?.state === "processing") && (
+          <p className="muted">
+            Processing runs as fast as available resources allow. Source FPS
+            sets playback speed and recording timestamps, not processing speed.
+          </p>
+        )}
       {!compact && current?.state === "interrupted" && (
         <p className="muted">
           Processing stopped early. Saved frames remain playable.
         </p>
       )}
-      {!compact && current?.state === "failed" && (
+      {!compact && (current?.state === "failed" || phase === "failed") && (
         <p className="muted">
           Processing failed. Saved frames remain playable; run again to retry.
         </p>

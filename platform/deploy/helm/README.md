@@ -113,14 +113,18 @@ release/fullname to 24 characters or fewer. Existing Helm workloads are never
 adopted; stop and retire them explicitly before switching ownership. The Cameras
 workspace and registry API are open by default, with optional OIDC sign-in. The separate controller receives
 a namespace-scoped Kubernetes service-account token. Its Role can get, create and
-update Deployments, ConfigMaps, Services, PVCs and output-retention CronJobs. It
+update Deployments, ConfigMaps, Services, PVCs and output-retention CronJobs, and
+get/list Pods to verify that stopped recording workers have exited. It
 cannot read/write Secrets, delete resources or manage cluster-wide objects.
 
 Use **Cameras** to register an ID, name, location and an existing stream Secret's
 name/key. New records start disabled; enabling tracking provisions the worker
 and verifies the feed through its normal readiness and preview path. Source
-credentials remain in Kubernetes Secrets. All cameras use the administrator's
-`cameraDefaults` processing/resource/storage profile; the UI cannot submit pod
+credentials remain in Kubernetes Secrets. All cameras inherit the administrator's
+`cameraDefaults` processing/storage profile. `cameraRegistry.computeProfiles`
+overrides `resources` and `env` separately for `live`, `recording` and
+`materialized` workers; each profile merges directly over `cameraDefaults`.
+Empty profiles retain the shared defaults. The UI cannot submit pod
 specifications. Keep `cameraDefaults.serviceAccount.create=false`, use dedicated
 per-camera volumes (`existingClaim` empty), and change `secretRevision` after
 rotating referenced Secrets. Display-name/location edits do not restart tracking.
@@ -202,14 +206,40 @@ database container limit. The Minikube example now requests 256 MiB and permits
 512 MiB; the [trial record](../kubernetes/VALIDATION.md) records the follow-up.
 Measure your workload before choosing production resources.
 
+Registry-managed recordings share a bounded processing queue, including runs
+that reuse cached detections and embeddings. `cameraRegistry.maxConcurrentRecordings`
+defaults to `1` and accepts `1`–`64`. Live cameras are independent of this queue.
+Requests enter in submission order; renaming a camera does not reorder them.
+Completed, failed or interrupted recording workers scale to zero; source images,
+saved tracks and retained evidence remain available for playback. The controller waits for
+the previous Pods to exit before reusing a recording slot. This is a fixed
+concurrency cap, not automatic capacity detection or CPU pinning. Lowering the
+limit allows already-admitted work to finish and blocks new admissions until
+capacity becomes available. Failed/interrupted runs require an explicit retry.
+
+The Minikube overlay supplies these registry compute budgets:
+
+| Profile | CPU request / limit | OMP / MKL threads |
+| --- | --- | --- |
+| Live camera | 2 / 3 | 2 |
+| Recording inference | 2 / 2 | 2 |
+| Cached materialization | 1 / 1 | 1 |
+
+These profiles apply only with registry mode enabled; static `cameras` keep their
+existing budgets. Reserve enough node capacity for the live requests, one admitted
+recording, the dashboard, database and any attribute-model service. Kubernetes CPU
+requests reserve scheduling capacity and limits bound CPU consumption; the queue
+does not preempt existing work or provide dedicated cores. A cached profile is
+selected from a verified materialization binding, not a browser-supplied setting.
+
 Camera workers default `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and
 `OPENBLAS_NUM_THREADS` to `"1"` through `cameraDefaults.env`. These control
 math-library parallelism, independently of Kubernetes CPU requests and limits.
 Benchmark tracking throughput, receipt-to-result latency and CPU throttling
 under the actual Pod CPU quota before increasing them. Change
-`cameraDefaults.env` for all workers, including registered cameras, or
-`cameras.<id>.env` for an individual static camera. Keep the values quoted as
-strings. Increasing thread counts does not allocate more CPU; adjust resource
+`cameraDefaults.env` for shared defaults, `cameraRegistry.computeProfiles.<profile>.env`
+for registered workloads, or `cameras.<id>.env` for an individual static camera.
+Keep the values quoted as strings. Increasing thread counts does not allocate more CPU; adjust resource
 requests and limits separately when the node has capacity.
 
 Local dashboard browser tests require an isolated PostgreSQL database through

@@ -108,6 +108,10 @@ class FakeKubernetes:
     def __init__(self):
         self.objects = {}
         self.writes = []
+        self.pods = []
+
+    def camera_pods(self):
+        return copy.deepcopy(self.pods)
 
     def get(self, kind, name):
         return copy.deepcopy(self.objects.get((kind, name)))

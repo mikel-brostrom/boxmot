@@ -72,6 +72,129 @@ def test_registered_camera_inherits_cpu_thread_profile(overrides):
     assert actual == expected
 
 
+def test_registry_compute_profiles_preserve_ownership_and_independent_budgets():
+    """All three worker types retain identical storage and tracking ownership."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+
+    from tests.ci.helm_contract import ROOT, by_name, check_workloads, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate registry compute profiles.")
+    objects = render(
+        {"cameraRegistry": {
+            "maxConcurrentRecordings": 2,
+            "computeProfiles": {
+                "live": {"resources": {"limits": {"cpu": "3"}}, "env": {"OMP_NUM_THREADS": "2"}},
+                "recording": {"resources": {"requests": {"cpu": "1"}, "limits": {"cpu": "2"}}},
+                "materialized": {"resources": {"requests": {"cpu": "500m"}, "limits": {"cpu": "1"}}},
+            },
+        }},
+        files=(
+            ROOT / "platform/deploy/helm/examples/camera-registry.yaml",
+            ROOT / "platform/deploy/helm/examples/recordings.yaml",
+            ROOT / "platform/deploy/helm/examples/materializations.yaml",
+        ),
+    )
+    config = ControllerConfig(**yaml.safe_load(
+        by_name(objects, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"]
+    ))
+    assert config.max_concurrent_recordings == 2
+    identities = []
+    for profile, requested, limit, threads in (
+        ("live", "2", "3", "2"), ("recording", "1", "2", "1"), ("materialized", "500m", "1", "1"),
+    ):
+        camera = {"id": "door", "enabled": True, "revision": 1}
+        if profile == "live":
+            camera["source_secret"] = {"name": "door-source", "key": "url"}
+        else:
+            camera.update(source_type="recording", recording_id="a" * 32, source_secret=None)
+        generated = render_camera(config, camera, materialized=profile == "materialized")
+        check_workloads(generated)
+        identities.append({(item["kind"], item["metadata"]["name"]) for item in generated})
+        worker = pod_spec(by_name(generated, "Deployment", "test-door"))["containers"][0]
+        assert worker["resources"] == {
+            "requests": {"cpu": requested, "memory": "2Gi"},
+            "limits": {"cpu": limit, "memory": "4Gi"},
+        }
+        env = {entry["name"]: entry.get("value") for entry in worker["env"]}
+        assert env["OMP_NUM_THREADS"] == threads
+        assert env["MKL_NUM_THREADS"] == env["OPENBLAS_NUM_THREADS"] == "1"
+        stream = yaml.safe_load(by_name(generated, "ConfigMap", "test-door-config")["data"]["stream.yaml"])
+        assert stream["tracking"] == {"tracker": "bytetrack", "device": "cpu"}
+    assert identities[0] == identities[1] == identities[2]
+
+
+def test_minikube_registry_profiles_reserve_live_cpu_and_bound_recording_cpu():
+    """The local overlay reserves live capacity without changing static workers."""
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, by_name, pod_spec, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate Minikube compute profiles.")
+    files = (ROOT / "platform/deploy/helm/examples/minikube.yaml",)
+    static = render(files=files)
+    worker = pod_spec(by_name(static, "Deployment", "test-camera-01"))["containers"][0]
+    assert worker["resources"]["requests"]["cpu"] == "1"
+    assert worker["resources"]["limits"]["cpu"] == "2"
+    registered = render(files=(*files, ROOT / "platform/deploy/helm/examples/camera-registry.yaml"))
+    config = yaml.safe_load(by_name(registered, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"])
+    assert config["max_concurrent_recordings"] == 1
+    for key, requested, limit, threads in (
+        ("manifest_template", "2", "3", "2"),
+        ("recording_manifest_template", "2", "2", "2"),
+        ("materialized_manifest_template", "1", "1", "1"),
+    ):
+        manifests = [item for item in yaml.safe_load_all(config[key]) if item]
+        worker = pod_spec(by_name(manifests, "Deployment", "test-__BOXMOT_CAMERA_ID__"))["containers"][0]
+        assert worker["resources"] == {
+            "requests": {"cpu": requested, "memory": "1Gi"},
+            "limits": {"cpu": limit, "memory": "4Gi"},
+        }
+        env = {entry["name"]: entry.get("value") for entry in worker["env"]}
+        assert env["OMP_NUM_THREADS"] == env["MKL_NUM_THREADS"] == threads
+        assert env["OPENBLAS_NUM_THREADS"] == "1"
+
+
+@pytest.mark.parametrize("override", [
+    *({"maxConcurrentRecordings": value} for value in (0, 65, 1.5, True, "2")),
+    {"computeProfiles": {"unknown": {}}},
+    {"computeProfiles": {"live": {"config": {"tracking": {"device": "cuda"}}}}},
+    {"computeProfiles": {"recording": {"sourceSecret": {"name": "secret", "key": "url"}}}},
+    {"computeProfiles": {"materialized": {"resources": {"limits": {"cpu": -1}}}}},
+    {"computeProfiles": {"recording": {"env": {"OMP_NUM_THREADS": 2}}}},
+    {"computeProfiles": {"live": {"env": {"BOXMOT_CAMERA_URL": "forbidden"}}}},
+])
+def test_registry_compute_profiles_reject_unsafe_or_invalid_settings(override):
+    """Compute budgets cannot inject pod configuration, credentials or runtime settings."""
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate compute profile boundaries.")
+    render({"cameraRegistry": override}, valid=False, files=(
+        ROOT / "platform/deploy/helm/examples/camera-registry.yaml",
+    ))
+
+
+@pytest.mark.parametrize("profile", ["live", "recording", "materialized"])
+def test_registry_compute_profiles_reject_duplicate_secret_environment(profile):
+    """Profile overrides must obey the same env/secretEnv boundary as static cameras."""
+    import shutil
+
+    from tests.ci.helm_contract import ROOT, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate profile environment conflicts.")
+    render({
+        "cameraDefaults": {"secretEnv": {"MODEL_API_KEY": {"name": "model", "key": "token"}}},
+        "cameraRegistry": {"computeProfiles": {profile: {"env": {"MODEL_API_KEY": "duplicate"}}}},
+    }, valid=False, files=(ROOT / "platform/deploy/helm/examples/camera-registry.yaml",))
+
+
 def test_monitor_chart_has_private_gateway_and_reachable_unready_cameras():
     """The viewer receives the database URL while camera credentials stay scoped."""
     import shutil
@@ -956,8 +1079,12 @@ def test_registry_chart_renders_trusted_camera_profile_and_scoped_controller():
         "persistentvolumeclaims",
         "deployments",
         "cronjobs",
+        "pods",
     }
-    assert all(rule["verbs"] == ["get", "create", "update"] for rule in role["rules"])
+    assert all(
+        rule["verbs"] == (["get", "list"] if rule["resources"] == ["pods"] else ["get", "create", "update"])
+        for rule in role["rules"]
+    )
     recipients = [
         obj["metadata"]["name"]
         for obj in objects

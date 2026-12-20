@@ -56,22 +56,57 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
-        "maxUploadBytes": {"type": "integer", "minimum": 1, "maximum": 107374182400},
-        "maxTotalBytes": {"type": "integer", "minimum": 1, "maximum": 1099511627776},
-        "persistence": {"$ref": "#/definitions/persistence"}
+        "enabled": {
+          "type": "boolean"
+        },
+        "maxUploadBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 107374182400
+        },
+        "maxTotalBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1099511627776
+        },
+        "persistence": {
+          "$ref": "#/definitions/persistence"
+        }
       },
-      "required": ["enabled", "maxUploadBytes", "maxTotalBytes", "persistence"]
+      "required": [
+        "enabled",
+        "maxUploadBytes",
+        "maxTotalBytes",
+        "persistence"
+      ]
     },
     "materializations": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
-        "existingClaim": {"anyOf": [{"$ref": "#/definitions/resourceName"}, {"const": ""}]},
-        "mountPath": {"type": "string", "pattern": "^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"}
+        "enabled": {
+          "type": "boolean"
+        },
+        "existingClaim": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/resourceName"
+            },
+            {
+              "const": ""
+            }
+          ]
+        },
+        "mountPath": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"
+        }
       },
-      "required": ["enabled", "existingClaim", "mountPath"]
+      "required": [
+        "enabled",
+        "existingClaim",
+        "mountPath"
+      ]
     },
     "cameraDefaults": {
       "type": "object",
@@ -1024,6 +1059,31 @@
         },
         "suspend": {
           "type": "boolean"
+        },
+        "maxConcurrentRecordings": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "computeProfiles": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "live": {
+              "$ref": "#/definitions/computeProfile"
+            },
+            "recording": {
+              "$ref": "#/definitions/computeProfile"
+            },
+            "materialized": {
+              "$ref": "#/definitions/computeProfile"
+            }
+          },
+          "required": [
+            "live",
+            "recording",
+            "materialized"
+          ]
         }
       },
       "required": [
@@ -1031,7 +1091,9 @@
         "scope",
         "pollIntervalSeconds",
         "resources",
-        "suspend"
+        "suspend",
+        "maxConcurrentRecordings",
+        "computeProfiles"
       ]
     },
     "mediaRelay": {
@@ -1569,7 +1631,10 @@
       "properties": {
         "capture_backend": {
           "type": "string",
-          "enum": ["ffmpeg", "gstreamer"]
+          "enum": [
+            "ffmpeg",
+            "gstreamer"
+          ]
         },
         "attributes": {
           "type": [
@@ -1670,7 +1735,10 @@
       "properties": {
         "capture_backend": {
           "type": "string",
-          "enum": ["ffmpeg", "gstreamer"]
+          "enum": [
+            "ffmpeg",
+            "gstreamer"
+          ]
         },
         "attributes": {
           "type": [
@@ -2014,6 +2082,18 @@
           "type": "integer",
           "minimum": 64,
           "maximum": 1920
+        }
+      }
+    },
+    "computeProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resources": {
+          "$ref": "#/definitions/resourceOverrides"
+        },
+        "env": {
+          "$ref": "#/definitions/cameraEnv"
         }
       }
     }

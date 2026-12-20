@@ -127,6 +127,28 @@ class RecordingResults:
                 self._db.close()
 
     @staticmethod
+    def scheduled(db: Any, scope: str) -> dict[str, dict[str, Any]]:
+        """Read exact requested generations and trusted cache bindings for admission.
+
+        Missing generation metadata belongs to the original generation zero.
+        Completed results take precedence over a later interrupted duplicate.
+        """
+        rows = db.execute(
+            "SELECT camera.id,camera.processing_generation,run.effective_state AS state,"
+            "EXISTS(SELECT 1 FROM boxmot_attributes.materialization_recordings binding "
+            "WHERE binding.recording_id=camera.recording_id) AS materialized "
+            "FROM boxmot_attributes.camera_registry camera LEFT JOIN LATERAL ("
+            + _RUN_SELECT +
+            " WHERE rr.camera_id=camera.id AND rr.recording_id=camera.recording_id "
+            "AND COALESCE(rr.settings->'processing_generation','0'::jsonb)="
+            "to_jsonb(camera.processing_generation) "
+            "ORDER BY (rr.state='completed') DESC,rr.created_at DESC,rr.id DESC LIMIT 1"
+            ") run ON true WHERE camera.scope=%s AND camera.source_type='recording'",
+            (scope,),
+        ).fetchall()
+        return {row["id"]: {key: value for key, value in row.items() if key != "id"} for row in rows}
+
+    @staticmethod
     def completed(
         db: Any, *, camera_id: str, recording_id: str, processing_generation: int,
     ) -> dict[str, Any] | None:

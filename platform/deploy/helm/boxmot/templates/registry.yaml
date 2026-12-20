@@ -3,13 +3,16 @@
 {{- $ctx := dict "root" . "component" "camera-registry" }}
 {{- $camera := "__BOXMOT_CAMERA_ID__" }}
 {{- $cameraName := printf "%s-%s" (include "boxmot.fullname" .) $camera }}
-{{- $settings := deepCopy .Values.cameraDefaults }}
+{{- $config := dict "scope" (default (include "boxmot.fullname" .) .Values.cameraRegistry.scope) "namespace" .Release.Namespace "resource_prefix" (include "boxmot.fullname" .) "database_url_env" "BOXMOT_ATTRIBUTES_DATABASE_URL" "poll_interval_s" .Values.cameraRegistry.pollIntervalSeconds "health_port" 8080 "max_concurrent_recordings" .Values.cameraRegistry.maxConcurrentRecordings }}
+{{- range $profile, $field := dict "live" "manifest_template" "recording" "recording_manifest_template" "materialized" "materialized_manifest_template" }}
+{{- $settings := mergeOverwrite (deepCopy $.Values.cameraDefaults) (deepCopy (index $.Values.cameraRegistry.computeProfiles $profile)) }}
 {{- $_ := set $settings "sourceSecret" (dict "name" "__BOXMOT_SOURCE_SECRET__" "key" "__BOXMOT_SOURCE_KEY__") }}
-{{- $cameraCtx := dict "root" . "settings" $settings "name" $cameraName "component" "camera" "camera" $camera }}
-{{- $maintenance := .Values.maintenance }}
-{{- $outputCtx := dict "root" . "settings" $maintenance "name" (printf "%s-maintenance" (include "boxmot.fullname" .)) "camera" $camera "component" "output-maintenance" "outputClaim" (printf "%s-outputs" $cameraName) "command" (list "boxmot-platform" "stream-outputs" "maintain" "--retention-days" ($settings.config.retention_days | int64 | toString) "--max-output-bytes" ($settings.config.max_output_bytes | int64 | toString) "--output-dir" "/outputs" "--camera-id" $camera) }}
+{{- $cameraCtx := dict "root" $ "settings" $settings "name" $cameraName "component" "camera" "camera" $camera }}
+{{- $maintenance := $.Values.maintenance }}
+{{- $outputCtx := dict "root" $ "settings" $maintenance "name" (printf "%s-maintenance" (include "boxmot.fullname" $)) "camera" $camera "component" "output-maintenance" "outputClaim" (printf "%s-outputs" $cameraName) "command" (list "boxmot-platform" "stream-outputs" "maintain" "--retention-days" ($settings.config.retention_days | int64 | toString) "--max-output-bytes" ($settings.config.max_output_bytes | int64 | toString) "--output-dir" "/outputs" "--camera-id" $camera) }}
 {{- $manifests := printf "%s\n%s" (include "boxmot.cameraResources" $cameraCtx) (include "boxmot.outputMaintenance" (dict "cameraName" $cameraName "settings" $maintenance "outputCtx" $outputCtx)) }}
-{{- $config := dict "scope" (default (include "boxmot.fullname" .) .Values.cameraRegistry.scope) "namespace" .Release.Namespace "resource_prefix" (include "boxmot.fullname" .) "database_url_env" "BOXMOT_ATTRIBUTES_DATABASE_URL" "poll_interval_s" .Values.cameraRegistry.pollIntervalSeconds "health_port" 8080 "manifest_template" $manifests }}
+{{- $_ := set $config $field $manifests }}
+{{- end }}
 {{- if .Values.recordings.enabled }}
 {{- $_ := set $config "recordings_claim" (include "boxmot.claimName" (dict "name" (printf "%s-recordings" (include "boxmot.fullname" .)) "persistence" .Values.recordings.persistence)) }}
 {{- end }}
@@ -42,6 +45,9 @@ metadata:
   labels:
     {{- include "boxmot.labels" $ctx | nindent 4 }}
 rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
   - apiGroups: [""]
     resources: [configmaps, services, persistentvolumeclaims]
     verbs: [get, create, update]

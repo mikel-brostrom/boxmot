@@ -22,6 +22,7 @@ import {
 import { RecordingBudget } from "./recordingBudget";
 import type { RecordingPlaybackMode } from "./recordingBudget";
 import { RecordingProgress } from "./RecordingProgress";
+import { recordingWork } from "./recordingStatus";
 import { supportsRecordingWorker } from "./RecordingCanvas";
 import { buildTrajectories } from "./trajectories";
 import type { TrackTrajectory, TrajectoryFrame } from "./trajectories";
@@ -99,6 +100,10 @@ export function RecordingPlayer({
   snapshot.current = onSnapshot;
   const buffer = useRef<RecordingBuffer | null>(null);
   const run = runs.find((value) => value.id === runId);
+  const processing = recordingWork(
+    { ...camera, status: camera.provisioning },
+    runs,
+  );
   const count = run?.processed_frames ?? 0;
   const runFps = run?.fps || 1;
   const runWidth = run?.width || 1;
@@ -559,9 +564,12 @@ export function RecordingPlayer({
       className="recording-player"
       aria-label={`${camera.id} recording player`}
     >
-      {run?.state === "processing" && (
+      {(processing.pending ||
+        processing.phase === "failed" ||
+        processing.phase === "stopping" ||
+        processing.run?.state === "processing") && (
         <RecordingProgress
-          run={run}
+          {...processing}
           compact
           label={`Processing progress for ${camera.id}`}
         />

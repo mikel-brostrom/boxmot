@@ -70,9 +70,10 @@ async function fixture(
           revision: state.camera.revision + 1,
           processing_generation: state.camera.processing_generation! + 1,
           status: {
-            phase: "pending",
+            phase: "queued",
             message: "",
-            observed_revision: state.camera.revision,
+            observed_revision: state.camera.revision + 1,
+            processing_generation: state.camera.processing_generation! + 1,
           },
         };
       } else {
@@ -80,6 +81,11 @@ async function fixture(
           ...state.camera,
           enabled: body.enabled,
           revision: state.camera.revision + 1,
+          status: {
+            ...state.camera.status,
+            phase: body.enabled ? "queued" : "disabled",
+            observed_revision: state.camera.revision + 1,
+          },
         };
       }
       return respond({ camera: state.camera });
@@ -182,7 +188,7 @@ test("run again resets progress while old results remain available, then disting
   ).toBeEnabled();
   await expect(
     workload(page).getByRole("button", {
-      name: "Stop processing",
+      name: "Cancel queued processing",
       exact: true,
     }),
   ).toHaveCount(1);
@@ -280,4 +286,74 @@ test("disabled camera shows completed saved progress without requiring a running
     workload(page).getByRole("button", { name: "Run again", exact: true }),
   ).toBeEnabled();
   expect(state.writes).toEqual([]);
+});
+
+test("queue position updates, queued work can be cancelled and saved results stay available", async ({
+  page,
+}) => {
+  const state = await fixture(page, {
+    state: "completed",
+    processed_frames: 1200,
+  });
+  await workload(page)
+    .getByRole("button", { name: "Run again", exact: true })
+    .click();
+  state.camera.status = { ...state.camera.status, queue_position: 2 };
+  await poll(page, state);
+  await expect(bar(page)).toHaveAttribute(
+    "aria-valuetext",
+    "Queued · position 2: 0 of 1,200 frames, 0%",
+  );
+  await expect(workload(page)).toContainText(
+    "Waiting for a recording processing slot.",
+  );
+  await workload(page)
+    .getByRole("button", { name: "Cancel queued processing" })
+    .click();
+  await expect(bar(page)).toHaveAttribute(
+    "aria-valuetext",
+    "Not processing: 0 of 1,200 frames, 0%",
+  );
+  await expect(
+    workload(page).getByRole("button", {
+      name: "Process recording",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await expect(
+    workload(page).getByRole("button", { name: "Play saved results" }),
+  ).toBeEnabled();
+  expect(state.writes.at(-1)).toMatchObject({ enabled: false, revision: 2 });
+  expect(state.runs[0].state).toBe("completed");
+  expect(state.errors).toEqual([]);
+});
+
+test("failure before the first frame offers retry without pretending the old result completed this request", async ({
+  page,
+}) => {
+  const state = await fixture(page, {
+    state: "completed",
+    processed_frames: 1200,
+  });
+  await workload(page)
+    .getByRole("button", { name: "Run again", exact: true })
+    .click();
+  state.camera.status = {
+    ...state.camera.status,
+    phase: "error",
+    message: "Worker could not start.",
+  };
+  await poll(page, state);
+  await expect(bar(page)).toHaveAttribute(
+    "aria-valuetext",
+    "Failed: 0 of 1,200 frames, 0%",
+  );
+  await expect(workload(page)).toContainText("Worker could not start.");
+  await expect(
+    workload(page).getByRole("button", { name: "Run again", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    workload(page).getByRole("button", { name: "Cancel queued processing" }),
+  ).toHaveCount(0);
+  expect(state.errors).toEqual([]);
 });

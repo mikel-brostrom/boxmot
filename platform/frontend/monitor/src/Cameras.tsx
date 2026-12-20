@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "./auth.ts";
-import type { Camera, Frame } from "./domain";
+import type { Camera, CameraProvisioning, Frame } from "./domain";
 import { timeLabel } from "./domain";
 import type { CameraGroup } from "./groups";
 import { groupStatusLabel } from "./groups";
@@ -9,6 +9,7 @@ import { MaterializationImport } from "./MaterializationImport";
 import type { RecordingLimits } from "./recordings";
 import { RecordingProgress } from "./RecordingProgress";
 import type { RecordingRun } from "./recordingPlayback";
+import { recordingWork } from "./recordingStatus";
 import { CameraDetectorSettings } from "./CameraDetectorSettings";
 
 export type RegisteredCamera = {
@@ -23,7 +24,7 @@ export type RegisteredCamera = {
   revision: number;
   processing_generation?: number;
   detector?: string | null;
-  status: { phase: string; message: string; observed_revision: number };
+  status: CameraProvisioning;
 };
 type CameraDraft = Pick<
   RegisteredCamera,
@@ -253,34 +254,15 @@ export function Cameras({
 
   function progressFor(camera: RegisteredCamera) {
     const result = recordingRuns[camera.id];
-    const runs =
-      result?.runs.filter(
-        (item) => item.recording_id === camera.recording_id,
-      ) ?? [];
-    const run =
-      runs.find(
-        (item) =>
-          camera.processing_generation === undefined ||
-          item.settings.processing_generation === camera.processing_generation,
-      ) ?? null;
-    const pending: false | "queued" | "starting" =
-      camera.enabled && !run && result?.loaded
-        ? camera.status.observed_revision !== camera.revision
-          ? ("queued" as const)
-          : ("starting" as const)
-        : false;
     return {
-      run,
-      pending,
+      ...recordingWork(camera, result?.runs ?? []),
       loading: !result?.loaded,
       error: result?.error || "",
-      totalFrames: runs[0]?.frame_count,
     };
   }
   const recordingProgress =
     record?.source_type === "recording" ? progressFor(record) : null;
-  const recordingFinished =
-    recordingProgress?.run && recordingProgress.run.state !== "processing";
+  const recordingFinished = recordingProgress?.finished;
 
   useEffect(() => {
     if (!recordingKey) return;
@@ -994,23 +976,14 @@ export function Cameras({
                   ? recordingFinished
                     ? "Run again"
                     : record.enabled
-                      ? "Stop processing"
+                      ? recordingProgress?.pending === "queued"
+                        ? "Cancel queued processing"
+                        : "Stop processing"
                       : "Process recording"
                   : record.enabled
                     ? "Disable tracking"
                     : "Enable tracking"}
               </button>
-              {record.source_type === "recording" &&
-                record.enabled &&
-                recordingFinished && (
-                  <button
-                    className="button"
-                    disabled={busy || showSettings}
-                    onClick={() => void perform(() => changeEnabled(record))}
-                  >
-                    Stop processing
-                  </button>
-                )}
               {record.source_type === "recording" && (
                 <button
                   className="button"

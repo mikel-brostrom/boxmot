@@ -737,6 +737,120 @@ def test_process_recording_is_atomic_and_repeated_runs_have_distinct_generations
     assert store.request("GET", path)["camera"] == stopped
 
 
+def test_recording_queue_arrival_survives_rename_and_status_updates(registry):
+    create, _ = registry
+    store = create()
+    record = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id="a" * 32, source_secret=None,
+    ))["camera"]
+    path = "/api/registry/cameras/" + record["id"]
+    first = store.request("POST", path, {"action": "process", "revision": 1})["camera"]
+    assert first["status"]["phase"] == "queued" and first["status"]["processing_generation"] == 1
+    arrival = first["status"]["requested_at"]
+    renamed = store.request("POST", path, {"revision": 2, "name": "Renamed"})["camera"]
+    assert renamed["status"]["requested_at"] == arrival
+    assert store.set_status(first["id"], 3, {"phase": "queued", "queue_position": 2, "processing_generation": 1})
+    assert store.request("GET", path)["camera"]["status"]["requested_at"] == arrival
+    assert not store.set_status(first["id"], 3, {"phase": "completed", "processing_generation": 0})
+    rerun = store.request("POST", path, {"action": "process", "revision": 3})["camera"]
+    assert rerun["status"]["requested_at"] > arrival and rerun["processing_generation"] == 2
+    assert not store.set_status(first["id"], 3, {"phase": "completed", "processing_generation": 1})
+    for bad in ({"queue_position": 0}, {"queue_position": True}, {"queue_position": 65},
+                {"processing_generation": -1}, {"processing_generation": True}, {"terminal_state": "failed"}):
+        with pytest.raises(ValueError):
+            store.set_status(first["id"], 4, {"phase": "queued", **bad})
+
+
+def test_recording_startup_failure_marker_requires_new_generation_to_retry(registry):
+    create, _ = registry
+    store = create()
+    record = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id="a" * 32, source_secret=None, enabled=True,
+    ))["camera"]
+    path = "/api/registry/cameras/" + record["id"]
+    assert store.set_status(record["id"], 1, {
+        "phase": "failed", "terminal_state": "failed", "processing_generation": 0,
+    })
+    stopped = store.request("POST", path, {"revision": 1, "enabled": False})["camera"]
+    assert stopped["status"]["terminal_state"] == "failed"
+    enabled = store.request("POST", path, {"revision": 2, "enabled": True})["camera"]
+    assert enabled["status"]["terminal_state"] == "failed"
+    rerun = store.request("POST", path, {"revision": 3, "action": "process"})["camera"]
+    assert "terminal_state" not in rerun["status"] and rerun["processing_generation"] == 1
+
+
+def test_reconciliation_fence_serializes_process_requests_and_rejects_stale_revision(registry):
+    from threading import Event
+
+    create, _ = registry
+    store = create()
+    record = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id="a" * 32, source_secret=None,
+    ))["camera"]
+    path = "/api/registry/cameras/" + record["id"]
+    entered, finished = Event(), Event()
+    def process():
+        entered.set()
+        result = store.request("POST", path, {"revision": 1, "action": "process"})["camera"]
+        finished.set()
+        return result
+    with ThreadPoolExecutor(1) as executor:
+        with store.reconciliation(record["id"], 1) as locked:
+            assert locked["processing_generation"] == 0
+            future = executor.submit(process)
+            assert entered.wait(1)
+            assert not finished.wait(0.1)
+        assert future.result(timeout=3)["processing_generation"] == 1
+    with store.reconciliation(record["id"], 1) as stale:
+        assert stale is None
+
+
+def test_scheduler_reads_exact_generation_results_and_trusted_cache_binding(registry, materialization_bindings):
+    from psycopg.types.json import Jsonb
+
+    create, db = registry
+    store = create()
+    binding = materialization_bindings()
+    record = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id=binding["recording_id"], source_secret=None,
+    ))["camera"]
+    other = store.request("POST", "/api/registry/cameras", camera_body(
+        source_type="recording", recording_id="b" * 32, source_secret=None,
+    ))["camera"]
+    expected = {record["id"]: {"state": None, "materialized": True, "processing_generation": 0},
+                other["id"]: {"state": None, "materialized": False, "processing_generation": 0}}
+    assert store.recording_states() == expected
+    run_ids = []
+    def run(state, generation):
+        run_id = "scheduler-" + uuid4().hex
+        run_ids.append(run_id)
+        db.execute(
+            "INSERT INTO boxmot_attributes.recording_runs"
+            "(id,camera_id,recording_id,state,frame_count,processed_frames,fps,width,height,duration_s,settings) "
+            "VALUES (%s,%s,%s,%s,1,1,1,10,10,1,%s)",
+            (run_id, record["id"], record["recording_id"], state,
+             Jsonb({} if generation is None else {"processing_generation": generation})),
+        )
+    try:
+        run("completed", None)
+        expected[record["id"]]["state"] = "completed"
+        assert store.recording_states() == expected
+        path = "/api/registry/cameras/" + record["id"]
+        store.request("POST", path, {"revision": 1, "action": "process"})
+        expected[record["id"]].update(state=None, processing_generation=1)
+        assert store.recording_states() == expected
+        run("processing", 1)
+        # A run without an active worker lease is durably observable as interrupted.
+        expected[record["id"]]["state"] = "interrupted"
+        assert store.recording_states() == expected
+        run("completed", 1)
+        run("failed", 1)
+        expected[record["id"]]["state"] = "completed"
+        assert store.recording_states() == expected
+    finally:
+        db.execute("DELETE FROM boxmot_attributes.recording_runs WHERE id=ANY(%s)", (run_ids,))
+
+
 def test_process_recording_rejects_live_camera_without_mutation(registry):
     """The recording action cannot restart a live camera accidentally."""
     create, _ = registry
