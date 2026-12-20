@@ -1,5 +1,5 @@
-# BoxMOT AGPL-3.0 license
-# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSE
+# BoxMOT Apache-2.0 license
+# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSES/Apache-2.0.txt
 
 from torch import nn
 
@@ -34,7 +34,6 @@ def load_osnet_pretrained(model: nn.Module, key: str) -> None:
         filename=cached_filename,
         logger=LOGGER,
         quiet=False,
-        weights_only=False,
     )
     matched_layers, discarded_layers = load_partial_state_dict(model, state_dict)
     matched_count = len(matched_layers)

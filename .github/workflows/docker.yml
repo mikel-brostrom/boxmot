@@ -192,7 +192,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./docker/Dockerfile
+          file: ./platform/docker/Dockerfile
           target: ${{ matrix.target }}
           load: true
           tags: |
@@ -204,14 +204,15 @@ jobs:
 
       - name: Smoke test release package and command surface
         run: |
-          python_args=(-I - --check-trackers --check-cli-help)
+          python_args=(- --check-trackers --check-cli-help)
           case "${{ matrix.target }}" in
-            # Service images deliberately run their copied source via PYTHONPATH.
+            # All images run copied platform source via PYTHONPATH.
+            # Service images skip CLI extras and native tracker smoke checks.
             service-*) python_args=(-) ;;
           esac
           docker run --rm --interactive --workdir /tmp \
             ${{ matrix.repository }}:${{ env.VERSION }}${{ matrix.tag_suffix }} \
-            python "${python_args[@]}" --expected-version "${{ env.VERSION }}" < tests/ci/release_contract.py
+            python "${python_args[@]}" --expected-version "${{ env.VERSION }}" --require-platform < tests/ci/release_contract.py
 
       - name: Smoke test CPU CLI image
         if: matrix.target == 'cli-cpu'
@@ -275,7 +276,7 @@ jobs:
 
           import torch
 
-          from boxmot.engine.service.config import ServiceSettings
+          from boxmot_platform.engine.service.config import ServiceSettings
 
           settings = ServiceSettings.from_env()
           packages = {

@@ -234,6 +234,12 @@ be resumed. Exact resume validates the saved training contract and history;
 retain the sidecars and the same dataset/privileged annotations. Changing the
 architecture, sampling, or other contract fields is a new experiment.
 
+Checkpoints use restricted PyTorch loading. New `last.pt` files save RNG state
+as tensors and plain values. Older training checkpoints containing pickled
+NumPy RNG arrays or custom Python objects are rejected; there is no automatic
+unrestricted retry. Tensor-only `best.pt` checkpoints remain usable for
+evaluation, tracking, and export. See [checkpoint formats](../config/reid-models.md).
+
 Validation runs every `--eval-interval` epochs and at the final epoch. For
 joint training, the first dataset supplies the primary query/gallery set and
 checkpoint selection metric. `--eval-datasets` adds cross-domain evaluations;

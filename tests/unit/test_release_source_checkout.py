@@ -165,8 +165,9 @@ def test_reusable_wheel_jobs_all_select_the_same_candidate_source() -> None:
     build_script = next(
         step["run"] for step in workflow["jobs"]["build"]["steps"] if step.get("id") == "release-version"
     )
-    assert 'metadata["Version"] == version' in build_script
-    assert "module_version == version" in build_script
+    assert "from tests.ci.package_contract import check_release_archives" in build_script
+    assert 'version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]' in build_script
+    assert 'check_release_archives(Path("dist"), version)' in build_script
     assert "24.0.0" not in build_script
 
 

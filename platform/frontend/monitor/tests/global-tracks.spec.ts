@@ -1,0 +1,327 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { AssociationAssignment, Frame, Track } from "../src/domain";
+import { openSession } from "./session";
+
+const globalId = "72b39b31-9c55-5e86-80ea-6e078b30e3cd";
+const image =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+function frame(camera: string, localId: number, index = 250): Frame {
+  const timestamp = index / 25;
+  const assignment: AssociationAssignment = {
+    camera_id: camera,
+    session_id: `session-${camera}`,
+    generation: 1,
+    track_id: localId,
+    global_id: globalId,
+    group_id: "terrace",
+    calibration_version: "calibration-1",
+    calibration_epoch: 1,
+    first_seen: Date.now() / 1000 - 10,
+    last_seen: Date.now() / 1000,
+    confirmed_at: Date.now() / 1000 - 5,
+    first_timestamp_s: 0,
+    last_timestamp_s: timestamp,
+    confirmed_timestamp_s: 5,
+  };
+  const track: Track = {
+    track_id: localId,
+    class_id: 0,
+    class_name: "Person",
+    geometry_mode: "aabb",
+    geometry: [80, 60, 120, 180],
+    score: 0.9,
+    attributes: null,
+    association: assignment,
+  };
+  return {
+    id: `${camera}-${index}`,
+    camera_id: camera,
+    session_id: assignment.session_id,
+    generation: 1,
+    frame_index: index,
+    sample_id: String(index),
+    timestamp_s: timestamp,
+    captured_at_unix_s: Date.now() / 1000,
+    timestamp_source: "capture",
+    width: 360,
+    height: 288,
+    image,
+    tracks: [track],
+  };
+}
+
+async function fixture(page: Page, live = false) {
+  const source = live
+    ? await page.request.get("/api/cameras/north-gate/frame")
+    : null;
+  const jpeg = source
+    ? Buffer.from((await source.json()).frame.image.split(",")[1], "base64")
+    : null;
+  const latest = Date.now() / 1000;
+  const state = {
+    frames: new Map([
+      ["terrace-0", frame("terrace-0", 7)],
+      ["terrace-1", frame("terrace-1", 82)],
+    ]),
+    errors: [] as string[],
+    writes: [] as string[],
+  };
+  page.on("pageerror", (error) => state.errors.push(error.message));
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== "GET") state.writes.push(path);
+    const respond = (json: unknown) => route.fulfill({ json });
+    if (path === "/api/auth/session") return respond(openSession);
+    if (path === "/api/cameras")
+      return respond({
+        cameras: [...state.frames.keys()].map((id) => ({
+          id,
+          source_type: "network",
+          status: "live",
+          health: null,
+          archive: live
+            ? {
+                earliest: latest - 10,
+                latest,
+                frames: 10,
+                fps: 1,
+                failures: 0,
+                dropped: 0,
+              }
+            : null,
+          live: { enabled: live, fps: 5, width: 360, max_age_s: 5 },
+        })),
+      });
+    if (path === "/api/camera-groups" || path === "/api/registry/groups")
+      return respond({
+        groups: ["terrace", "another"].map((id) => ({
+          id,
+          name: id === "terrace" ? "Terrace" : "Another group",
+          camera_ids: [...state.frames.keys()],
+          mode: "overlapping",
+          active_version: "calibration-1",
+          invalidated_reason: null,
+          status: "calibrated",
+        })),
+      });
+    if (path === "/api/association/status")
+      return respond({
+        available: true,
+        status: "running",
+        groups: [
+          { id: "terrace", name: "Terrace", active_version: "calibration-1" },
+        ],
+      });
+    if (path.startsWith("/api/association/identities/"))
+      return respond({ global_id: globalId, members: [], truncated: false });
+    if (path.endsWith("/status")) return respond({ enabled: false });
+    if (path === "/api/incidents/summary")
+      return respond({ needs_review: 0, cameras: {} });
+    if (path.endsWith("/events")) return respond({ events: [] });
+    if (path.endsWith("/search"))
+      return respond({ observations: [], truncated: false });
+    if (path.endsWith("/frame"))
+      return respond({ frame: state.frames.get(path.split("/")[3]) || null });
+    if (path.endsWith("/live") && jpeg) {
+      const current = state.frames.get(path.split("/")[3])!;
+      const metadata = Buffer.from(
+        JSON.stringify({ ...current, image: undefined, retained: false }),
+      );
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(metadata.length);
+      return route.fulfill({
+        contentType: "application/octet-stream",
+        body: Buffer.concat([length, metadata, jpeg]),
+      });
+    }
+    return route.fulfill({ status: 404, json: { error: "Not in fixture" } });
+  });
+  await page.goto("/#live");
+  return state;
+}
+
+const card = (page: Page, camera: string) =>
+  page.getByRole("region", { name: camera, exact: true });
+const track = (page: Page, camera: string, id: number) =>
+  card(page, camera).getByRole("button", {
+    name: `Select Person track ${id}`,
+    exact: true,
+  });
+
+test("the same global object keeps its label and color on both live cameras and local reselection", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  const first = track(page, "terrace-0", 7);
+  const second = track(page, "terrace-1", 82);
+  await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(second.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(second).toHaveAttribute("data-global-id", globalId);
+  const color = await first.evaluate(
+    (element) => getComputedStyle(element).color,
+  );
+  await expect(second.locator("polygon")).toHaveCSS("stroke", color);
+  await expect(second.locator("text")).toHaveCSS("fill", color);
+  await first.click();
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+  await expect(second).toHaveAttribute("aria-pressed", "false");
+  await expect(
+    card(page, "terrace-0").locator(".track-selection-guides"),
+  ).toHaveCSS("color", color);
+  await expect(
+    page.getByRole("region", { name: "Global identity", exact: true }),
+  ).toContainText("G72b39b31");
+  await expect(first.locator("title")).toContainText("ground plane");
+  await second.locator("polygon").click();
+  await expect(second).toHaveAttribute("aria-pressed", "true");
+  await expect(first).toHaveAttribute("aria-pressed", "false");
+
+  // A new local fragment can be linked to the same global object without changing its appearance.
+  state.frames.set("terrace-1", frame("terrace-1", 83, 251));
+  const replacement = track(page, "terrace-1", 83);
+  await expect(replacement.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(replacement.locator("polygon")).toHaveCSS("stroke", color);
+  await expect(replacement).toHaveAttribute("aria-pressed", "false");
+  expect(state.errors).toEqual([]);
+  expect(state.writes).toEqual([]);
+});
+
+test("pending local tracks become global only after confirmation and scope changes clear the link", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  const pending = frame("terrace-1", 82, 251);
+  pending.tracks[0].association = null;
+  state.frames.set("terrace-1", pending);
+  const second = track(page, "terrace-1", 82);
+  await expect(second.locator("text")).toHaveText("Person · L82");
+  await expect(second).not.toHaveAttribute("data-global-id");
+  state.frames.set("terrace-1", frame("terrace-1", 82, 252));
+  await expect(second.locator("text")).toHaveText("Person · G72b39b31");
+  await page
+    .getByRole("combobox", { name: "Camera group", exact: true })
+    .selectOption("group:another");
+  await expect(second.locator("text")).toHaveText("Person · L82");
+  await expect(second).not.toHaveAttribute("data-global-id");
+  await page
+    .getByRole("combobox", { name: "Camera group", exact: true })
+    .selectOption("group:terrace");
+  await expect(second.locator("text")).toHaveText("Person · G72b39b31");
+  expect(state.errors).toEqual([]);
+  expect(state.writes).toEqual([]);
+});
+
+test("live trajectory and selection guides use the current global color without merging camera geometry", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  await page
+    .getByRole("checkbox", {
+      name: "Show trajectories for terrace-0",
+      exact: true,
+    })
+    .check();
+  const moved = frame("terrace-0", 7, 251);
+  moved.tracks[0].geometry = [90, 60, 130, 180];
+  state.frames.set("terrace-0", moved);
+  const first = track(page, "terrace-0", 7);
+  const color = await first.evaluate(
+    (element) => getComputedStyle(element).color,
+  );
+  const trajectory = card(page, "terrace-0").getByLabel(
+    "Trajectory for track 7",
+    { exact: true },
+  );
+  await expect(trajectory).toHaveCSS("color", color);
+  await expect
+    .poll(() => trajectory.locator("polyline").getAttribute("points"))
+    .toBe("100,120 110,120");
+  await expect(
+    card(page, "terrace-1").locator(".track-trajectory"),
+  ).toHaveCount(0);
+  await first.click();
+  await expect(
+    card(page, "terrace-0").locator(".track-selection-guides"),
+  ).toHaveCSS("color", color);
+  expect(state.errors).toEqual([]);
+  expect(state.writes).toEqual([]);
+});
+
+test("live identity stays stable through advancing frames with old motion evidence but historical and revoked links stay local", async ({
+  page,
+}) => {
+  const state = await fixture(page, true);
+  const current = state.frames.get("terrace-0")!;
+  current.tracks[0].association = {
+    ...current.tracks[0].association!,
+    last_timestamp_s: 9.4,
+    live_identity_confirmed: true,
+  };
+  const first = track(page, "terrace-0", 7);
+  await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(card(page, "terrace-0").locator("svg > image")).toHaveAttribute(
+    "href",
+    /^blob:/,
+  );
+  const color = await first.evaluate(
+    (element) => getComputedStyle(element).color,
+  );
+  // The gateway keeps the same confirmed identity while a delayed motion refresh
+  // leaves last_timestamp_s unchanged. Every iteration waits for a new live frame.
+  for (let index = 1; index <= 8; index++) {
+    const x = 80 + index;
+    state.frames.set("terrace-0", {
+      ...current,
+      id: `continued-${index}`,
+      timestamp_s: 10 + index * 2,
+      frame_index: 250 + index,
+      tracks: [{ ...current.tracks[0], geometry: [x, 60, x + 40, 180] }],
+    });
+    await expect(first.locator("polygon")).toHaveAttribute(
+      "points",
+      `${x},60 ${x + 40},60 ${x + 40},180 ${x},180`,
+    );
+    await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+    await expect(first.locator("polygon")).toHaveCSS("stroke", color);
+  }
+  const slider = page.getByRole("slider", {
+    name: "Playback time",
+    exact: true,
+  });
+  const latest = Number(await slider.getAttribute("max"));
+  await slider.fill(String(latest - 1));
+  await expect(first.locator("text")).toHaveText("Person · L7");
+  await page.getByRole("button", { name: "Live", exact: true }).click();
+  await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+
+  state.frames.set("terrace-0", {
+    ...current,
+    id: "invalidated-epoch",
+    timestamp_s: 27,
+    tracks: [{ ...current.tracks[0], association: null }],
+  });
+  await expect(first.locator("text")).toHaveText("Person · L7");
+  state.frames.set("terrace-0", {
+    ...current,
+    id: "new-epoch",
+    timestamp_s: 28,
+    tracks: [
+      {
+        ...current.tracks[0],
+        association: {
+          ...current.tracks[0].association!,
+          calibration_epoch: 2,
+          global_id: "a9c39b31-9c55-5e86-80ea-6e078b30e3cd",
+          confirmed_timestamp_s: 27,
+          last_timestamp_s: 27,
+        },
+      },
+    ],
+  });
+  await expect(first.locator("text")).toHaveText("Person · Ga9c39b31");
+  await expect(first.locator("polygon")).not.toHaveCSS("stroke", color);
+  expect(state.errors).toEqual([]);
+  expect(state.writes).toEqual([]);
+});

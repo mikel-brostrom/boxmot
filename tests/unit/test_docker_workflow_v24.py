@@ -15,7 +15,7 @@ from tests.ci import release_contract
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKER_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "docker.yml"
-DOCKERFILE = REPO_ROOT / "docker" / "Dockerfile"
+DOCKERFILE = REPO_ROOT / "platform" / "docker" / "Dockerfile"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 WHEEL_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "wheels.yml"
 CHECKOUT_ACTION = REPO_ROOT / ".github" / "actions" / "checkout-release-source" / "action.yml"
@@ -74,7 +74,10 @@ def test_every_docker_image_checks_the_exact_v24_surface() -> None:
     script = step["run"]
 
     assert "if:" not in step
-    assert 'python "${python_args[@]}" --expected-version "${{ env.VERSION }}" < tests/ci/release_contract.py' in script
+    assert (
+        'python "${python_args[@]}" --expected-version "${{ env.VERSION }}" --require-platform '
+        '< tests/ci/release_contract.py'
+    ) in script
     assert "--workdir /tmp" in script
 
 
@@ -105,7 +108,7 @@ def test_docker_release_smoke_preserves_each_images_import_context(tmp_path: Pat
             "assert sys.flags.isolated == 0\nassert boxmot.source_only_service is True\n"
             "assert '--check-trackers' not in sys.argv\nassert '--check-cli-help' not in sys.argv\n"
             if target.startswith("service-")
-            else "assert sys.flags.isolated == 1\nassert not hasattr(boxmot, 'source_only_service')\n"
+            else "assert sys.flags.isolated == 0\nassert boxmot.source_only_service is True\n"
             "assert '--check-trackers' in sys.argv\nassert '--check-cli-help' in sys.argv\n"
         ),
         encoding="utf-8",
@@ -231,7 +234,7 @@ def test_release_cli_help_checks_every_command_and_reports_failures(monkeypatch:
 
     monkeypatch.setattr(release_contract.subprocess, "run", run)
     release_contract.check_cli_help()
-    assert calls == [["boxmot", name, "--help"] for name in release_contract.EXPECTED_CLI_COMMANDS]
+    assert calls == [["boxmot", name, "--help"] for name in release_contract.expected_cli_commands()]
 
     monkeypatch.setattr(
         release_contract.subprocess,

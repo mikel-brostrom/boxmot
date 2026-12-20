@@ -1,0 +1,31 @@
+# Layer after your environment values and provide its immutable BoxMOT image.
+# This enables exact live tracking frames without increasing retained evidence.
+dashboard:
+  enabled: true
+  live:
+    enabled: true
+    fps: 5
+    width: 640
+    max_age_s: 2
+
+cameraDefaults:
+  config:
+    # Start conservatively, then compare freshness, decoder errors and tracking.
+    # Age begins at decoder receipt, not sensor exposure; 0 disables the cutoff.
+    max_frame_age_s: 0.5
+    rtsp_transport: tcp
+    decoder_buffering: low_latency
+
+# Optional raw video via WebRTC. No transcoding or raw-video tracking overlays.
+# Before enabling, create a media-access Secret with a >=32-character token and
+# replace additionalHosts with an address reachable from the viewing browser.
+# Route UDP 31889 to the nodes; HTTP ingress and kubectl port-forward alone are
+# insufficient. For LoadBalancer, use matching udpPort and advertised address.
+mediaRelay:
+  enabled: false
+  tokenSecret: {name: media-access, key: token}
+  additionalHosts: []
+  service:
+    type: NodePort
+    udpPort: 31889
+    nodePort: 31889

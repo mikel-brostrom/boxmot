@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import platform
+import sys
 from typing import Any, Iterable, Sequence
 
 from boxmot.utils.dependencies import require_packages, requirement_satisfied
 
-ONNX_RUNTIME_VERSION = "==1.24.3"
+# ONNX Runtime 1.24 does not publish wheels for Python 3.10.
+ONNX_RUNTIME_VERSION = "==1.23.2" if sys.version_info < (3, 11) else "==1.24.3"
 ONNX_RUNTIME_MIN_VERSION = ">=1.18.1"
 TENSORRT_INDEX_ARGS = ("--extra-index-url", "https://pypi.ngc.nvidia.com")
 

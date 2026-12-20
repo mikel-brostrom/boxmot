@@ -271,7 +271,8 @@ def test_require_onnxruntime_uses_shared_cpu_requirement(monkeypatch):
 
     backend._require_onnxruntime()
 
-    assert requirements == [("onnxruntime==1.24.3",)]
+    expected_version = "1.23.2" if sys.version_info < (3, 11) else "1.24.3"
+    assert requirements == [(f"onnxruntime=={expected_version}",)]
 
 
 @pytest.mark.parametrize(("runtime", "device"), [("onnxruntime", "cpu"), ("auto", "cuda")])

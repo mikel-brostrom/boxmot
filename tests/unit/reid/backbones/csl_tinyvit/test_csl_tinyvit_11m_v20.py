@@ -122,7 +122,7 @@ def test_11m_v20_pretrained_uses_official_11m_spec_with_full_coverage(monkeypatc
     assert captured["sha256"] == (
         "98d4dde231bb9b8d98df178393e725ae8258115e939a6fb50210970f5f0d3192"
     )
-    assert captured["weights_only"] is True
+    assert "weights_only" not in captured
     assert model.pretrained_backbone_tensor_coverage == 1.0
     assert model.pretrained_backbone_numel_coverage == 1.0
     assert model.pretrained_backbone_required_tensor_count == 292

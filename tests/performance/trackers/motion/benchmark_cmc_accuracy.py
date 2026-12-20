@@ -166,7 +166,7 @@ def _replay_sequence(task: dict[str, Any]) -> tuple[str, list[dict], dict]:
     sequence = task["sequence"]
     output, build = Path(task["output"]), Path(task["build"])
     with threadpool_limits(limits=1), suppress_boxmot_logs(True, level="CRITICAL"):
-        stream = CachedVisionDataset._stream_sequence(
+        stream = CachedVisionDataset.stream_sequence(
             build, sequence_id=sequence, split="ablation", load_embeddings=True
         )
         samples = list(stream)

@@ -172,13 +172,13 @@ def test_injected_replay_streams_only_selected_sequences(timestamped_build, tmp_
     """Caller-owned replay must not eagerly load payloads from unselected sequences."""
     tracker = PayloadTracker()
     opened, events = [], []
-    original_stream = replay.CachedVisionDataset._stream_sequence
+    original_stream = replay.CachedVisionDataset.stream_sequence
 
     def stream(build, *, sequence_id, **kwargs):
         opened.append(sequence_id)
         return original_stream(build, sequence_id=sequence_id, **kwargs)
 
-    monkeypatch.setattr(replay.CachedVisionDataset, "_stream_sequence", stream)
+    monkeypatch.setattr(replay.CachedVisionDataset, "stream_sequence", stream)
     monkeypatch.setattr(
         replay.CachedVisionDataset,
         "__init__",

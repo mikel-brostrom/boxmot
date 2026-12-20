@@ -1,0 +1,8 @@
+# Overlay the environment's existing values and immutable image reference.
+dashboard:
+  enabled: true
+  preview:
+    fps: 1
+    retention_seconds: 3600
+    max_frames: 1800
+    max_bytes: 134217728

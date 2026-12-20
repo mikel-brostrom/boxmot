@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from boxmot_platform.engine.service.app import create_app
+from boxmot_platform.engine.service.models import FrameRequest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from boxmot import ByteTrack, ByteTrackConfig, KalmanConfig
-from boxmot.engine.service.app import create_app
-from boxmot.engine.service.models import FrameRequest
 from boxmot.structures import Detections, Frame, Tracks
 from boxmot.trackers import TrackerRequirements, TrackerSpec
 from tests.unit.engine.service.test_service import _aabb_frame, _FakeFactory, _settings

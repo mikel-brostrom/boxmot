@@ -1,5 +1,5 @@
-# Mikel Broström 🔥 BoxMOT 🧾 AGPL-3.0 license
-# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSE
+# Mikel Broström 🔥 BoxMOT 🧾 Apache-2.0 license
+# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSES/Apache-2.0.txt
 
 """Canonical Ultralytics detector backend."""
 
@@ -159,7 +159,15 @@ class UltralyticsDetector:
             }
             if self.imgsz is not None:
                 predictor_options["imgsz"] = self.imgsz
-            self._yolo.predict(**predictor_options)
+            # Ultralytics may choose a process-wide CPU thread count during
+            # lazy device setup. Retain the caller's budget, including limits
+            # inherited from OMP/MKL in camera workers with a CPU quota.
+            threads = torch.get_num_threads()
+            try:
+                self._yolo.predict(**predictor_options)
+            finally:
+                if torch.get_num_threads() != threads:
+                    torch.set_num_threads(threads)
             self._predictor = self._yolo.predictor
 
         if conf is not None:

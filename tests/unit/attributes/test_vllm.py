@@ -45,7 +45,6 @@ def _response(content='{"color":"red"}', **message_fields):
 
 def _transport(monkeypatch, handler):
     client_type = httpx.AsyncClient
-    monkeypatch.setattr(attribute_http, "require_extra", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         httpx, "AsyncClient", lambda **kwargs: client_type(transport=httpx.MockTransport(handler), **kwargs)
     )
@@ -254,7 +253,7 @@ def test_retry_after_http_date(monkeypatch, retry_after: str, expected: float) -
 
 
 @pytest.mark.parametrize("backend", ["ollama", "vllm"])
-def test_config_selects_backend_and_session_keeps_application_identity(monkeypatch, attribute_database, backend):
+def test_config_selects_backend_and_session_keeps_application_identity(monkeypatch, backend):
     requests = []
 
     def handler(request):

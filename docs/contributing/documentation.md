@@ -9,7 +9,7 @@ environment and strict build locally that CI uses.
 Run this once from the repository root, and again whenever `uv.lock` changes:
 
 ```bash
-uv sync --locked --no-default-groups --extra cpu --group docs --group test
+uv sync --locked --no-default-groups --extra cpu --group platform --group docs --group test
 ```
 
 This creates the project environment at `.venv`. The docs workflow selects

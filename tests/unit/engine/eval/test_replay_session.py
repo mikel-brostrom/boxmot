@@ -170,7 +170,7 @@ def test_worker_metadata_is_bounded_and_refreshed_after_source_changes(monkeypat
         return dataset
 
     monkeypatch.setattr(replay, "_WORKER_INPUT_LIMIT", 2)
-    monkeypatch.setattr(replay.CachedVisionDataset, "_stream_sequence", open_inputs)
+    monkeypatch.setattr(replay.CachedVisionDataset, "stream_sequence", open_inputs)
     replay._clear_worker_inputs()
     task = replay._SequenceReplayTask(
         str(tmp_path), TrackerSpec(name="bytetrack"), None, "a", 1, "output", 0, run_id="r"
