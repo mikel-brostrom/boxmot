@@ -11,7 +11,6 @@ AKS, or EKS. Compose and the former Kustomize deployment are retired.
 | --- | --- | --- |
 | `cli-cpu` | Detection, tracking, attributes and evaluation with CPU PyTorch | `boxmot/boxmot:<version>-cpu`, `sha-<commit>-cpu`, `latest-cpu` |
 | `cli-gpu` | Full CLI with CUDA 13.0 PyTorch | Build locally |
-| `research-cpu` | Independent research worker with CPU inference, evaluation and tuning dependencies | Build locally |
 | `service-cpu` | Non-root, headless detection-to-track HTTP service | `boxmot/boxmot-service:<version>`, `sha-<commit>`, `latest` |
 | `service-gpu` | Non-root HTTP service with CUDA ReID | Build locally |
 

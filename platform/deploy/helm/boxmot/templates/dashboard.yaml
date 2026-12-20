@@ -9,10 +9,6 @@ metadata:
     {{- include "boxmot.labels" $ctx | nindent 4 }}
 data:
   monitor.yaml: |
-    {{- if .Values.research.enabled }}
-    research:
-      {{- include "boxmot.researchConfig" . | nindent 6 }}
-    {{- end }}
     {{- if .Values.recordings.enabled }}
     recordings:
       enabled: true
@@ -82,7 +78,6 @@ spec:
         {{- include "boxmot.selectorLabels" $ctx | nindent 8 }}
       annotations:
         checksum/cameras: {{ toJson .Values.cameras | sha256sum }}
-        checksum/research: {{ toJson .Values.research | sha256sum }}
         checksum/calibration: {{ toJson .Values.dashboard.calibration | sha256sum }}
         checksum/incidents: {{ toJson .Values.dashboard.incidents | sha256sum }}
         checksum/registry: {{ toJson .Values.cameraRegistry | sha256sum }}

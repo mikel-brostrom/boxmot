@@ -13,7 +13,6 @@ Stages = dict[str, tuple[str, list[str]]]
 PROFILES = {
     "cli-cpu": ({"cpu", "yolo", "trackeval"}, {"platform", "gstreamer"}),
     "cli-gpu": ({"cu130", "yolo", "trackeval"}, {"platform", "gstreamer"}),
-    "research-cpu": ({"cpu", "yolo", "trackeval", "evolve"}, {"platform", "gstreamer"}),
     "service-cpu": (set(), {"service-runtime"}),
     "service-gpu": ({"cu130"}, {"platform"}),
 }
@@ -120,7 +119,7 @@ def test_runtime_dependency_copy_precedes_application_layer(target: str) -> None
     venv = [copy for copy in copies if copy[2] == "/opt/boxmot/.venv"]
     assert venv == [(f"{target}-dependencies", ("/opt/boxmot/.venv",), "/opt/boxmot/.venv")]
     dependency_index = next(index for index, row in enumerate(instructions) if f"--from={target}-dependencies " in row)
-    if target.startswith("cli-") or target == "research-cpu":
+    if target.startswith("cli-"):
         application_index, words = _command(instructions, "uv", "pip", "install")
         assert {"--no-deps", "--no-cache", "/wheels/*.whl"} <= set(words)
         assert _values(words, "--python") == {"/opt/boxmot/.venv/bin/python"}

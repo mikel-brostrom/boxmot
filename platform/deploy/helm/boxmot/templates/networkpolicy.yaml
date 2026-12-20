@@ -86,7 +86,7 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/component
                 operator: In
-                values: [camera, maintenance, output-maintenance, migration, monitor, association, camera-registry{{ if .Values.research.enabled }}, research{{ end }}]
+                values: [camera, maintenance, output-maintenance, migration, monitor, association, camera-registry]
       ports:
         - {protocol: TCP, port: 5432}
 {{- end }}

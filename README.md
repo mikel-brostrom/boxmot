@@ -46,9 +46,6 @@ tuning, research, and ReID workflows.
 
 The platform supports per-camera FFmpeg or GStreamer capture, selectable in
 **Cameras** or the [camera configuration](docs/integrations/kubernetes.md#configure-cameras-and-dependencies).
-Its optional [Research workspace](docs/integrations/platform-research.md) adds
-versioned datasets, materialization, evaluation/tuning jobs and MLflow run links,
-with independent resources for research and camera processing.
 
 ## Why BoxMOT
 

@@ -41,12 +41,6 @@ export const pages = {
     description:
       "Align overlapping cameras to link objects across their views.",
   },
-  research: {
-    path: "research",
-    label: "Research",
-    description:
-      "Prepare datasets, reuse materializations and compare tracker experiments.",
-  },
 } as const;
 
 export type WorkspaceName = keyof typeof pages;
@@ -65,13 +59,11 @@ export function Navigation({
   navigate,
   alertCount,
   alertCountUnavailable,
-  researchEnabled = false,
 }: {
   workspace: WorkspaceName;
   navigate: (workspace: WorkspaceName) => void;
   alertCount: number | null;
   alertCountUnavailable: boolean;
-  researchEnabled?: boolean;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(workspace === "calibration");
@@ -203,11 +195,6 @@ export function Navigation({
             <summary>Advanced</summary>
             {item("calibration")}
           </details>
-          {researchEnabled && (
-            <div className="nav-group" role="group" aria-label="Research tools">
-              {item("research")}
-            </div>
-          )}
         </nav>
       </aside>
     </>

@@ -10,7 +10,6 @@ _COMMANDS = {
     "cameras": ("cameras", "cameras", "Reconcile registered camera workloads in Kubernetes"),
     "associate": ("associate", "associate", "Associate tracks across calibrated cameras"),
     "monitor": ("monitor", "monitor", "Inspect deployed cameras and sampled history"),
-    "research": ("research", "research", "Initialize and run optional research jobs"),
     "stream": ("stream", "stream", "Supervise a continuous network camera"),
     "stream-db": ("stream", "stream_db", "Maintain stream attribute storage"),
     "stream-outputs": ("stream", "stream_outputs", "Maintain camera output files"),

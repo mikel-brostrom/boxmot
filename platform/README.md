@@ -34,12 +34,6 @@ clients and the profiles in `boxmot/configs/attributes/` with durable camera sto
 
 ## Layout
 
-The optional [Research workspace](../docs/integrations/platform-research.md)
-registers versioned datasets from uploaded recordings, creates reusable
-materializations, and runs evaluation/tuning in a separate worker. Its native
-results can link to an independently hosted MLflow UI. Research is disabled by
-default and saving a processing profile never changes live cameras.
-
 - `boxmot_platform/`: platform Python package, command adapters, and config assets.
 - `frontend/monitor/`: browser application; its build writes assets into the platform package.
 - `docker/`: platform image definitions and dependency-cache tooling.

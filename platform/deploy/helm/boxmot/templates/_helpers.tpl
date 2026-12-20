@@ -165,20 +165,3 @@ automountServiceAccountToken: false
       key: {{ .Values.mediaRelay.tokenSecret.key | quote }}
 {{- end }}
 {{- end -}}
-
-{{- define "boxmot.researchConfig" -}}
-enabled: true
-{{ toYaml .Values.research.config }}
-{{- $mlflow := .Values.research.mlflow -}}
-{{- if or $mlflow.trackingUri $mlflow.server.enabled }}
-mlflow_tracking_uri: {{ ternary (printf "http://%s-mlflow:5000" (include "boxmot.fullname" .)) $mlflow.trackingUri $mlflow.server.enabled | quote }}
-{{- if $mlflow.publicUrl }}
-mlflow_public_url: {{ $mlflow.publicUrl | quote }}
-{{- end }}
-mlflow_experiment_name: {{ $mlflow.experimentName | quote }}
-mlflow_timeout_seconds: {{ $mlflow.timeoutSeconds }}
-{{- if $mlflow.tokenSecret.name }}
-mlflow_token_env: BOXMOT_MLFLOW_TOKEN
-{{- end }}
-{{- end }}
-{{- end -}}
