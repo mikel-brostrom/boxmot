@@ -1,4 +1,48 @@
 {{- $fullname := include "boxmot.fullname" . -}}
+{{- if and .Values.research.enabled (not .Values.recordings.enabled) -}}
+{{- fail "research.enabled requires recordings.enabled, dashboard.enabled and cameraRegistry.enabled" -}}
+{{- end -}}
+{{- if and .Values.research.enabled (empty .Values.research.image) -}}
+{{- fail "research.enabled requires research.image built with the research-cpu target" -}}
+{{- end -}}
+{{- if and .Values.research.mlflow.server.enabled (not .Values.research.enabled) -}}
+{{- fail "research.mlflow.server.enabled requires research.enabled" -}}
+{{- end -}}
+{{- if and .Values.research.mlflow.server.enabled .Values.research.mlflow.trackingUri -}}
+{{- fail "Choose either a bundled MLflow server or an external trackingUri" -}}
+{{- end -}}
+{{- if and .Values.research.mlflow.publicUrl (not (or .Values.research.mlflow.trackingUri .Values.research.mlflow.server.enabled)) -}}
+{{- fail "MLflow publicUrl requires a trackingUri or the bundled server" -}}
+{{- end -}}
+{{- if and .Values.research.mlflow.server.enabled .Values.research.mlflow.publicUrl -}}
+{{- $path := (urlParse .Values.research.mlflow.publicUrl).path -}}
+{{- if and $path (ne $path "/") -}}
+{{- fail "The bundled MLflow publicUrl must be an origin without a path prefix" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.research.mlflow.tokenSecret.name (not .Values.research.mlflow.trackingUri) -}}
+{{- fail "MLflow tokenSecret requires an external trackingUri" -}}
+{{- end -}}
+{{- if gt (int .Values.research.config.max_pending_jobs) (int .Values.research.config.max_jobs) -}}
+{{- fail "research.config.max_pending_jobs cannot exceed max_jobs" -}}
+{{- end -}}
+{{- if empty (trim .Values.research.mlflow.experimentName) -}}
+{{- fail "research.mlflow.experimentName must not be blank" -}}
+{{- end -}}
+{{- range $endpoint := list .Values.research.mlflow.trackingUri .Values.research.mlflow.publicUrl -}}
+{{- if $endpoint -}}
+{{- $port := regexFind ":[0-9]+$" (urlParse $endpoint).host | trimPrefix ":" -}}
+{{- if and $port (gt (int $port) 65535) -}}
+{{- fail "MLflow endpoint port must be between 1 and 65535" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.research.mlflow.server.enabled (not (or (has "ReadWriteOnce" .Values.research.mlflow.server.persistence.accessModes) (has "ReadWriteMany" .Values.research.mlflow.server.persistence.accessModes) (has "ReadWriteOncePod" .Values.research.mlflow.server.persistence.accessModes))) -}}
+{{- fail "The bundled MLflow server requires writable persistent storage" -}}
+{{- end -}}
+{{- if and .Values.migration.enabled .Values.research.enabled -}}
+{{- fail "Disable research before upgrading the camera database" -}}
+{{- end -}}
 {{- if .Values.materializations.enabled -}}
 {{- if not .Values.recordings.enabled -}}
 {{- fail "materializations.enabled requires recordings.enabled" -}}

@@ -1,0 +1,115 @@
+{{- if .Values.research.mlflow.server.enabled }}
+{{- $name := printf "%s-mlflow" (include "boxmot.fullname" .) }}
+{{- $ctx := dict "root" . "component" "mlflow" "name" $name "persistence" .Values.research.mlflow.server.persistence }}
+{{ include "boxmot.pvc" $ctx }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "boxmot.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "boxmot.selectorLabels" $ctx | nindent 8 }}
+      annotations:
+        checksum/config: {{ toJson .Values.research.mlflow | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: mlflow
+          image: {{ .Values.research.mlflow.server.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [mlflow, server]
+          args:
+            - --host
+            - 0.0.0.0
+            - --port
+            - "5000"
+            - --workers
+            - "1"
+            - --backend-store-uri
+            - sqlite:////mlflow/mlflow.db
+            - --serve-artifacts
+            - --artifacts-destination
+            - /mlflow/artifacts
+            - --allowed-hosts
+            - {{ printf "%s,%s:5000,%s.%s.svc,%s.%s.svc:5000,%s.%s.svc.cluster.local,%s.%s.svc.cluster.local:5000,localhost,localhost:*,127.0.0.1,127.0.0.1:*%s" $name $name $name .Release.Namespace $name .Release.Namespace $name .Release.Namespace $name .Release.Namespace (ternary (printf ",%s" (urlParse .Values.research.mlflow.publicUrl).host) "" (not (empty .Values.research.mlflow.publicUrl))) | quote }}
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: MLFLOW_DISABLE_TELEMETRY, value: "true"}
+          workingDir: /mlflow
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml .Values.research.mlflow.server.resources | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 5000}
+          startupProbe:
+            httpGet: {path: /health, port: http, httpHeaders: [{name: Host, value: localhost}]}
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /health, port: http, httpHeaders: [{name: Host, value: localhost}]}
+          livenessProbe:
+            httpGet: {path: /health, port: http, httpHeaders: [{name: Host, value: localhost}]}
+          volumeMounts:
+            - {name: mlflow, mountPath: /mlflow}
+      volumes:
+        - name: mlflow
+          persistentVolumeClaim:
+            claimName: {{ include "boxmot.claimName" $ctx }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "boxmot.labels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "boxmot.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: 5000, targetPort: http}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "boxmot.selectorLabels" $ctx | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: boxmot
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+              app.kubernetes.io/component: research
+      ports:
+        - {protocol: TCP, port: 5000}
+{{- end }}
+{{- end }}

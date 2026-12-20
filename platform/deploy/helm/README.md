@@ -56,6 +56,7 @@ Examples are overlays on the chart defaults:
 | `examples/gpu-vllm.yaml` | GPU model serving while camera tracking remains on CPU. |
 | `examples/camera-registry.yaml` | Camera registration and a namespace-scoped workload controller. |
 | `examples/recordings.yaml` | Shared source-image storage for folder uploads and recorded playback. |
+| `examples/research.yaml` | Optional dataset registration, materialization, evaluation/tuning worker and MLflow integration. |
 | `examples/materializations.yaml` | Read-only access to existing materialized builds and original datasets for recorded tracking. |
 | `examples/monitor.yaml` | Monitor/Investigate dashboard with bounded sampled imagery. |
 | `examples/oidc.yaml` | Optional OIDC sign-in for the dashboard and its APIs, using an existing identity provider. |

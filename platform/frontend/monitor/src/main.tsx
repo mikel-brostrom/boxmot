@@ -31,6 +31,7 @@ import type {
 import { analysisSamples, lookupAnalysisCrops } from "./crops";
 import { Calibration } from "./Calibration";
 import { Cameras } from "./Cameras";
+import { Research, useResearchStatus } from "./Research";
 import {
   Navigation,
   pages,
@@ -713,6 +714,7 @@ function CameraView({
 }
 
 function App() {
+  const research = useResearchStatus();
   const [hiddenRuleCameras, setHiddenRuleCameras] = useState<Set<string>>(
     () => new Set(),
   );
@@ -799,6 +801,7 @@ function App() {
           workspace === "cameras" ||
           workspace === "calibration" ||
           workspace === "incidents" ||
+          workspace === "research" ||
           workspace === "analytics"
             ? "management"
             : groupScopeKey(scope, groups)
@@ -822,6 +825,7 @@ function App() {
           })
         }
         workspace={workspace}
+        research={research}
         setWorkspace={setWorkspace}
         scope={scope}
         setScope={setScope}
@@ -885,6 +889,7 @@ function ObservationWorkspace({
   trajectoryCameras,
   toggleTrajectory,
   workspace,
+  research,
   setWorkspace,
   scope,
   setScope,
@@ -910,6 +915,7 @@ function ObservationWorkspace({
   trajectoryCameras: Set<string>;
   toggleTrajectory: (cameraId: string) => void;
   workspace: WorkspaceName;
+  research: ReturnType<typeof useResearchStatus>;
   setWorkspace: (workspace: WorkspaceName) => void;
   scope: string;
   setScope: (scope: string) => void;
@@ -1399,6 +1405,7 @@ function ObservationWorkspace({
     <div className="app-shell">
       <Navigation
         workspace={workspace}
+        researchEnabled={research.status?.enabled === true}
         alertCount={alertSummary?.needs_review ?? null}
         alertCountUnavailable={alertCountUnavailable}
         navigate={(next) => {
@@ -1451,7 +1458,9 @@ function ObservationWorkspace({
             {error}
           </div>
         )}
-        {workspace === "analytics" ? (
+        {workspace === "research" ? (
+          <Research availability={research} />
+        ) : workspace === "analytics" ? (
           <AnalyticsWorkspace
             cameras={cameras}
             focusAnalytics={focusAnalytics}

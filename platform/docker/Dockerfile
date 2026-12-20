@@ -138,6 +138,18 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --only-group service-runtime
 
 
+# Optional research worker adds tuning to the CPU inference environment. It is
+# independent of camera/service dependency layers and has no MLflow SDK dependency.
+FROM cli-build-base AS research-cpu-dependencies
+
+COPY --from=dependency-manifests /opt/boxmot-dependencies/ ./
+
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-install-workspace \
+        --extra yolo --extra trackeval --extra evolve --extra cpu \
+        --group platform --group gstreamer
+
+
 FROM build-base AS service-gpu-dependencies
 
 COPY --from=dependency-manifests /opt/boxmot-dependencies/ ./
@@ -317,6 +329,17 @@ RUN --mount=type=bind,from=cli-wheel-builder,source=/wheels,target=/wheels \
 
 
 # Keep both license texts alongside the independently installed distributions.
+COPY --from=cli-wheel-builder /opt/boxmot/LICENSE /opt/boxmot/LICENSE
+COPY --from=cli-wheel-builder /opt/boxmot/LICENSES /opt/boxmot/LICENSES
+
+# Optional CPU research worker: same native libraries and platform wheel as
+# the CLI, with bounded materialization/evaluation/tuning orchestration.
+FROM cli-runtime AS research-cpu
+
+COPY --from=research-cpu-dependencies /opt/boxmot/.venv /opt/boxmot/.venv
+RUN --mount=type=bind,from=cli-wheel-builder,source=/wheels,target=/wheels \
+    uv pip install --no-cache --no-deps --python /opt/boxmot/.venv/bin/python /wheels/*.whl \
+    && python -I -c "import ray, optuna; import boxmot_platform.engine.research.worker"
 COPY --from=cli-wheel-builder /opt/boxmot/LICENSE /opt/boxmot/LICENSE
 COPY --from=cli-wheel-builder /opt/boxmot/LICENSES /opt/boxmot/LICENSES
 

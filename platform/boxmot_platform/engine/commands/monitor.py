@@ -11,7 +11,7 @@ import click
     "config_path",
     type=click.Path(exists=True, path_type=Path),
     required=True,
-    help="YAML camera services or registry, with optional OIDC, recordings, calibration and incidents.",
+    help="YAML camera services or registry, with optional OIDC, recordings, research, calibration and incidents.",
 )
 @click.option("--host", default="127.0.0.1", show_default=True)
 @click.option("--port", type=click.IntRange(1, 65535), default=8090, show_default=True)
@@ -35,16 +35,17 @@ def monitor(config_path: Path, host: str, port: int, database_url_env: str, stat
     from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
     from boxmot_platform.engine.config.oidc import OIDCConfig
     from boxmot_platform.engine.config.recordings import RecordingsConfig
+    from boxmot_platform.engine.config.research import ResearchConfig
     from boxmot_platform.engine.monitoring.auth import OIDCAuth
     from boxmot_platform.engine.monitoring.server import MonitorGateway, create_server
 
     config = load_yaml_mapping(config_path)
     if "cameras" not in config or set(config) - {
-        "cameras", "calibration", "registry", "live", "media", "incidents", "oidc", "recordings"
+        "cameras", "calibration", "registry", "live", "media", "incidents", "oidc", "recordings", "research"
     }:
         raise click.ClickException(
             "Monitor configuration requires cameras and optional "
-            "registry/calibration/live/media/incidents/oidc/recordings settings."
+            "registry/calibration/live/media/incidents/oidc/recordings/research settings."
         )
     try:
         auth = OIDCAuth(OIDCConfig(**config.get("oidc", {})))
@@ -59,9 +60,10 @@ def monitor(config_path: Path, host: str, port: int, database_url_env: str, stat
         live = LiveConfig(**config.get("live", {}))
         media = MediaConfig(**config.get("media", {}))
         recordings = RecordingsConfig(**config.get("recordings", {}))
+        research = ResearchConfig(**config.get("research", {}))
         gateway = MonitorGateway(
             config["cameras"], database_url_env=database_url_env, calibration=calibration, registry=registry,
-            live=live, media=media, incidents=incidents, recordings=recordings,
+            live=live, media=media, incidents=incidents, recordings=recordings, research=research,
         )
     except (TypeError, ValueError, ConfigurationError):
         auth.close()

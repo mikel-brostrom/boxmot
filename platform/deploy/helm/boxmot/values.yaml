@@ -75,6 +75,54 @@ database:
   existingSecret: attributes-database
   urlKey: url
 
+# Optional research workspace and independent single-job worker. Use an image
+# built with the research-cpu target (includes the core evolve extra).
+research:
+  enabled: false
+  image: ""
+  config:
+    device: cpu
+    inference_threads: 2
+    allowed_experiments: [mot17/ablation-yolox-lmbn]
+    max_datasets: 64
+    max_jobs: 256
+    max_sequences: 64
+    max_frames: 100000
+    max_ground_truth_bytes: 16777216
+    max_pending_jobs: 16
+    max_trials: 100
+    job_timeout_seconds: 3600
+    heartbeat_timeout_seconds: 120
+    max_artifact_bytes: 10737418240
+  resources:
+    requests: {cpu: "1", memory: 1Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  mlflow:
+    # Leave empty to run without MLflow; an outage never loses platform results.
+    trackingUri: ""
+    publicUrl: ""
+    experimentName: boxmot-research
+    tokenSecret: {name: "", key: token}
+    timeoutSeconds: 5
+    server:
+      # Single-instance SQLite + artifact PVC for local use. For production,
+      # use trackingUri for a separately managed MLflow service.
+      enabled: false
+      # MLflow 3.18.2 official multi-platform image.
+      image: ghcr.io/mlflow/mlflow@sha256:fd627a926b12cc242fa12617b5709dfe3b272a842b85ede1d7117a3edd4ee5e7
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+        limits: {cpu: "1", memory: 1Gi}
+      persistence:
+        existingClaim: ""
+        storageClass: ""
+        size: 2Gi
+        accessModes: [ReadWriteOnce]
+        retain: true
+
 # Opt-in platform-owned camera registration. Remove all cameras entries (including
 # camera-01: null) before enabling. Existing Helm workloads are never adopted.
 cameraRegistry:

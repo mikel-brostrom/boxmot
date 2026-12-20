@@ -21,6 +21,7 @@ from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
 from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
 from boxmot_platform.engine.config.oidc import OIDCConfig
 from boxmot_platform.engine.config.recordings import RecordingsConfig
+from boxmot_platform.engine.config.research import ResearchConfig
 from boxmot_platform.engine.config.streams import load_stream_config
 
 from boxmot.attributes.config import resolve_attribute_config
@@ -63,6 +64,7 @@ def render(
             CalibrationConfig(**monitor_config.get("calibration", {}))
             IncidentMonitorConfig(**monitor_config.get("incidents", {}))
             RecordingsConfig(**monitor_config.get("recordings", {}))
+            ResearchConfig(**monitor_config.get("research", {}))
             LiveConfig(**monitor_config.get("live", {}))
             MediaConfig(**monitor_config.get("media", {}))
             OIDCConfig(**monitor_config.get("oidc", {}))
@@ -380,6 +382,20 @@ def check() -> None:
     check_workloads(render(boundary, release="r" * 24))
     render(boundary, release="r" * 25, valid=False)
 
+    # Optional research remains a separate bounded worker and MLflow service.
+    research = render(
+        {"research": {"enabled": True, "image": IMAGE, "mlflow": {"server": {"enabled": True}}}},
+        files=(ROOT / "platform/deploy/helm/examples/camera-registry.yaml",
+               ROOT / "platform/deploy/helm/examples/recordings.yaml"),
+    )
+    check_workloads(research)
+    worker = pod_spec(by_name(research, "Deployment", "test-research"))
+    assert worker["containers"][0]["command"][:3] == ["boxmot-platform", "research", "worker"]
+    assert worker["initContainers"][0]["command"][:3] == ["boxmot-platform", "research", "init"]
+    assert by_name(research, "Service", "test-mlflow")["spec"]["type"] == "ClusterIP"
+    research_config = yaml.safe_load(by_name(research, "ConfigMap", "test-monitor")["data"]["monitor.yaml"])
+    assert research_config["research"]["mlflow_tracking_uri"] == "http://test-mlflow:5000"
+
     invalid = [
         {"image": "boxmot/boxmot:latest"},
         {"image": ""},
@@ -452,7 +468,11 @@ def check() -> None:
         overrides = {"vllm": {"image": VLLM_GPU_IMAGE}} if values.get("vllm", {}).get("image") == "" else {}
         # Recording uploads extend the registry example, which also enables the
         # dashboard and removes the static default camera.
-        if values.get("materializations", {}).get("enabled"):
+        if values.get("research", {}).get("enabled"):
+            if values["research"].get("image", "") == "":
+                overrides["research"] = {"image": IMAGE}
+            files = (example.parent / "camera-registry.yaml", example.parent / "recordings.yaml", example)
+        elif values.get("materializations", {}).get("enabled"):
             files = (example.parent / "camera-registry.yaml", example.parent / "recordings.yaml", example)
         elif values.get("recordings", {}).get("enabled"):
             files = (example.parent / "camera-registry.yaml", example)

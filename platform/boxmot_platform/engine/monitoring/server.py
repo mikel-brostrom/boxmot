@@ -23,6 +23,7 @@ from boxmot_platform.engine.config.cameras import RegistryConfig
 from boxmot_platform.engine.config.live import LiveConfig, MediaConfig
 from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig
 from boxmot_platform.engine.config.recordings import RecordingsConfig
+from boxmot_platform.engine.config.research import ResearchConfig
 from boxmot_platform.engine.monitoring.auth import OIDCAuth
 from boxmot_platform.incidents.rules import INCIDENT_TYPES
 
@@ -69,9 +70,15 @@ class MonitorGateway:
         incident_store: Any | None = None,
         recordings: RecordingsConfig | None = None,
         recording_results: Any | None = None,
+        research: ResearchConfig | None = None,
+        research_store: Any | None = None,
     ) -> None:
         registry = registry or RegistryConfig()
         recording_settings = recordings or RecordingsConfig()
+        self._research_config = research or ResearchConfig()
+        self._research = None
+        if self._research_config.enabled and not (recording_settings.enabled and registry.enabled):
+            raise ValueError("Research requires recordings and the camera registry.")
         if recording_settings.enabled and not registry.enabled:
             raise ValueError("Folder uploads require the camera registry.")
         self._recordings_config = recording_settings
@@ -177,6 +184,13 @@ class MonitorGateway:
         self._status_lock = threading.Lock()
         self._status_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._status_jobs: dict[str, Any] = {}
+        if self._research_config.enabled:
+            from boxmot_platform.research.store import ResearchStore
+
+            self._research = research_store or ResearchStore(
+                self._research_config, self._recordings, scope=registry.scope,
+                database_url_env=database_url_env,
+            )
 
     def _refresh_registry(self) -> None:
         """Discover registered cameras without restarting the viewer or trusting URLs from clients."""
@@ -263,6 +277,8 @@ class MonitorGateway:
             with self._recordings.lock:
                 if any(record.get("recording_id") == match[1] for record in self._registry.list()):
                     raise RecordingConflict("A registered camera references this recording; it cannot be deleted.")
+                if self._research is not None and self._research.references_recording(match[1]):
+                    raise RecordingConflict("A research dataset references this recording; it cannot be deleted.")
                 self._recordings.delete(match[1])
             return {"deleted": True}
         raise KeyError("Unknown recording route.")
@@ -723,6 +739,8 @@ class MonitorGateway:
             self._recording_results.close()
         if self._materializations is not None:
             self._materializations.close()
+        if self._research is not None:
+            self._research.close()
 
 
 def create_server(
@@ -861,6 +879,45 @@ def create_server(
                 status, response = 503, {"error": "Recording storage is unavailable."}
             self.respond(status, json.dumps(response, allow_nan=False).encode(), "application/json")
 
+        def research_response(self, method: str) -> None:
+            """Apply the same session boundary to bounded research requests."""
+            from boxmot_platform.engine.monitoring.research import research_request
+            from boxmot_platform.research.store import ResearchConflict
+
+            payload = None
+            try:
+                if method == "POST":
+                    if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                        raise ValueError("Send one bounded Content-Length without chunked transfer encoding.")
+                    length = int(self.headers.get("Content-Length", "0"))
+                    content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip()
+                    maximum = gateway._research_config.max_ground_truth_bytes + 1024 * 1024
+                    if content_type != "application/json" or not 1 <= length <= maximum:
+                        raise ValueError("Research request exceeds the JSON size limit or is not application/json.")
+                    self.connection.settimeout(30)
+                    raw = self.rfile.read(length)
+                    if len(raw) != length:
+                        raise ValueError("Incomplete research request.")
+                    try:
+                        payload = json.loads(raw)
+                    except (ValueError, UnicodeError, RecursionError):
+                        raise ValueError("Invalid research JSON.") from None
+                    if not isinstance(payload, dict):
+                        raise ValueError("Research metadata must be a JSON object.")
+                response = research_request(gateway._research, gateway._registry, method, self.path, payload)
+                status = 200
+            except KeyError:
+                status, response = 404, {"error": "Research or the selected resource is unavailable."}
+            except ResearchConflict as exc:
+                status, response = 409, {"error": str(exc)}
+            except ConfigurationError:
+                status, response = 503, {"error": "Research storage is unavailable. Check the research worker."}
+            except ValueError as exc:
+                status, response = 400, {"error": str(exc)}
+            except Exception:
+                status, response = 503, {"error": "Research storage is unavailable. Check the research worker."}
+            self.respond(status, json.dumps(response, allow_nan=False).encode(), "application/json")
+
         def do_POST(self) -> None:
             """Accept writes through the management and media APIs."""
             path = urlsplit(self.path).path
@@ -878,6 +935,8 @@ def create_server(
                 ("/api/recordings/", "/api/materializations/")
             ):
                 self.recording_response("POST")
+            elif path.startswith("/api/research/"):
+                self.research_response("POST")
             elif re.fullmatch(r"/api/cameras/[a-z0-9-]+/whep", path):
                 self.media_response("POST")
             elif path.startswith("/api/calibration/"):
@@ -964,6 +1023,9 @@ def create_server(
                 self.auth_redirect(location, headers)
                 return
             if path.startswith("/api/") and not self.authorized("GET"):
+                return
+            if path.startswith("/api/research/"):
+                self.research_response("GET")
                 return
             if path in {"/api/recordings", "/api/materializations"} or path.startswith(
                 ("/api/recordings/", "/api/materializations/")

@@ -32,7 +32,9 @@ def test_platform_root_help_keeps_command_imports_lazy(monkeypatch: pytest.Monke
     assert "eval" not in cli.platform.list_commands(click.Context(cli.platform))
 
 
-@pytest.mark.parametrize("name", ("cameras", "associate", "monitor", "stream", "stream-db", "stream-outputs"))
+@pytest.mark.parametrize(
+    "name", ("cameras", "associate", "monitor", "research", "stream", "stream-db", "stream-outputs"),
+)
 def test_platform_command_help(name: str) -> None:
     result = CliRunner().invoke(cli.platform, [name, "--help"])
     assert result.exit_code == 0, result.output

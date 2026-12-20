@@ -1206,6 +1206,222 @@
         "tolerations",
         "affinity"
       ]
+    },
+    "research": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/image"
+            },
+            {
+              "const": ""
+            }
+          ]
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "device": {
+              "type": "string",
+              "pattern": "^(cpu|[0-9]{1,2})$"
+            },
+            "inference_threads": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "allowed_experiments": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
+              }
+            },
+            "max_datasets": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024
+            },
+            "max_jobs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            },
+            "max_sequences": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024
+            },
+            "max_frames": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "max_ground_truth_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 134217728
+            },
+            "max_pending_jobs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 256
+            },
+            "max_trials": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "job_timeout_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 604800
+            },
+            "heartbeat_timeout_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "max_artifact_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1099511627776
+            }
+          },
+          "required": [
+            "device",
+            "inference_threads",
+            "allowed_experiments",
+            "max_datasets",
+            "max_jobs",
+            "max_sequences",
+            "max_frames",
+            "max_ground_truth_bytes",
+            "max_pending_jobs",
+            "max_trials",
+            "job_timeout_seconds",
+            "heartbeat_timeout_seconds",
+            "max_artifact_bytes"
+          ]
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "nodeSelector": {
+          "$ref": "#/definitions/stringMap"
+        },
+        "tolerations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "affinity": {
+          "type": "object"
+        },
+        "mlflow": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "trackingUri": {
+              "type": "string",
+              "maxLength": 2048,
+              "pattern": "^$|^https?://(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:]+\\])(?::[1-9][0-9]{0,4})?(?:/[^\\s?#]*)?$"
+            },
+            "publicUrl": {
+              "type": "string",
+              "maxLength": 2048,
+              "pattern": "^$|^https?://(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:]+\\])(?::[1-9][0-9]{0,4})?(?:/[^\\s?#]*)?$"
+            },
+            "experimentName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+            },
+            "tokenSecret": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/resourceName"
+                    },
+                    {
+                      "const": ""
+                    }
+                  ]
+                },
+                "key": {
+                  "$ref": "#/definitions/secretKey"
+                }
+              },
+              "required": [
+                "name",
+                "key"
+              ]
+            },
+            "timeoutSeconds": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 60
+            },
+            "server": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "image": {
+                  "$ref": "#/definitions/image"
+                },
+                "resources": {
+                  "$ref": "#/definitions/resources"
+                },
+                "persistence": {
+                  "$ref": "#/definitions/persistence"
+                }
+              },
+              "required": [
+                "enabled",
+                "image",
+                "resources",
+                "persistence"
+              ]
+            }
+          },
+          "required": [
+            "trackingUri",
+            "publicUrl",
+            "experimentName",
+            "tokenSecret",
+            "timeoutSeconds",
+            "server"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "image",
+        "config",
+        "resources",
+        "nodeSelector",
+        "tolerations",
+        "affinity",
+        "mlflow"
+      ]
     }
   },
   "required": [
