@@ -1,5 +1,7 @@
 """Rendered stream settings must pass the worker's authored config boundary."""
 
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -959,8 +961,10 @@ def test_association_chart_keeps_publishers_independent_of_preview_and_scopes_se
         "boxmot-platform",
         "associate",
         "--config",
-        "/etc/platform/boxmot_platform/association.yaml",
+        "/etc/boxmot/association.yaml",
     ]
+    config_mount = next(mount for mount in container["volumeMounts"] if mount["name"] == "config")
+    assert Path(container["command"][-1]).parent.as_posix() == config_mount["mountPath"]
     assert container["env"] == [
         {
             "name": "BOXMOT_ATTRIBUTES_DATABASE_URL",

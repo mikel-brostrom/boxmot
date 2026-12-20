@@ -136,7 +136,16 @@ adds manual floor mapping, imported lens parameters, validation and version acti
 independently for each group of fixed cameras.
 Enable [cross-camera association](../docs/integrations/kubernetes.md#cross-camera-association)
 to link camera-local person tracks through calibrated floor positions and a separate
-PostgreSQL-backed worker.
+PostgreSQL-backed worker. Each global identity carries a shared floor-plane Kalman
+state for position and velocity, including uncertainty, to support bounded handoffs
+between views. Camera-local bounding-box filters remain independent; an optional
+projection helper translates world motion and covariance into target-camera pixels
+without injecting state into those local trackers. Ambiguous matches remain unresolved.
+Confirmed links in **Live view** share a global `G…` label and color across
+cameras; `L…` labels identify camera-local tracks without a confirmed link.
+[Synchronized video replay](../docs/integrations/kubernetes.md#testing-with-synchronized-video-replay)
+can exercise this with EPFL Terrace views; use the correct Tsai rectification and
+measure feed timing before interpreting identity continuity.
 Enable [incident rules and analytics](../docs/integrations/kubernetes.md#incident-rules-and-analytics)
 and use **Rules** to create rules or reuse another camera's settings, with a
 separate drawing and independent edits for each camera. Region

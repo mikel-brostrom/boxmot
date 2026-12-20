@@ -445,3 +445,51 @@ def read_track_assignments(
         ),
     ).fetchall()
     return {row["track_id"]: row for row in rows}
+
+
+def read_live_track_assignments(
+    db: Any,
+    camera_id: str,
+    session_id: str,
+    generation: int,
+    *,
+    cameras: list[str] | None = None,
+) -> dict[int, dict[str, Any]]:
+    """Read fresh active-epoch identities with an explicit one-second live lead.
+
+    Live metadata arrives ahead of the default 0.3 s association reorder delay,
+    0.2 s worker poll and 0.2 s publication interval. A one-second source-time
+    lead covers that pipeline without extending historical evidence intervals.
+    Both worker heartbeat and assignment age must remain within two seconds;
+    callers must enforce the returned absolute expiry while caching results.
+    """
+    rows = db.execute(
+        """SELECT DISTINCT ON(a.track_id) a.*,
+        a.last_timestamp_s+1.0 AS live_valid_until_timestamp_s,
+        LEAST(a.last_seen+2.0,extract(epoch FROM service.heartbeat)+2.0) AS _live_expires_at
+        FROM boxmot_attributes.association_assignments a
+        JOIN boxmot_attributes.calibration_groups g ON g.id=a.group_id
+        JOIN boxmot_attributes.calibration_versions v ON v.id=g.active_version
+        JOIN boxmot_attributes.association_service service ON service.id=1
+        WHERE a.camera_id=%s AND a.session_id=%s AND a.generation=%s
+          AND g.mode='overlapping' AND a.calibration_version=g.active_version
+          AND a.calibration_epoch=COALESCE((SELECT max(h.id)
+            FROM boxmot_attributes.calibration_history h WHERE h.group_id=g.id),0)
+          AND v.status='valid' AND v.report->>'accepted'='true'
+          AND service.status='running'
+          AND service.heartbeat BETWEEN clock_timestamp()-interval '2 seconds' AND clock_timestamp()
+          AND a.last_seen BETWEEN extract(epoch FROM clock_timestamp())-2.0
+            AND extract(epoch FROM clock_timestamp())+0.25
+          AND (%s::jsonb IS NULL OR g.camera_ids <@ %s::jsonb)
+          AND NOT EXISTS(SELECT 1 FROM boxmot_attributes.calibration_groups other
+            WHERE other.id<>g.id AND other.active_version IS NOT NULL AND other.camera_ids ? a.camera_id)
+        ORDER BY a.track_id,a.last_seen DESC LIMIT 256""",
+        (
+            camera_id,
+            session_id,
+            generation,
+            _json(cameras) if cameras is not None else None,
+            _json(cameras) if cameras is not None else None,
+        ),
+    ).fetchall()
+    return {row["track_id"]: {**row, "_live_expires_at": float(row["_live_expires_at"])} for row in rows}

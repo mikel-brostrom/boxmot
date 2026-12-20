@@ -246,6 +246,77 @@ def project_ground_points(
     return result
 
 
+def project_world_motion(
+    camera: dict[str, Any],
+    report: dict[str, Any],
+    mean: list[float],
+    covariance: list[list[float]],
+    *,
+    width: int,
+    height: int,
+) -> dict[str, list[Any]] | None:
+    """Project floor position/velocity and uncertainty into one camera image.
+
+    The input state is ``[x_m, y_m, vx_m_s, vy_m_s]``. Output position is the
+    ground contact point in original, distorted pixels, and output velocity is
+    pixels per second. The full state Jacobian includes the position dependence
+    of image velocity under perspective; copying an image-space velocity or
+    rotating only its covariance would be incorrect. This does not predict a
+    person's height or initialize a camera-local bounding-box tracker.
+    """
+    dimensions(width, height)
+    if (width, height) != (camera["capture"]["width"], camera["capture"]["height"]):
+        raise ValueError("Observation dimensions do not match the calibration capture.")
+    if not report.get("accepted") or report.get("camera_id") != camera.get("camera_id"):
+        raise ValueError("Motion projection requires an accepted report for this camera.")
+    state = _array(mean, (4,), "World motion mean")
+    uncertainty = _array(covariance, (4, 4), "World motion covariance")
+    if not np.allclose(uncertainty, uncertainty.T, atol=1e-10) or np.linalg.eigvalsh(uncertainty)[0] < -1e-10:
+        raise ValueError("World motion covariance must be symmetric and positive semidefinite.")
+    try:
+        mapping = np.linalg.inv(_array(report["image_to_ground"], (3, 3), "Image-to-ground mapping"))
+    except np.linalg.LinAlgError:
+        raise ValueError("Image-to-ground mapping must be invertible.") from None
+
+    def project(position: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Compose the inverse homography derivative with original-pixel lens distortion."""
+        undistorted = _project(position[None], mapping)[0]
+        denominator = mapping[2, :2] @ position + mapping[2, 2]
+        derivative = (mapping[:2, :2] - undistorted[:, None] * mapping[2, :2]) / denominator
+        lens = camera.get("lens")
+        if lens is None:
+            return undistorted, derivative
+        # A small central difference handles every accepted OpenCV pinhole
+        # distortion model, including rational, thin-prism and tilted sensors.
+        offsets = np.array([[0.01, 0], [-0.01, 0], [0, 0.01], [0, -0.01]])
+        distorted = _distort(undistorted[None] + offsets, lens)
+        lens_derivative = np.column_stack(((distorted[0] - distorted[1]) / 0.02, (distorted[2] - distorted[3]) / 0.02))
+        return _distort(undistorted[None], lens)[0], lens_derivative @ derivative
+
+    pixels, position_jacobian = project(state[:2])
+    if not np.isfinite(pixels).all() or not np.isfinite(position_jacobian).all():
+        raise ValueError("Calibration produces unstable motion coordinates.")
+    if not (
+        0 <= pixels[0] < width
+        and 0 <= pixels[1] < height
+        and cv2.pointPolygonTest(np.asarray(camera["region"], dtype=np.float32), tuple(pixels), False) >= 0
+    ):
+        return None
+    jacobian = np.zeros((4, 4))
+    jacobian[:2, :2] = jacobian[2:, 2:] = position_jacobian
+    for axis in range(2):
+        offset = np.zeros(2)
+        offset[axis] = 0.001
+        _, positive = project(state[:2] + offset)
+        _, negative = project(state[:2] - offset)
+        jacobian[2:, axis] = (positive - negative) @ state[2:] / 0.002
+    pixel_state = np.concatenate((pixels, position_jacobian @ state[2:]))
+    pixel_covariance = jacobian @ uncertainty @ jacobian.T
+    if not np.isfinite(pixel_state).all() or not np.isfinite(pixel_covariance).all():
+        raise ValueError("Calibration produces unstable motion uncertainty.")
+    return {"mean": pixel_state.tolist(), "covariance": pixel_covariance.tolist(), "jacobian": jacobian.tolist()}
+
+
 def _region_samples(region: np.ndarray) -> np.ndarray:
     """Sample curved lens-domain boundaries and a bounded grid inside the ROI."""
     edges = [a + t * (b - a) for a, b in zip(region, np.roll(region, -1, axis=0)) for t in np.linspace(0, 1, 33)]

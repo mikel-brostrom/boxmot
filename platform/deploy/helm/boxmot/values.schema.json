@@ -915,6 +915,36 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 10000
+                },
+                "max_handoff_s": {
+                  "type": "number",
+                  "minimum": 0.001,
+                  "maximum": 3600
+                },
+                "position_noise_m": {
+                  "type": "number",
+                  "minimum": 0.001,
+                  "maximum": 3600
+                },
+                "acceleration_noise_m_s2": {
+                  "type": "number",
+                  "minimum": 0.001,
+                  "maximum": 3600
+                },
+                "max_position_std_m": {
+                  "type": "number",
+                  "minimum": 0.001,
+                  "maximum": 3600
+                },
+                "mahalanobis_limit": {
+                  "type": "number",
+                  "minimum": 0.001,
+                  "maximum": 3600
+                },
+                "handoff_min_speed_m_s": {
+                  "type": "number",
+                  "minimum": 0.001,
+                  "maximum": 3600
                 }
               }
             }

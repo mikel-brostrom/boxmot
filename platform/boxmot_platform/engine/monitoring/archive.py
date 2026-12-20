@@ -117,6 +117,15 @@ class EvidenceReader:
         with self.connection() as db:
             return read_association_status(db, cameras)
 
+    def live_assignments(self, camera_id: str, session_id: str, generation: int) -> dict[int, dict[str, Any]]:
+        """Read current identities separately from immutable historical intervals."""
+        from boxmot_platform.engine.association.store import read_live_track_assignments
+
+        if self.cameras is not None and camera_id not in self.cameras:
+            return {}
+        with self.connection() as db:
+            return read_live_track_assignments(db, camera_id, session_id, generation, cameras=self.cameras)
+
     def camera_groups(self, cameras: list[str]) -> dict[str, Any]:
         """List scoped group metadata without a live worker.
 

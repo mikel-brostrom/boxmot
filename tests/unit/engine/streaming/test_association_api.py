@@ -107,3 +107,77 @@ def test_frames_and_history_hide_groups_outside_monitor_scope(identity_db):
         assert all(item["association"] is None for item in history["observations"])
     finally:
         reader.close()
+
+
+@pytest.fixture
+def live_identity(identity_db, attribute_database):
+    """Activate the fixture's calibration and publish a fresh worker heartbeat."""
+    reader, cameras, identity, _ = identity_db
+    db = attribute_database
+    record = db.execute(
+        "SELECT group_id,calibration_version FROM boxmot_attributes.association_assignments WHERE camera_id=%s",
+        (cameras[0],),
+    ).fetchone()
+    group, version = record["group_id"], record["calibration_version"]
+    db.execute("UPDATE boxmot_attributes.calibration_groups SET active_version=%s WHERE id=%s", (version, group))
+    db.execute("UPDATE boxmot_attributes.calibration_versions SET report='{\"accepted\":true}' WHERE id=%s", (version,))
+    epoch = db.execute(
+        "INSERT INTO boxmot_attributes.calibration_history(group_id,version_id,action) "
+        "VALUES(%s,%s,'activate') RETURNING id",
+        (group, version),
+    ).fetchone()["id"]
+    db.execute(
+        "UPDATE boxmot_attributes.association_assignments SET calibration_epoch=%s WHERE group_id=%s", (epoch, group)
+    )
+    db.execute(
+        """INSERT INTO boxmot_attributes.association_service(id,owner_id,status) VALUES(1,%s,'running')
+        ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id,status='running',heartbeat=clock_timestamp()""",
+        (identity,),
+    )
+    try:
+        yield reader, cameras, identity, group, version
+    finally:
+        db.execute("DELETE FROM boxmot_attributes.association_service WHERE owner_id=%s", (identity,))
+
+
+def test_live_assignment_has_bounded_lead_without_changing_historical_frames(live_identity):
+    reader, cameras, identity, _, _ = live_identity
+    rows = reader.live_assignments(cameras[0], cameras[0] + "-s", 1)
+    assert rows[42]["global_id"] == identity
+    assert rows[42]["last_timestamp_s"] == 20
+    assert rows[42]["live_valid_until_timestamp_s"] == 21
+    assert rows[42]["_live_expires_at"] <= time.time() + 2.0
+    later = reader.read(cameras[0], f"/viewer/frame?id={cameras[0]}-15")
+    assert "live_valid_until_timestamp_s" not in later["frame"]["tracks"][0]["association"]
+    assert reader.live_assignments(cameras[0], "different-session", 1) == {}
+    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 2) == {}
+    reader.cameras = cameras[:1]
+    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 1) == {}
+
+
+@pytest.mark.parametrize(
+    "change", ["stale_assignment", "future_assignment", "stale_worker", "worker_stopped", "inactive", "epoch"]
+)
+def test_live_assignment_excludes_stale_workers_and_inactive_epochs(live_identity, attribute_database, change):
+    reader, cameras, identity, group, version = live_identity
+    db = attribute_database
+    if change in {"stale_assignment", "future_assignment"}:
+        db.execute(
+            "UPDATE boxmot_attributes.association_assignments SET last_seen=%s WHERE group_id=%s",
+            (time.time() + (1 if change == "future_assignment" else -3), group),
+        )
+    elif change == "stale_worker":
+        db.execute("UPDATE boxmot_attributes.association_service SET heartbeat=clock_timestamp()-interval '3 seconds'")
+    elif change == "worker_stopped":
+        db.execute("UPDATE boxmot_attributes.association_service SET status='standby'")
+    elif change == "inactive":
+        db.execute("UPDATE boxmot_attributes.calibration_groups SET active_version=NULL WHERE id=%s", (group,))
+    else:
+        db.execute(
+            "INSERT INTO boxmot_attributes.calibration_history(group_id,version_id,action) VALUES(%s,%s,'activate')",
+            (group, version),
+        )
+    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 1) == {}
+    # Historical evidence remains available after deactivation or epoch change.
+    later = reader.read(cameras[0], f"/viewer/frame?id={cameras[0]}-15")
+    assert later["frame"]["tracks"][0]["association"]["global_id"] == identity

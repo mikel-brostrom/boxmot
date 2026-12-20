@@ -5,9 +5,11 @@ from __future__ import annotations
 import copy
 import json
 
+import numpy as np
 import pytest
-from boxmot_platform.association.engine import AssociationEngine
-from boxmot_platform.calibration.geometry import project_ground_point
+from boxmot_platform.association.engine import DEFAULTS, AssociationEngine
+from boxmot_platform.calibration.geometry import project_ground_point, project_world_motion
+from boxmot_platform.engine.config.association import AssociationConfig
 
 
 def calibration(*, version: str = "v1", epoch: int = 1) -> dict:
@@ -341,9 +343,149 @@ def test_batch_projection_preserves_valid_peers_when_one_box_is_bad_or_outside()
         {"max_tracks": 0},
         {"max_distance_m": float("nan")},
         {"local_ttl_s": 0.5},
+        {"max_handoff_s": 0},
+        {"position_noise_m": 2},
+        {"acceleration_noise_m_s2": float("inf")},
+        {"max_position_std_m": 0.01},
+        {"handoff_min_speed_m_s": 4},
+        {"mahalanobis_limit": True},
         {"unknown": 1},
     ],
 )
 def test_invalid_config_rejected(config):
     with pytest.raises(ValueError):
         AssociationEngine(config)
+
+
+def test_moving_handoff_keeps_shared_world_kf_when_destination_image_direction_reverses():
+    engine = AssociationEngine()
+    scene = calibration()
+    # Camera b looks from the opposite side: world +x is image -x at twice
+    # camera a's scale. Reusing the source image velocity would point backwards.
+    scene["report"]["cameras"][1]["image_to_ground"] = [[-0.005, 0, 5], [0, 0.01, 0], [0, 0, 1]]
+    state, anchors, _ = engine.process({}, [frame("a", i, tracks=[track(x=1 + 0.12 * i)]) for i in range(11)], scene)
+    identity = anchors[0]["global_id"]
+    source_motion = copy.deepcopy(state["world_motion"][identity])
+    emitted = []
+    for i, time in enumerate((2.6, 2.8, 3.0, 3.2, 3.4)):
+        world_x = 1 + 0.6 * time
+        destination_x = (5 - world_x) * 2
+        state, updates, _ = engine.process(
+            state,
+            [frame("a", 20 + i, time=time, tracks=[]), frame("b", i, time=time, tracks=[track(40, destination_x)])],
+            scene,
+        )
+        emitted.extend(updates)
+        if i < 3:
+            assert updates == []
+    assert {item["global_id"] for item in emitted} == {identity}
+    motion = state["world_motion"][identity]
+    assert motion["observations"] > source_motion["observations"]
+    assert motion["first_observed_at"] == source_motion["first_observed_at"]
+    assert motion["mean"] == pytest.approx([3.04, 5, 0.6, 0], abs=0.04)
+    projected = project_world_motion(
+        scene["document"]["cameras"][1],
+        scene["report"]["cameras"][1],
+        motion["mean"],
+        motion["covariance"],
+        width=1000,
+        height=1000,
+    )
+    assert projected["mean"][2] == pytest.approx(-120, abs=5)
+
+
+def test_stationary_stale_source_cannot_confirm_from_repeated_target_frames():
+    engine = AssociationEngine()
+    state, anchors = seed(engine)
+    original = anchors[0]["global_id"]
+    emitted = []
+    for i in range(6, 17):
+        state, updates, _ = engine.process(state, [frame("b", i)], calibration())
+        emitted.extend(updates)
+    assert all(item["global_id"] != original for item in emitted)
+
+
+def test_moving_handoff_is_bounded_by_prediction_horizon():
+    engine = AssociationEngine({"max_handoff_s": 0.6})
+    state, anchors, _ = engine.process(
+        {}, [frame("a", i, tracks=[track(x=1 + 0.12 * i)]) for i in range(11)], calibration()
+    )
+    updates = []
+    for i in range(20, 27):
+        state, emitted, _ = engine.process(state, [frame("b", i, tracks=[track(x=1 + 0.12 * i)])], calibration())
+        updates.extend(emitted)
+    assert updates
+    assert all(item["global_id"] != anchors[0]["global_id"] for item in updates)
+
+
+def test_reordered_confirmed_camera_does_not_move_world_filter_backwards():
+    engine = AssociationEngine()
+    state = {}
+    for i in range(10):
+        state, _, _ = engine.process(state, [frame("a", i), frame("b", i)], calibration())
+    state, _, _ = engine.process(state, [frame("a", 10, time=2)], calibration())
+    motion = copy.deepcopy(state["world_motion"])
+    state, assignments, metrics = engine.process(state, [frame("b", 10, time=1.9)], calibration())
+    assert metrics["reordered_world_observations"] == 1
+    assert state["world_motion"] == motion
+    assert assignments[0]["camera_id"] == "b"
+
+
+def test_pruning_bounds_global_motion_state_and_covariance_is_finite():
+    engine = AssociationEngine({"local_ttl_s": 2})
+    state, _ = seed(engine)
+    assert len(state["world_motion"]) == 1
+    covariance = np.asarray(next(iter(state["world_motion"].values()))["covariance"])
+    assert np.linalg.eigvalsh(covariance).min() > 0
+    state, _, _ = engine.process(state, [frame("a", 20, tracks=[])], calibration())
+    assert state["world_motion"] == {}
+
+
+def test_worker_and_engine_share_motion_defaults_and_validation():
+    assert AssociationConfig().algorithm == DEFAULTS
+    for settings in ({"position_noise_m": 2}, {"handoff_min_speed_m_s": 4}):
+        with pytest.raises(ValueError):
+            AssociationConfig(algorithm=settings)
+
+
+def test_ambiguous_moving_handoff_does_not_confirm_or_invent_identity():
+    engine = AssociationEngine()
+    state, _, _ = engine.process(
+        {},
+        [frame("a", i, tracks=[track(1, 1 + 0.12 * i), track(2, 1.4 + 0.12 * i)]) for i in range(11)],
+        calibration(),
+    )
+    for i, time in enumerate((2.2, 2.4, 2.6, 2.8, 3.0)):
+        state, updates, metrics = engine.process(
+            state, [frame("b", i, time=time, tracks=[track(40, 1.2 + 0.6 * time)])], calibration()
+        )
+        assert updates == []
+        assert metrics["ambiguous_tracks"] == 1
+
+
+def test_lower_publication_rate_still_fits_world_velocity_from_measurements():
+    engine = AssociationEngine()
+    state, assignments, _ = engine.process(
+        {}, [frame("a", i, time=i, tracks=[track(x=1 + 0.6 * i)]) for i in range(6)], calibration()
+    )
+    motion = state["world_motion"][assignments[0]["global_id"]]
+    assert motion["mean"] == pytest.approx([4, 5, 0.6, 0], abs=0.03)
+    assert motion["first_observed_at"] == 1000
+
+
+def test_handoff_requires_target_velocity_confidence_and_initial_clock_uncertainty():
+    engine = AssociationEngine()
+    state, _, _ = engine.process({}, [frame("a", i, tracks=[track(x=1 + 0.12 * i)]) for i in range(11)], calibration())
+    for i, time in enumerate((2.2, 2.4, 2.6)):
+        state, updates, _ = engine.process(
+            state,
+            [frame("b", i, time=time, tracks=[track(40, 1 + 0.6 * time)], timing_uncertainty_s=0.25)],
+            calibration(),
+        )
+        target = next(local for local in state["locals"].values() if local["camera_id"] == "b")
+        covariance = np.asarray(target["motion"]["covariance"])
+        assert updates == []
+        assert target["candidate_count"] <= 1
+        if i == 0:
+            assert covariance[0, 0] == pytest.approx(0.15**2 + (3 * 0.25) ** 2)
+        assert np.linalg.eigvalsh(covariance[2:, 2:])[-1] > 3**2 / 4

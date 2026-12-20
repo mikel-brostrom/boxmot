@@ -63,6 +63,8 @@ export type AssociationAssignment = Identity & {
   first_timestamp_s: number;
   last_timestamp_s: number;
   confirmed_timestamp_s: number;
+  // Live-only bound for a recent durable assignment; retained intervals stay exact.
+  live_valid_until_timestamp_s?: number;
 };
 export type AssociationSighting = AssociationAssignment & {
   frame_id: string | null;

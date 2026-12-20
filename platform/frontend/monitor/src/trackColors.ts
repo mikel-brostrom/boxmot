@@ -28,3 +28,12 @@ export function trackColor(trackId: number): string {
     )
     .join("")}`;
 }
+
+/** Global UUIDs share a color across camera-local IDs, sessions and tile order. */
+export function globalTrackColor(globalId: string): string {
+  let value = 2166136261;
+  for (const character of globalId) {
+    value = Math.imul(value ^ character.charCodeAt(0), 16777619) >>> 0;
+  }
+  return trackColor(value);
+}

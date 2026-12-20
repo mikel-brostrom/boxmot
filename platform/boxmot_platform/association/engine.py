@@ -16,6 +16,12 @@ from typing import Any
 
 import numpy as np
 
+from boxmot_platform.association.motion import (
+    initialize_motion,
+    innovation_distance,
+    predict_motion,
+    update_motion,
+)
 from boxmot_platform.calibration.geometry import project_ground_points
 
 DEFAULTS: dict[str, float | int] = {
@@ -29,6 +35,12 @@ DEFAULTS: dict[str, float | int] = {
     "max_cosine_distance": 0.3,
     "local_ttl_s": 10.0,
     "max_tracks": 2000,
+    "max_handoff_s": 2.0,
+    "position_noise_m": 0.15,
+    "acceleration_noise_m_s2": 1.0,
+    "max_position_std_m": 1.0,
+    "mahalanobis_limit": 9.21,
+    "handoff_min_speed_m_s": 0.2,
 }
 
 
@@ -83,6 +95,10 @@ class AssociationEngine:
             raise ValueError("max_tracks must be between 1 and 100000.")
         if self.config["max_cosine_distance"] > 2:
             raise ValueError("max_cosine_distance must not exceed 2.")
+        if self.config["max_position_std_m"] < self.config["position_noise_m"]:
+            raise ValueError("max_position_std_m must be at least position_noise_m.")
+        if self.config["handoff_min_speed_m_s"] > self.config["max_speed_m_s"]:
+            raise ValueError("handoff_min_speed_m_s must not exceed max_speed_m_s.")
         if self.config["local_ttl_s"] <= max(self.config["new_identity_delay_s"], self.config["max_time_skew_s"]):
             raise ValueError("local_ttl_s must exceed the identity delay and time skew.")
 
@@ -103,20 +119,21 @@ class AssociationEngine:
         epoch = calibration.get("epoch", version)
         metrics: Counter[str] = Counter()
         if (
-            state.get("format") != 1
+            state.get("format") != 2
             or state.get("group_id") != group
             or state.get("calibration_version") != version
             or state.get("calibration_epoch") != epoch
         ):
             metrics["state_resets"] += bool(state)
             result: dict[str, Any] = {
-                "format": 1,
+                "format": 2,
                 "group_id": group,
                 "calibration_version": version,
                 "calibration_epoch": epoch,
                 "watermark": 0.0,
                 "locals": {},
                 "streams": {},
+                "world_motion": {},
             }
         else:
             result = copy.deepcopy(state)
@@ -240,12 +257,14 @@ class AssociationEngine:
                 if local["global_id"] is None:
                     self._associate(result, local, metrics)
                 if local["global_id"] is not None:
+                    self._update_world_motion(result, local, metrics)
                     assignments[local_key] = self._assignment(result, local)
                     published_locals.setdefault((local["camera_id"], local["global_id"]), {})[local_key] = local
             metrics["frames"] += 1
         self._prune(result, metrics)
         metrics["active_locals"] = len(result["locals"])
         metrics["pending_locals"] = sum(local["global_id"] is None for local in result["locals"].values())
+        metrics["active_world_tracks"] = len(result["world_motion"])
         return result, list(assignments.values()), dict(metrics)
 
     @staticmethod
@@ -319,7 +338,7 @@ class AssociationEngine:
                 "last_seen": now,
                 "last_timestamp_s": frame["timestamp_s"],
                 "position": list(position),
-                "velocity": [0.0, 0.0],
+                "motion": self._initialize_motion(position, now, frame["timing_uncertainty_s"]),
                 "samples": 0,
                 "global_id": None,
                 "candidate_id": None,
@@ -338,12 +357,12 @@ class AssociationEngine:
             if math.hypot(dx, dy) > self.config["max_distance_m"] + self.config["max_speed_m_s"] * elapsed:
                 metrics["motion_rejected_tracks"] += 1
                 return None
-            vx, vy = dx / elapsed, dy / elapsed
-            speed = math.hypot(vx, vy)
-            if speed > self.config["max_speed_m_s"]:
-                scale = self.config["max_speed_m_s"] / speed
-                vx, vy = vx * scale, vy * scale
-            local["velocity"] = [0.5 * local["velocity"][0] + 0.5 * vx, 0.5 * local["velocity"][1] + 0.5 * vy]
+            prediction = self._predict_motion(local["motion"], now, measurement_available=True)
+            local["motion"] = (
+                self._correct_motion(local["motion"], prediction, position, now, frame["timing_uncertainty_s"])
+                if prediction is not None
+                else self._initialize_motion(position, now, frame["timing_uncertainty_s"])
+            )
         local.update(
             {
                 "last_seen": now,
@@ -376,7 +395,7 @@ class AssociationEngine:
 
     def _associate(self, state: dict[str, Any], local: dict[str, Any], metrics: Counter[str]) -> None:
         """Confirm a unique existing identity, or create a new identity after grace."""
-        candidates: dict[str, tuple[float, dict[str, Any]]] = {}
+        candidates: dict[str, tuple[float, dict[str, Any], bool]] = {}
         occupied = {
             other["global_id"]
             for other in state["locals"].values()
@@ -389,7 +408,14 @@ class AssociationEngine:
             if global_id is None or global_id in occupied or other["camera_id"] == local["camera_id"]:
                 continue
             elapsed = local["last_seen"] - other["last_seen"]
-            if abs(elapsed) > self.config["max_time_skew_s"]:
+            if elapsed < 0 or elapsed > self.config["max_handoff_s"]:
+                continue
+            motion = state["world_motion"].get(global_id)
+            if motion is None:
+                continue
+            prediction = self._predict_motion(motion, local["last_seen"])
+            if prediction is None:
+                metrics["uncertain_motion_candidates"] += 1
                 continue
             uncertainty = local["uncertainty"] + other["uncertainty"]
             dx = local["position"][0] - other["position"][0]
@@ -398,8 +424,16 @@ class AssociationEngine:
                 abs(elapsed) + uncertainty
             ):
                 continue
-            distance = math.hypot(dx - other["velocity"][0] * elapsed, dy - other["velocity"][1] * elapsed)
+            distance, mahalanobis = innovation_distance(
+                prediction, local["position"], position_noise_m=self._measurement_noise(uncertainty)
+            )
             if distance > self.config["max_distance_m"] + self.config["max_speed_m_s"] * uncertainty:
+                continue
+            if mahalanobis > self.config["mahalanobis_limit"]:
+                metrics["motion_rejected_candidates"] += 1
+                continue
+            handoff = self._supports_handoff(motion, local)
+            if elapsed > self.config["max_time_skew_s"] and not handoff:
                 continue
             if local.get("embedding") is not None and other.get("embedding") is not None:
                 if local["embedding_model"] != other["embedding_model"] or len(local["embedding"]) != len(
@@ -413,13 +447,13 @@ class AssociationEngine:
                     continue
             previous = candidates.get(global_id)
             if previous is None or distance < previous[0]:
-                candidates[global_id] = (distance, other)
+                candidates[global_id] = (distance, other, handoff)
         ordered = sorted(candidates.items(), key=lambda item: (item[1][0], item[0]))
         ambiguous = len(ordered) > 1 and ordered[1][1][0] - ordered[0][1][0] < self.config["ambiguity_margin_m"]
         if ambiguous:
             metrics["ambiguous_tracks"] += 1
         if ordered and not ambiguous:
-            global_id, (_, reference) = ordered[0]
+            global_id, (_, reference, handoff) = ordered[0]
             reference_key = _key(
                 reference["camera_id"],
                 reference["session_id"],
@@ -436,15 +470,21 @@ class AssociationEngine:
                         "candidate_reference_time": None,
                     }
                 )
-            if reference_key != local["candidate_reference"] and (
+            fresh_reference = reference_key != local["candidate_reference"] and (
                 local["candidate_reference_time"] is None or reference["last_seen"] > local["candidate_reference_time"]
-            ):
+            )
+            if fresh_reference or handoff:
+                # This method runs once per accepted target observation. A
+                # stale source is sufficient only when independent target
+                # motion corroborates the global trajectory, never merely
+                # because another frame arrived near a stationary source.
                 local["candidate_count"] += 1
                 local["candidate_reference"] = reference_key
                 local["candidate_reference_time"] = reference["last_seen"]
             if local["candidate_count"] >= self.config["confirmation_observations"]:
                 self._confirm(local, global_id)
                 metrics["matched_tracks"] += 1
+                metrics["motion_handoffs"] += bool(handoff and not fresh_reference)
         else:
             local.update(
                 {
@@ -470,6 +510,110 @@ class AssociationEngine:
                 )
                 self._confirm(local, str(uuid.uuid5(uuid.NAMESPACE_URL, f"boxmot:association:{identity}")))
                 metrics["new_global_tracks"] += 1
+
+    def _initialize_motion(self, position: Any, observed_at: float, timing_uncertainty_s: float) -> dict[str, Any]:
+        """Use the same physical units and noise model for local and shared fits."""
+        return initialize_motion(
+            position,
+            observed_at,
+            position_noise_m=self._measurement_noise(timing_uncertainty_s),
+            max_speed_m_s=self.config["max_speed_m_s"],
+        )
+
+    def _predict_motion(
+        self, motion: dict[str, Any], observed_at: float, *, measurement_available: bool = False
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        """Bound extrapolation; allow a wide local prior when a measurement exists."""
+        uncertainty_limit = self.config["max_position_std_m"]
+        if measurement_available:
+            # At lower publication rates an initially unknown velocity yields
+            # a broad prior. The local observation can still fit it; the strict
+            # covariance bound applies when extrapolation proposes an identity.
+            uncertainty_limit = math.hypot(
+                uncertainty_limit, self.config["max_speed_m_s"] * self.config["max_handoff_s"]
+            )
+        return predict_motion(
+            motion,
+            observed_at,
+            acceleration_noise_m_s2=self.config["acceleration_noise_m_s2"],
+            max_horizon_s=self.config["max_handoff_s"],
+            max_position_std_m=uncertainty_limit,
+        )
+
+    def _measurement_noise(self, timing_uncertainty_s: float) -> float:
+        """Account for receipt-clock uncertainty as additional position noise."""
+        return math.hypot(self.config["position_noise_m"], self.config["max_speed_m_s"] * timing_uncertainty_s)
+
+    def _correct_motion(
+        self,
+        motion: dict[str, Any],
+        prediction: tuple[np.ndarray, np.ndarray],
+        position: Any,
+        observed_at: float,
+        timing_uncertainty_s: float,
+    ) -> dict[str, Any]:
+        """Apply one independent floor observation without image-box state."""
+        return update_motion(
+            motion,
+            prediction,
+            position,
+            observed_at,
+            position_noise_m=self._measurement_noise(timing_uncertainty_s),
+            max_speed_m_s=self.config["max_speed_m_s"],
+        )
+
+    def _supports_handoff(self, motion: dict[str, Any], local: dict[str, Any]) -> bool:
+        """Require independent, consistent movement before using a stale source."""
+        target = local["motion"]
+        if (
+            motion["observations"] < self.config["confirmation_observations"]
+            or target["observations"] < 2
+            or target["observed_at"] - target["first_observed_at"] < 0.1
+        ):
+            return False
+        source_velocity = np.asarray(motion["mean"][2:])
+        target_velocity = np.asarray(target["mean"][2:])
+        source_speed, target_speed = np.linalg.norm(source_velocity), np.linalg.norm(target_velocity)
+        return bool(
+            min(source_speed, target_speed) >= self.config["handoff_min_speed_m_s"]
+            and float(source_velocity @ target_velocity) >= 0.5 * source_speed * target_speed
+            and np.linalg.norm(source_velocity - target_velocity) <= max(0.5, self.config["max_speed_m_s"] / 2)
+            and all(
+                np.linalg.eigvalsh(np.asarray(fit["covariance"])[2:, 2:])[-1] <= self.config["max_speed_m_s"] ** 2 / 4
+                for fit in (motion, target)
+            )
+        )
+
+    def _update_world_motion(self, state: dict[str, Any], local: dict[str, Any], metrics: Counter[str]) -> None:
+        """Fuse confirmed views into one durable filter, retaining identity on gaps."""
+        identity = local["global_id"]
+        motion = state["world_motion"].get(identity)
+        if motion is None:
+            state["world_motion"][identity] = copy.deepcopy(local["motion"])
+            return
+        elapsed = local["last_seen"] - motion["observed_at"]
+        if elapsed < 0:
+            metrics["reordered_world_observations"] += 1
+            return
+        prediction = self._predict_motion(motion, local["last_seen"])
+        if prediction is None:
+            # The durable identity survives a long interruption, but a stale
+            # velocity must not masquerade as continuous measured motion.
+            state["world_motion"][identity] = copy.deepcopy(local["motion"])
+            metrics["world_motion_resets"] += 1
+            return
+        distance, mahalanobis = innovation_distance(
+            prediction, local["position"], position_noise_m=self._measurement_noise(local["uncertainty"])
+        )
+        if (
+            distance > self.config["max_distance_m"] + self.config["max_speed_m_s"] * local["uncertainty"]
+            or mahalanobis > self.config["mahalanobis_limit"]
+        ):
+            metrics["world_motion_rejected_observations"] += 1
+            return
+        state["world_motion"][identity] = self._correct_motion(
+            motion, prediction, local["position"], local["last_seen"], local["uncertainty"]
+        )
 
     @staticmethod
     def _confirm(local: dict[str, Any], global_id: str) -> None:
@@ -516,6 +660,8 @@ class AssociationEngine:
         cutoff = state["watermark"] - self.config["local_ttl_s"]
         state["locals"] = {key: value for key, value in state["locals"].items() if value["last_seen"] >= cutoff}
         metrics["expired_locals"] += before - len(state["locals"])
+        active_identities = {local["global_id"] for local in state["locals"].values() if local["global_id"] is not None}
+        state["world_motion"] = {key: value for key, value in state["world_motion"].items() if key in active_identities}
         streams = sorted(
             ((key, value) for key, value in state["streams"].items() if value["observed_at"] >= cutoff),
             key=lambda item: item[1]["observed_at"],

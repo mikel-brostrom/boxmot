@@ -59,6 +59,7 @@ import { recordingTime } from "./recordingPlayback";
 import { RecordingCanvas } from "./RecordingCanvas";
 import { retainFrame } from "./live";
 import { trackColor } from "./trackColors";
+import { cameraTrackPresentation } from "./trackIdentity";
 import { selectionGuides } from "./selectionGuides";
 import { useVideoRules, VideoRules } from "./VideoRules";
 import {
@@ -258,6 +259,7 @@ function CameraView({
   rulesAvailable,
   onToggleRules,
   editRules,
+  scope,
 }: {
   camera: Camera;
   frame: Frame | null;
@@ -287,6 +289,7 @@ function CameraView({
   rulesAvailable: boolean;
   onToggleRules: () => void;
   editRules: () => void;
+  scope: string;
 }) {
   const imageRef = useRef<HTMLDivElement>(null);
   const rules = useVideoRules(
@@ -313,6 +316,19 @@ function CameraView({
       ? Math.min(imageSize.width / frame.width, imageSize.height / frame.height)
       : 1;
   const recording = camera.source_type === "recording";
+  const presentations = new Map(
+    frame?.tracks.map((track) => [
+      track.track_id,
+      recording
+        ? {
+            label: String(track.track_id),
+            color: trackColor(track.track_id),
+            title: `Recording track ${track.track_id}`,
+            globalId: null,
+          }
+        : cameraTrackPresentation(frame, track, scope, requestedAt === null),
+    ]),
+  );
   const cameraName = camera.name || camera.id;
   const renderInWorker = recording && recordingWorker;
   const renderedTrajectories =
@@ -441,7 +457,9 @@ function CameraView({
               <g
                 className="track-selection-guides"
                 aria-hidden="true"
-                style={{ color: trackColor(selectedTrack.track_id) }}
+                style={{
+                  color: presentations.get(selectedTrack.track_id)?.color,
+                }}
               >
                 {selectionGuides(selectedTrack, frame).map((guide, index) => (
                   <line
@@ -462,7 +480,9 @@ function CameraView({
                   key={trajectory.trackId}
                   className="track-trajectory"
                   aria-label={`Trajectory for track ${trajectory.trackId}`}
-                  style={{ color: trackColor(trajectory.trackId) }}
+                  style={{
+                    color: presentations.get(trajectory.trackId)?.color,
+                  }}
                 >
                   <polyline
                     points={trajectory.points
@@ -479,6 +499,7 @@ function CameraView({
               ))}
             {frame.tracks.map((track) => {
               const active = track === selectedTrack;
+              const presentation = presentations.get(track.track_id)!;
               const points = polygon(track);
               const [a, b, c, d] = track.geometry;
               const boxWidth = Math.abs(
@@ -496,7 +517,7 @@ function CameraView({
                   ),
                 ) / imageScale;
               const padding = fontSize * 0.2;
-              const text = `${label(track)} · ${track.track_id}`;
+              const text = `${label(track)} · ${presentation.label}`;
               const x = Math.max(
                 padding,
                 Math.min(
@@ -517,7 +538,7 @@ function CameraView({
                   className={`track-box ${active ? "selected" : ""}`}
                   style={
                     {
-                      color: trackColor(track.track_id),
+                      color: presentation.color,
                       "--track-stroke-width": `${Math.max(2, frame.width / 450)}px`,
                     } as React.CSSProperties
                   }
@@ -525,6 +546,7 @@ function CameraView({
                   tabIndex={0}
                   aria-label={`Select ${label(track)} track ${track.track_id}`}
                   aria-pressed={Boolean(active)}
+                  data-global-id={presentation.globalId || undefined}
                   onClick={() => choose(frame, track)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -533,6 +555,7 @@ function CameraView({
                     }
                   }}
                 >
+                  <title>{presentation.title}</title>
                   <polygon
                     points={points.map((p) => p.join(",")).join(" ")}
                     strokeWidth={Math.max(2, frame.width / 450)}
@@ -1761,6 +1784,7 @@ function ObservationWorkspace({
                             <CameraView
                               {...feed}
                               camera={camera}
+                              scope={scope}
                               rulesAvailable={
                                 notificationStatus.enabled ||
                                 Boolean(notificationStatus.error)

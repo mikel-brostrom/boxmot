@@ -699,8 +699,17 @@ sessions do not identify the same object. Optional [cross-camera association](#c
 adds a separate global ID and links to retained camera-track sightings in the
 inspector; the selected local identity remains explicit.
 
-Tracking boxes and labels use a stable color per local track ID, matching the
-Python video renderer. Saved playback and alert evidence use the same colors.
+In **Live view**, confirmed cross-camera links show `G` followed by a short
+global ID and share one color across cameras. Tracks without a confirmed link
+show `L` followed by the camera-local ID. The inspector retains both identities;
+labels do not imply that one camera's box geometry was transferred to another.
+Links are checked against the exact camera, session, generation and observation
+time, so an old assignment does not label a new track. Fresh binary live packets
+can extend a confirmed assignment by at most one second while its calibration
+epoch and worker remain current; historical frames keep the strict saved interval.
+
+Local tracking boxes and labels use a stable color per local track ID, matching
+the Python video renderer. Saved playback and alert evidence keep local colors.
 Video labels scale with the box size and stay between 10 and 14 screen
 pixels when you resize or enlarge a camera, keeping small objects readable.
 Selection adds a thicker outline; keyboard focus also adds a dashed outline.
@@ -1484,8 +1493,9 @@ The **Cameras** workspace separates registration, groups and calibration.
 Independent tracking, attributes and retained evidence need no calibration.
 Groups can organize non-overlapping cameras and show **Calibration not required**.
 Select **Overlapping** only when preparing a group for the existing geometric
-cross-camera association workflow. Non-overlapping identity handoffs remain a
-separate capability; choosing a group does not implement them.
+cross-camera association workflow. Brief motion-supported handoffs within its
+calibrated floor are bounded; choosing a group does not enable unrestricted
+identity matching between disconnected areas.
 
 Registration is opt-in. Helm installs the dashboard, controller and an
 administrator-defined processing profile from `cameraDefaults`; PostgreSQL
@@ -1757,6 +1767,17 @@ identity mappings. Local IDs remain `(camera_id, session_id, generation, track_i
 a global ID can link simultaneous local tracks in different cameras. There is no
 pod-to-pod transfer of image-space Kalman state or JPEG frames.
 
+Each confirmed global identity also has a shared floor-plane Kalman state
+`[x, y, vx, vy]` in metres and metres per second, with a full 4×4 covariance.
+The association worker predicts this state to an observation's common time and
+corrects it with calibrated foot positions. State and uncertainty are persisted
+with the identity. Camera-local bounding-box filters continue independently:
+their pixel velocities, box sizes and covariance cannot be copied between views.
+For integrations, `boxmot_platform.calibration.geometry.project_world_motion`
+projects floor position, velocity and covariance through the target camera's
+homography and lens model. It returns a ground-contact pixel state inside that
+camera's valid region; it does not initialize its local bounding-box tracker.
+
 The worker discovers active groups automatically and remains idle when none is
 active. Each participating camera must belong to exactly one active group;
 ambiguous membership prevents association. Global identities are scoped to a
@@ -1768,10 +1789,15 @@ image dimensions and valid region. Observations outside that contract cannot
 produce a global assignment. Stairs, elevated objects, occluded feet and crowded
 crossings need additional validation before deployment.
 
-The association algorithm uses time, position and motion gates, repeated
-observations and an ambiguity margin. New identities wait for enough evidence;
+The association algorithm uses time, position and covariance-aware motion gates,
+repeated observations and an ambiguity margin. New identities wait for enough evidence;
 uncertain matches stay unresolved. It links a new or pending camera-local track
-to an existing global identity in the overlap. It does **not** merge two global
+to an existing global identity in the overlap. A brief gap can retain identity
+when the destination track independently confirms consistent movement and the
+prediction stays within time and uncertainty limits. By default, extrapolation
+stops after two seconds or when position standard deviation exceeds one metre;
+stationary proximity alone does not confirm a stale-source handoff. These bounds
+do not guarantee identity recovery after occlusion. The worker does **not** merge two global
 identities that were already published separately before their tracks entered
 the overlap. Those tracks can therefore remain separate even when later views
 overlap; this first implementation does not solve every cross-camera handoff.
@@ -1812,6 +1838,12 @@ association:
       max_time_skew_s: 0.5
       max_timing_uncertainty_s: 0.25
       confirmation_observations: 3
+      max_handoff_s: 2.0
+      position_noise_m: 0.15
+      acceleration_noise_m_s2: 1.0
+      max_position_std_m: 1.0
+      mahalanobis_limit: 9.21  # Squared Mahalanobis distance.
+      handoff_min_speed_m_s: 0.2
 cameras:
   camera-02:
     sourceSecret: {name: camera-02, key: url}
@@ -1841,6 +1873,9 @@ share association ownership and policy. The chart uses one replica and does not
 support an HPA for this service. Restart recovery uses persisted state. Calibration activation,
 rollback or invalidation starts a new association namespace; existing camera-local
 IDs are unchanged, and continuity between calibration versions is not asserted.
+Out-of-order observations cannot move the shared filter clock backwards. A
+reconnect or long observation gap can retain a published identity while expired
+motion is refitted; old velocity is not extrapolated indefinitely.
 
 Assignment retention has independent age, row-count and logical-byte budgets
 across the shared database. Queue row and byte limits apply per camera.
@@ -1855,6 +1890,30 @@ database environment variable is `BOXMOT_ATTRIBUTES_DATABASE_URL`; health and
 readiness endpoints listen on port 8080. Configure each local `boxmot-platform stream`
 file with its own `association: {enabled: true, ...}` block. Publication is
 independent of `preview.enabled`.
+
+### Testing with synchronized video replay
+
+[EPFL Terrace sequence 1](https://www.epfl.ch/labs/cvlab/data/data-pom-index-php/)
+provides overlapping, synchronized camera views, Tsai calibration and pedestrian
+ground truth. Two views can be published as network-camera feeds for **Live view**:
+decode matching frame indices, pace both from one 25 FPS clock, and publish each
+pair together. Keep a gap longer than the configured track lifetime between
+loops, or explicitly reset the source generation, so the end of one traversal
+does not join the beginning of another.
+
+Terrace's Tsai calibration uses 720×576 coordinates while these AVI videos are
+360×288. Scale image coordinates, convert its world millimetres to metres, and
+preserve the same world axes for both views. Tsai distortion coefficients are
+not OpenCV coefficients: rectify frames using the Tsai model before publication,
+then calibrate those rectified pixels with zero lens distortion. Ground-truth
+positions use 0.25 m cells. Landmarks generated from the published calibration
+can check conversion consistency, but cannot independently establish its accuracy.
+
+A common replay clock aligns source frames, not decoder receipt times. Measure
+the deployed feeds' delay and remaining uncertainty after decoding and transport;
+the association time settings above still apply. Use the same-frame ground-truth
+overlays to check geometry, then inspect global identities through crossings and
+handoffs to assess tracking behavior separately.
 
 ## Outputs and retention
 

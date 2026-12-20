@@ -174,6 +174,9 @@ class MonitorGateway:
                     self._registry.close()
                 raise
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="monitor-upstream")
+        from boxmot_platform.engine.monitoring.live_associations import LiveAssociations
+
+        self._live_associations = LiveAssociations(self._reader, self._pool)
         self._status_lock = threading.Lock()
         self._status_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._status_jobs: dict[str, Any] = {}
@@ -591,7 +594,8 @@ class MonitorGateway:
         policy = self._live_policies.get(camera, self._live_config)
         if not policy.enabled:
             raise KeyError("Live preview is disabled for this camera.")
-        return self._live_frames.read(camera, self.live_camera(camera), after, policy=policy)
+        packet = self._live_frames.read(camera, self.live_camera(camera), after, policy=policy)
+        return self._live_associations.enrich(camera, packet, cameras=list(self.cameras)) if packet else None
 
     def read(self, path: str) -> dict[str, Any]:
         """Expose camera status, synchronized snapshots and scoped observation search."""

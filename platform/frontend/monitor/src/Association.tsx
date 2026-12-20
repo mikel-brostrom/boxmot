@@ -8,6 +8,8 @@ import type {
   Identity,
 } from "./domain";
 import type { CameraGroup } from "./groups";
+import { globalTrackLabel } from "./trackIdentity";
+import { globalTrackColor } from "./trackColors";
 
 type ServiceStatus = {
   available: boolean;
@@ -110,7 +112,7 @@ export function AssociationStatus({
     <div
       className="association-status"
       aria-label="Cross-camera association status"
-      title="Global identities link confirmed camera tracks. Local tracking continues independently."
+      title="G labels and matching colors link confirmed tracks across cameras; L labels are local tracks. Shared motion follows the ground plane; each camera keeps its own bounding box."
     >
       <span className={`connection ${healthy ? "" : "warn"}`} />
       <span>
@@ -179,8 +181,12 @@ export function GlobalIdentity({
     <section className="global-identity" aria-label="Global identity">
       <div className="section-heading">
         <h3>Global identity</h3>
-        <code title={globalId} className="mono">
-          {globalId.slice(0, 12)}
+        <code
+          title={globalId}
+          className="mono"
+          style={{ color: globalTrackColor(globalId) }}
+        >
+          {globalTrackLabel(globalId)}
         </code>
       </div>
       <p className="muted">

@@ -17,9 +17,7 @@ test("retained global identities link camera-local tracks while association is o
     name: "Global identity",
     exact: true,
   });
-  await expect(
-    identity.getByText("fixture-glob", { exact: true }),
-  ).toBeVisible();
+  await expect(identity.getByText("Gfixture-", { exact: true })).toBeVisible();
   await expect(
     identity.getByRole("list", { name: "Linked camera tracks" }).locator("li"),
   ).toHaveCount(4);
@@ -44,9 +42,7 @@ test("retained global identities link camera-local tracks while association is o
   await expect(
     inspector.getByText("fixture-loading-bay", { exact: true }),
   ).toBeVisible();
-  await expect(
-    identity.getByText("fixture-glob", { exact: true }),
-  ).toBeVisible();
+  await expect(identity.getByText("Gfixture-", { exact: true })).toBeVisible();
   await identity
     .getByRole("button", { name: "View west-lane track 42" })
     .click();
@@ -78,9 +74,7 @@ test("a failed linked-identity request reports unavailable evidence and can reco
   await expect(
     identity.getByText("Linked camera tracks are unavailable."),
   ).toBeVisible();
-  await expect(
-    identity.getByText("fixture-glob", { exact: true }),
-  ).toBeVisible();
+  await expect(identity.getByText("Gfixture-", { exact: true })).toBeVisible();
   await page.unroute("**/api/association/identities/*");
   await expect(
     identity.getByRole("button", { name: "View loading-bay track 42" }),

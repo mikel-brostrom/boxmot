@@ -68,6 +68,12 @@ ALGORITHM_DEFAULTS: dict[str, int | float] = {
     "max_cosine_distance": 0.3,
     "local_ttl_s": 10.0,
     "max_tracks": 2000,
+    "max_handoff_s": 2.0,
+    "position_noise_m": 0.15,
+    "acceleration_noise_m_s2": 1.0,
+    "max_position_std_m": 1.0,
+    "mahalanobis_limit": 9.21,
+    "handoff_min_speed_m_s": 0.2,
 }
 
 
@@ -124,6 +130,10 @@ class AssociationConfig:
                 )
         if algorithm["local_ttl_s"] <= max(algorithm["new_identity_delay_s"], algorithm["max_time_skew_s"]):
             raise ConfigurationError("association.local_ttl_s must exceed new_identity_delay_s and max_time_skew_s.")
+        if algorithm["max_position_std_m"] < algorithm["position_noise_m"]:
+            raise ConfigurationError("association.max_position_std_m must be at least position_noise_m.")
+        if algorithm["handoff_min_speed_m_s"] > algorithm["max_speed_m_s"]:
+            raise ConfigurationError("association.handoff_min_speed_m_s must not exceed max_speed_m_s.")
         object.__setattr__(self, "algorithm", algorithm)
 
 

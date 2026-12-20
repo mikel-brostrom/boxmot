@@ -7,7 +7,7 @@ from copy import deepcopy
 import cv2
 import numpy as np
 import pytest
-from boxmot_platform.calibration.geometry import calibrate_camera, normalize_camera
+from boxmot_platform.calibration.geometry import calibrate_camera, normalize_camera, project_world_motion
 
 
 @pytest.fixture
@@ -140,3 +140,73 @@ def test_noninvertible_lens_domain_is_rejected(camera):
     }
     with pytest.raises(ValueError, match="lens distortion"):
         calibrate_camera(camera, {"max_error_m": 0.1, "max_error_px": 2})
+
+
+def test_world_motion_projection_rotates_scales_velocity_and_full_covariance(camera):
+    mapping = np.array([[0, -80, 500], [120, 0, 50], [0, 0, 1]], dtype=float)
+    report = {"camera_id": "a", "accepted": True, "image_to_ground": np.linalg.inv(mapping).tolist()}
+    covariance = np.array([[0.04, 0, 0.01, 0], [0, 0.09, 0, 0.02], [0.01, 0, 0.16, 0], [0, 0.02, 0, 0.25]])
+    result = project_world_motion(camera, report, [2, 2, 1, -0.5], covariance.tolist(), width=640, height=480)
+    assert result["mean"] == pytest.approx([340, 290, 40, 120])
+    jacobian = np.zeros((4, 4))
+    jacobian[:2, :2] = jacobian[2:, 2:] = mapping[:2, :2]
+    np.testing.assert_allclose(result["jacobian"], jacobian, atol=1e-8)
+    np.testing.assert_allclose(result["covariance"], jacobian @ covariance @ jacobian.T, atol=1e-8)
+
+
+def test_perspective_velocity_covariance_accounts_for_position_uncertainty(camera):
+    mapping = np.array([[100, 0, 30], [0, 100, 20], [0.1, 0.05, 1]], dtype=float)
+    report = {"camera_id": "a", "accepted": True, "image_to_ground": np.linalg.inv(mapping).tolist()}
+    mean = np.array([2, 2, 1, -0.5])
+    covariance = np.diag([0.04, 0.09, 0, 0])
+    result = project_world_motion(camera, report, mean.tolist(), covariance.tolist(), width=640, height=480)
+    position = mapping @ [*mean[:2], 1]
+    position = position[:2] / position[2]
+    denominator = mapping[2] @ [*mean[:2], 1]
+    derivative = (mapping[:2, :2] - position[:, None] * mapping[2, :2]) / denominator
+    hessian = np.array(
+        [
+            -(derivative[axis, :, None] * mapping[2, :2] + derivative[axis, None, :] * mapping[2, :2, None])
+            / denominator
+            for axis in range(2)
+        ]
+    )
+    jacobian = np.zeros((4, 4))
+    jacobian[:2, :2] = jacobian[2:, 2:] = derivative
+    jacobian[2:, :2] = np.einsum("ijk,k->ij", hessian, mean[2:])
+    np.testing.assert_allclose(result["mean"], [*position, *(derivative @ mean[2:])], rtol=1e-8)
+    np.testing.assert_allclose(result["jacobian"], jacobian, rtol=1e-7, atol=1e-7)
+    np.testing.assert_allclose(result["covariance"], jacobian @ covariance @ jacobian.T, rtol=1e-7, atol=1e-7)
+    assert np.asarray(result["covariance"])[2, 2] > 0
+
+
+def test_world_motion_projection_preserves_original_lens_distortion(camera):
+    camera["lens"] = {
+        "camera_matrix": [[500, 0, 320], [0, 500, 240], [0, 0, 1]],
+        "distortion": [0.1, 0, 0, 0, 0],
+        "width": 640,
+        "height": 480,
+    }
+    report = {"camera_id": "a", "accepted": True, "image_to_ground": np.diag([0.01, 0.01, 1]).tolist()}
+    result = project_world_motion(camera, report, [5, 3, 1, -0.5], np.eye(4).tolist(), width=640, height=480)
+    x, y = 0.36, 0.12
+    radial = x**2 + y**2
+    derivative = 100 * np.array(
+        [[1 + 0.1 * (radial + 2 * x**2), 0.2 * x * y], [0.2 * x * y, 1 + 0.1 * (radial + 2 * y**2)]]
+    )
+    assert result["mean"][:2] == pytest.approx([320 + 500 * x * (1 + 0.1 * radial), 240 + 500 * y * (1 + 0.1 * radial)])
+    np.testing.assert_allclose(np.asarray(result["jacobian"])[:2, :2], derivative, rtol=1e-8)
+    np.testing.assert_allclose(result["mean"][2:], derivative @ [1, -0.5], rtol=1e-8)
+
+
+def test_world_motion_projection_rejects_bad_covariance_resolution_and_unaccepted_map(camera):
+    report = {"camera_id": "a", "accepted": True, "image_to_ground": np.diag([0.01, 0.01, 1]).tolist()}
+    covariance = np.eye(4).tolist()
+    assert project_world_motion(camera, report, [-1, 3, 1, 0], covariance, width=640, height=480) is None
+    with pytest.raises(ValueError, match="dimensions"):
+        project_world_motion(camera, report, [2, 3, 1, 0], covariance, width=320, height=240)
+    with pytest.raises(ValueError, match="accepted"):
+        project_world_motion(camera, {**report, "accepted": False}, [2, 3, 1, 0], covariance, width=640, height=480)
+    covariance[0][0] = -1
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        project_world_motion(camera, report, [2, 3, 1, 0], covariance, width=640, height=480)

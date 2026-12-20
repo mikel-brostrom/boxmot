@@ -51,7 +51,7 @@ spec:
         - name: association
           image: {{ .Values.image | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
-          command: [boxmot-platform, associate, --config, /etc/platform/boxmot_platform/association.yaml]
+          command: [boxmot-platform, associate, --config, /etc/boxmot/association.yaml]
           env:
             {{- include "boxmot.databaseEnv" . | nindent 12 }}
           securityContext:
