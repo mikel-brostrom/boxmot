@@ -51,20 +51,24 @@ class TripletLoss(nn.Module):
 
     def forward(self, inputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         n = inputs.size(0)
+        if n == 0:
+            raise ValueError("TripletLoss requires a non-empty batch")
+
         # Pairwise distance
         dist = torch.pow(inputs, 2).sum(dim=1, keepdim=True).expand(n, n)
         dist = dist + dist.t()
         dist.addmm_(inputs, inputs.t(), beta=1, alpha=-2)
         dist = dist.clamp(min=1e-12).sqrt()
 
-        # For each anchor, find the hardest positive and negative
+        # Keep the anchor itself among the positives.
+        targets = targets.to(inputs.device)
         mask = targets.expand(n, n).eq(targets.expand(n, n).t())
-        dist_ap, dist_an = [], []
-        for i in range(n):
-            dist_ap.append(dist[i][mask[i]].max().unsqueeze(0))
-            dist_an.append(dist[i][mask[i] == 0].min().unsqueeze(0))
-        dist_ap = torch.cat(dist_ap)
-        dist_an = torch.cat(dist_an)
+        if not (mask.any(dim=1) & ~mask.all(dim=1)).all():
+            raise RuntimeError("TripletLoss requires a positive and a negative for each anchor")
+
+        # Like scalar max/min, amax/amin share gradients across ties.
+        dist_ap = dist.masked_fill(~mask, -torch.inf).amax(dim=1)
+        dist_an = dist.masked_fill(mask, torch.inf).amin(dim=1)
 
         if self.soft_margin:
             return F.softplus(dist_ap - dist_an + self.margin).mean()
