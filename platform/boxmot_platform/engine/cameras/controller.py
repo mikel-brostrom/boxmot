@@ -28,6 +28,7 @@ from boxmot_platform.engine.cameras.kubernetes import (
     assert_owned,
     desired_resource,
 )
+from boxmot_platform.engine.config.association import AssociationPublisherConfig
 from boxmot_platform.engine.streaming.health import HealthServer
 
 _ID = "__BOXMOT_CAMERA_ID__"
@@ -55,6 +56,7 @@ class ControllerConfig:
     materialized_manifest_template: str | None = None
     max_concurrent_recordings: int = 1
     live_kalman_profiles: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
+    live_association_timing: dict[str, dict[str, float]] = dataclass_field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for field in ("scope", "namespace", "resource_prefix"):
@@ -102,6 +104,20 @@ class ControllerConfig:
             _validate_live_kalman_profile(profile)
         if len(yaml.safe_dump(self.live_kalman_profiles).encode()) > 256 * 1024:
             raise ConfigurationError("Controller live_kalman_profiles must fit within 256 KiB.")
+        if not isinstance(self.live_association_timing, dict) or len(self.live_association_timing) > 64:
+            raise ConfigurationError(
+                "Controller live_association_timing must map at most 64 camera IDs to timing settings."
+            )
+        for camera_id, timing in self.live_association_timing.items():
+            if not isinstance(camera_id, str) or len(camera_id) > 20 or not _DNS.fullmatch(camera_id):
+                raise ConfigurationError("Live association timing requires camera IDs of 1 to 20 DNS-label characters.")
+            if (
+                not isinstance(timing, dict)
+                or not timing
+                or set(timing) - {"time_offset_s", "timing_uncertainty_s"}
+            ):
+                raise ConfigurationError("Live association timing accepts only time_offset_s and timing_uncertainty_s.")
+            AssociationPublisherConfig(**timing)
         self.templates()
         for value in (self.recording_manifest_template, self.materialized_manifest_template):
             if value is not None:
@@ -241,6 +257,12 @@ def render_camera(
     profile["capture_backend"] = capture_backend
     if detector is not None:
         profile["tracking"] = apply_camera_detector(profile.get("tracking", {}), detector)
+    timing = None if recorded else config.live_association_timing.get(camera_id)
+    if timing is not None:
+        association = profile.get("association", {})
+        if not isinstance(association, dict):
+            raise ConfigurationError("Camera association configuration must be a mapping.")
+        profile["association"] = {**association, **timing}
     calibrated = None if recorded else config.live_kalman_profiles.get(camera_id)
     if calibrated is not None:
         from boxmot_platform.engine.config.tracking import resolve_stream_tracking

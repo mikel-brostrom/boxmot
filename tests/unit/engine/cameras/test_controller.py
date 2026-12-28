@@ -158,6 +158,74 @@ def test_live_kalman_profile_content_changes_rollout_checksum(config, camera, ka
     assert checksum(kalman_profile) == original
 
 
+def test_live_association_timing_changes_only_named_live_camera_and_rolls_worker(config, camera, kalman_profile):
+    """Measured clock settings preserve tracking, appearance and other cameras."""
+    templates = list(yaml.safe_load_all(config.manifest_template))
+    stream_map = next(item for item in templates if item["kind"] == "ConfigMap")
+    stream = yaml.safe_load(stream_map["data"]["stream.yaml"])
+    association = {"enabled": True, "fps": 3, "include_embeddings": True, "embedding_model": "encoder-v1",
+                   "time_offset_s": -0.1, "timing_uncertainty_s": 0.25}
+    stream["association"] = association
+    stream_map["data"]["stream.yaml"] = yaml.safe_dump(stream)
+    config = replace(
+        config, manifest_template=yaml.safe_dump_all(templates), live_kalman_profiles={"door": kalman_profile}
+    )
+    configured = replace(config, live_association_timing={"door": {"timing_uncertainty_s": 0.05}})
+    original = render_camera(config, camera)
+    generated = render_camera(configured, camera)
+    data = next(item for item in generated if item["kind"] == "ConfigMap")["data"]
+    updated = yaml.safe_load(data["stream.yaml"])
+    assert updated["association"] == {**association, "timing_uncertainty_s": 0.05}
+    original_data = next(item for item in original if item["kind"] == "ConfigMap")["data"]
+    assert updated["tracking"] == yaml.safe_load(original_data["stream.yaml"])["tracking"]
+    assert data["kalman.yaml"] == original_data["kalman.yaml"]
+    checksums = [next(item for item in objects if item["kind"] == "Deployment")["spec"]["template"]["metadata"]
+                 ["annotations"]["checksum/config"] for objects in (original, generated)]
+    assert checksums[0] != checksums[1]
+    other = {**camera, "id": "other"}
+    assert render_camera(configured, other) == render_camera(config, other)
+    recorded = {**camera, "source_type": "recording", "source_secret": None, "recording_id": "a" * 32}
+    assert render_camera(replace(configured, recordings_claim="recordings"), recorded) == render_camera(
+        replace(config, recordings_claim="recordings"), recorded
+    )
+    assert association["timing_uncertainty_s"] == 0.25
+
+
+def test_live_association_timing_does_not_enable_publication(config, camera):
+    """A timing measurement cannot opt a camera into cross-camera association."""
+    from boxmot_platform.engine.config.association import AssociationPublisherConfig
+
+    configured = replace(config, live_association_timing={"door": {"time_offset_s": -0.1}})
+    generated = render_camera(configured, camera)
+    data = next(item for item in generated if item["kind"] == "ConfigMap")["data"]
+    association = yaml.safe_load(data["stream.yaml"])["association"]
+    assert association == {"time_offset_s": -0.1}
+    assert AssociationPublisherConfig(**association).enabled is False
+
+
+@pytest.mark.parametrize("timing", [
+    None, [], {}, {"enabled": True}, {"fps": 5}, {"time_offset_s": True},
+    {"time_offset_s": float("nan")}, {"time_offset_s": float("inf")},
+    {"time_offset_s": -3601}, {"time_offset_s": 3601}, {"time_offset_s": "0"},
+    {"timing_uncertainty_s": -0.01}, {"timing_uncertainty_s": 61}, {"timing_uncertainty_s": False},
+])
+def test_live_association_timing_rejects_invalid_fields_and_values(config, timing):
+    with pytest.raises(ConfigurationError):
+        replace(config, live_association_timing={"door": timing})
+
+
+@pytest.mark.parametrize("camera_id", ["", "../door", "x" * 21, 123])
+def test_live_association_timing_rejects_invalid_camera_ids(config, camera_id):
+    with pytest.raises(ConfigurationError, match="camera IDs"):
+        replace(config, live_association_timing={camera_id: {"timing_uncertainty_s": 0.05}})
+
+
+@pytest.mark.parametrize("timing", [None, [], {f"camera-{index}": {"time_offset_s": 0} for index in range(65)}])
+def test_live_association_timing_requires_bounded_mapping(config, timing):
+    with pytest.raises(ConfigurationError, match="at most 64"):
+        replace(config, live_association_timing=timing)
+
+
 @pytest.mark.parametrize("mutation", [
     {"match_thresh": 0.1},
     {"calibration": {}},

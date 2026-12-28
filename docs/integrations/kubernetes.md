@@ -1793,8 +1793,8 @@ adding cameras or increasing publication rates:
    computes embeddings on every tracking frame, so measure its cost separately.
 8. **Test crossings before relying on identity links.** Check one person,
    crossing people, brief occlusion, overlap boundaries and different lighting;
-   record wrong links, missed links and confirmation delay. Already published
-   global identities are not merged later. Invalidate calibration after camera
+   record wrong links, missed links and confirmation delay. Published global
+   identity history is not merged later. Invalidate calibration after camera
    movement or optical changes and validate a replacement; activation, rollback
    or invalidation starts a new association namespace.
 
@@ -1824,9 +1824,15 @@ The association worker compares views at a common time by predicting forward
 within the configured timing and uncertainty limits. Slightly out-of-order camera
 updates do not create a new identity merely because the shared filter is newer;
 the worker never updates that filter backwards in time. It corrects the shared
-state with calibrated foot positions. State and uncertainty are persisted
+state with calibrated foot positions. Incoming measurements can correct a broad
+prior at low processing rates without discarding its velocity history. Predictions
+used to propose identities still obey the configured uncertainty limit, and
+incompatible measurement innovations remain rejected. State and uncertainty are persisted
 with the identity. Camera-local bounding-box filters continue independently:
 their pixel velocities, box sizes and covariance cannot be copied between views.
+Fresh overlapping views are linked using the other camera's independent motion
+estimate. The shared world filter is used for bounded handoffs after that view
+becomes stale; it cannot replace independent evidence from a current camera.
 For integrations, `boxmot_platform.calibration.geometry.project_world_motion`
 projects floor position, velocity and covariance through the target camera's
 homography and lens model. It returns a ground-contact pixel state inside that
@@ -1850,8 +1856,10 @@ The local track stays unresolved while the change is uncertain. Earlier retained
 frames keep their earlier global ID; later frames use the new confirmed interval.
 This does not merge the two people or combine their Kalman filters. A brief
 position fluctuation or an ambiguous crossing is not enough to reassign an ID.
-Automatic correction is unavailable when two local tracks swap people
-simultaneously: this version does not jointly reassign occupied identities.
+When two local tracks swap people simultaneously, the worker can quarantine both
+intervals together if fresh independent views and established world motion agree
+on the reciprocal swap. Both tracks must then pass the usual confirmation delay.
+Missing, stale or uncertain world motion cannot authorize this correction.
 Geometry alone cannot always determine which camera's tracker switched people.
 
 The association algorithm uses time, position and covariance-aware motion gates,
@@ -1862,10 +1870,18 @@ when the destination track independently confirms consistent movement and the
 prediction stays within time and uncertainty limits. By default, extrapolation
 stops after two seconds or when position standard deviation exceeds one metre;
 stationary proximity alone does not confirm a stale-source handoff. These bounds
-do not guarantee identity recovery after occlusion. The worker does **not** merge two global
-identities that were already published separately before their tracks entered
-the overlap. Those tracks can therefore remain separate even when later views
-overlap; this first implementation does not solve every cross-camera handoff.
+do not guarantee identity recovery after occlusion.
+
+If the cameras independently published separate identities for the same person,
+the worker can link their future observations after reciprocal, uniquely closest
+agreement. Each identity must have exactly one fresh local owner. Current
+appearance from the same encoder must agree, the raw ground positions must be
+within `max_distance_m`, and both cameras must provide enough fresh observations
+over the confirmation delay. An ambiguous neighbor or another active owner
+blocks this correction. The lower global UUID is retained; the other local
+track starts a new interval at confirmation. Previous intervals and global IDs
+are preserved, and missing appearance cannot authorize this correction. This
+does not merge historical identities or guarantee every cross-camera handoff.
 Optional appearance comparison uses a canonical upstream ReID encoder. Set
 `include_embeddings: true`, a matching `embedding_model` encoder/version
 identifier, and `cameras.<id>.config.tracking.reid` for participating cameras
@@ -1938,6 +1954,25 @@ counters and association status expose the gap. The camera's existing ownership
 lease and attribute path still depend on shared PostgreSQL availability; a
 database outage can therefore stop a camera worker. The queue is durable after
 commit, not an unlimited video or metadata archive.
+
+For cameras created through the registry, apply measured timing to specific
+live camera IDs with `cameraRegistry.liveAssociationTiming`:
+
+```yaml
+cameraRegistry:
+  liveAssociationTiming:
+    camera-02:
+      time_offset_s: -0.12
+      timing_uncertainty_s: 0.05
+```
+
+Only `time_offset_s` and `timing_uncertainty_s` are accepted; omitted fields
+inherit the live camera profile. The default map is empty. Updating an entry
+restarts that camera's worker through its configuration checksum. Other live
+cameras, recordings, tracker settings and appearance settings stay unchanged.
+Timing overrides do not enable association publication. Use a smaller uncertainty
+bound only after measuring the source and transport timing; it tightens the
+physical matching gate and cannot compensate for inaccurate timestamps.
 
 The worker commits consumed observations, state and assignments atomically.
 Database ownership prevents two workers from updating the same association

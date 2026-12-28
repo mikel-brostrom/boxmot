@@ -255,6 +255,61 @@ def test_registry_live_kalman_profiles_reject_invalid_helm_settings(profiles):
     render({"cameraRegistry": {"liveKalmanProfiles": profiles}}, valid=False)
 
 
+def test_registry_live_association_timing_applies_only_to_named_live_camera():
+    """Rendered administrator timing overrides leave other camera types intact."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+    from boxmot_platform.engine.config.streams import StreamConfig
+
+    from tests.ci.helm_contract import ROOT, by_name, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate live association timing.")
+    timing = {"time_offset_s": -0.12, "timing_uncertainty_s": 0.05}
+    objects = render(
+        {"cameraRegistry": {"liveAssociationTiming": {"door": timing}}, "association": {"enabled": True}},
+        files=tuple(ROOT / "platform/deploy/helm/examples" / name for name in (
+            "camera-registry.yaml", "recordings.yaml", "materializations.yaml",
+        )),
+    )
+    controller = ControllerConfig(**yaml.safe_load(
+        by_name(objects, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"]
+    ))
+    assert controller.live_association_timing == {"door": timing}
+    for mode in ("live", "other", "recording", "materialized"):
+        camera = {"id": "other" if mode == "other" else "door", "enabled": False, "revision": 1}
+        if mode in {"live", "other"}:
+            camera["source_secret"] = {"name": "source", "key": "url"}
+        else:
+            camera.update(source_type="recording", recording_id="a" * 32, source_secret=None)
+        generated = render_camera(controller, camera, materialized=mode == "materialized")
+        check_stream_configs(generated)
+        stream = StreamConfig(**yaml.safe_load(
+            by_name(generated, "ConfigMap", f"test-{camera['id']}-config")["data"]["stream.yaml"]
+        ))
+        assert stream.association.time_offset_s == (-0.12 if mode == "live" else 0)
+        assert stream.association.timing_uncertainty_s == (0.05 if mode == "live" else 0.25)
+        assert stream.association.enabled is (mode in {"live", "other"})
+
+
+@pytest.mark.parametrize("timing", [
+    {"../door": {"time_offset_s": 0}}, {"x" * 21: {"time_offset_s": 0}},
+    {"door": {}}, {"door": {"enabled": True}}, {"door": {"time_offset_s": "0"}},
+    {"door": {"time_offset_s": True}}, {"door": {"time_offset_s": -3601}},
+    {"door": {"timing_uncertainty_s": -0.1}}, {"door": {"timing_uncertainty_s": 61}},
+    {f"camera-{index}": {"time_offset_s": 0} for index in range(65)},
+])
+def test_registry_live_association_timing_rejects_invalid_helm_settings(timing):
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate live association timing.")
+    render({"cameraRegistry": {"liveAssociationTiming": timing}}, valid=False)
+
+
 def test_minikube_registry_profiles_reserve_live_cpu_and_bound_recording_cpu():
     """The local overlay reserves live capacity without changing static workers."""
     import shutil

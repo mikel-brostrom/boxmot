@@ -2,7 +2,8 @@
 
 The engine accepts ordered metadata, not images. It keeps local identities
 intact and only publishes a cross-camera identity after repeated unambiguous
-matches. A published identity is never merged into another published identity.
+matches. Published interval identities stay intact; independently numbered
+tracks can adopt a common identity prospectively after repeated mutual proof.
 """
 
 from __future__ import annotations
@@ -150,6 +151,7 @@ class AssociationEngine:
             if item.get("group_id") == group and item.get("calibration_epoch") == epoch
         }
         assignments: dict[str, dict[str, Any]] = {}
+        singleton_closures: dict[str, dict[str, Any]] = {}
         frames = []
         for frame in observations:
             if self._valid_frame(frame) and frame["camera_id"] in cameras:
@@ -205,8 +207,10 @@ class AssociationEngine:
             for key, local in result["locals"].items():
                 if local["global_id"] is not None:
                     published_locals.setdefault((local["camera_id"], local["global_id"]), {})[key] = local
-            # Confirmed locals update before pending locals are compared, so
-            # associations use the freshest geometry available in this frame.
+            # Update the complete camera frame before deciding which published
+            # intervals contradict independent views. Closing one local while
+            # its peer still has the previous frame would make swapped IDs
+            # depend on box iteration order.
             tracks = sorted(
                 frame["tracks"],
                 key=lambda track: (
@@ -222,6 +226,8 @@ class AssociationEngine:
                     else True
                 ),
             )
+            updated_locals: dict[str, dict[str, Any]] = {}
+            previous_endpoints: dict[str, dict[str, Any] | None] = {}
             for track in tracks:
                 local_key = (
                     _key(frame["camera_id"], frame["session_id"], frame["generation"], track.get("track_id"))
@@ -243,9 +249,16 @@ class AssociationEngine:
                     # but do not extend a now-conflicting assignment interval.
                     metrics["identity_conflict_tracks"] += 1
                     continue
+                previous_local = result["locals"].get(local_key)
+                endpoint = (
+                    {name: previous_local[name] for name in ("global_id", "last_seen", "last_timestamp_s")}
+                    if previous_local is not None
+                    else None
+                )
                 local = self._update_local(result, frame, track, projections.get(id(track)), local_key, metrics)
                 if local is None:
                     continue
+                previous_endpoints[local_key] = endpoint
                 if local["global_id"] is None and prior is not None and not local.get("identity_suspended"):
                     if prior.get("ended_timestamp_s") is not None:
                         local.update(identity_suspended=True, suspended_after_timestamp_s=prior["ended_timestamp_s"])
@@ -258,11 +271,21 @@ class AssociationEngine:
                             "confirmed_timestamp_s",
                         ):
                             local[name] = prior[name]
-                if local["global_id"] is not None and self._identity_contradicted(result, local):
+                updated_locals[local_key] = local
+                if local["global_id"] is not None:
+                    published_locals.setdefault((local["camera_id"], local["global_id"]), {})[local_key] = local
+            contradicted = self._contradicted_locals(result, updated_locals)
+            for closed in self._rebind_singletons(result, updated_locals, previous_endpoints, set(contradicted)):
+                closed_key = _key(closed["camera_id"], closed["session_id"], closed["generation"], closed["track_id"])
+                singleton_closures[_key(closed_key, closed["confirmed_timestamp_s"])] = closed
+            for local_key in contradicted:
+                local = updated_locals[local_key]
+                if local["global_id"] is not None:
                     closed = self._close_interval(result, local)
                     assignments[_key(local_key, closed["confirmed_timestamp_s"])] = closed
                     published_locals.get((local["camera_id"], closed["global_id"]), {}).pop(local_key, None)
                     metrics["identity_suspended_tracks"] += 1
+            for local_key, local in updated_locals.items():
                 if local["global_id"] is None:
                     self._associate(result, local, metrics)
                 if local["global_id"] is not None:
@@ -274,6 +297,10 @@ class AssociationEngine:
         metrics["active_locals"] = len(result["locals"])
         metrics["pending_locals"] = sum(local["global_id"] is None for local in result["locals"].values())
         metrics["active_world_tracks"] = len(result["world_motion"])
+        metrics["singleton_rebound_tracks"] = len(singleton_closures)
+        # A previous frame in this transaction may already have emitted the old
+        # open interval. Its explicit closure must win without changing its ID.
+        assignments.update(singleton_closures)
         return result, list(assignments.values()), dict(metrics)
 
     @staticmethod
@@ -439,20 +466,81 @@ class AssociationEngine:
         )
         return distance, mahalanobis, compatible
 
-    def _identity_contradicted(self, state: dict[str, Any], local: dict[str, Any]) -> bool:
-        """Quarantine a switched local only with independent opposing evidence.
+    def _contradicted_locals(
+        self, state: dict[str, Any], updated: dict[str, dict[str, Any]]
+    ) -> list[str]:
+        """Decide all closures before changing the frame's identity assignments.
+
+        An occupied alternative normally blocks recovery. The narrow exception
+        is a reciprocal pair whose two owners are both contradicted in this
+        frame, with established world motion supporting both proposed swaps.
+        This breaks a local-ID permutation deadlock without allowing a single
+        conflicting box to evict a valid owner or rewriting published history.
+        """
+        alternatives = {
+            key: target
+            for key, local in updated.items()
+            if local["global_id"] is not None
+            and (target := self._identity_alternative(state, local)) is not None
+        }
+        contradicted = set()
+        for key, target in alternatives.items():
+            local = updated[key]
+            owners = [
+                other_key
+                for other_key, other in state["locals"].items()
+                if other["global_id"] == target
+                and other["camera_id"] == local["camera_id"]
+                and abs(other["last_seen"] - local["last_seen"]) <= self.config["max_time_skew_s"]
+            ]
+            if not owners:
+                contradicted.add(key)
+                continue
+            if len(owners) != 1 or owners[0] not in updated:
+                continue
+            peer_key = owners[0]
+            peer = updated[peer_key]
+            if alternatives.get(peer_key) != local["global_id"]:
+                continue
+            if self._world_supports_swap(state, local, peer) and self._world_supports_swap(state, peer, local):
+                contradicted.update((key, peer_key))
+        return sorted(contradicted)
+
+    def _world_supports_swap(
+        self, state: dict[str, Any], local: dict[str, Any], peer: dict[str, Any]
+    ) -> bool:
+        """Require motion continuity to distinguish which camera swapped IDs.
+
+        The independent contradiction is established separately. Shared motion
+        is an additional conservative gate, never sole evidence for identity.
+        Both positions must reject their current motion and fit the other's;
+        a contaminated, stale or uncertain world fit cannot authorize a swap.
+        """
+        own = state["world_motion"].get(local["global_id"])
+        alternative = state["world_motion"].get(peer["global_id"])
+        if any(
+            motion is None or motion["observations"] < self.config["confirmation_observations"]
+            for motion in (own, alternative)
+        ):
+            return False
+        current = self._motion_comparison(local, local, own)
+        proposed = self._motion_comparison(local, local, alternative)
+        return bool(
+            current is not None
+            and proposed is not None
+            and not current[2]
+            and proposed[2]
+            and current[0] - proposed[0] >= self.config["ambiguity_margin_m"]
+        )
+
+    def _identity_alternative(self, state: dict[str, Any], local: dict[str, Any]) -> str | None:
+        """Find independent opposing evidence without changing identity ownership.
 
         The shared filter may already contain the suspect local's observations.
         Use fresh foreign-camera fits to corroborate or contradict its identity;
         closeness to another person alone never closes a published interval.
         """
         own, alternatives = [], {}
-        occupied = {
-            other["global_id"]
-            for other in state["locals"].values()
-            if other["camera_id"] == local["camera_id"]
-            and abs(other["last_seen"] - local["last_seen"]) <= self.config["max_time_skew_s"]
-        }
         for other in state["locals"].values():
             identity = other["global_id"]
             if (
@@ -476,7 +564,7 @@ class AssociationEngine:
                     ):
                         local["corroborated_at"] = local["last_seen"]
                         local["corroborated_timestamp_s"] = local["last_timestamp_s"]
-                    return False
+                    return None
                 own.append((distance, compatible, appearance))
             elif compatible:
                 if local.get("embedding") is not None and other.get("embedding") is not None:
@@ -486,23 +574,25 @@ class AssociationEngine:
                 if previous is None or distance < previous[0]:
                     alternatives[identity] = (distance, appearance)
         ordered = sorted(alternatives.items(), key=lambda item: (item[1][0], item[0]))
-        if not own or not ordered or ordered[0][0] in occupied:
-            return False
+        if not own or not ordered:
+            return None
         best_distance, best_appearance = ordered[0][1]
         # When geometry cannot distinguish crossing people, require positive
         # appearance evidence for the alternative before using appearance to
         # contradict the old identity. No model mismatch or missing descriptor
         # can supply this proof, and a single observation still cannot rebind.
         if any(compatible and best_appearance is not True for _, compatible, _ in own):
-            return False
+            return None
         own_distance = min(
             math.inf if appearance is False and best_appearance is True else distance
             for distance, _, appearance in own
         )
-        return bool(
+        if (
             (len(ordered) == 1 or ordered[1][1][0] - best_distance >= self.config["ambiguity_margin_m"])
             and own_distance - best_distance >= self.config["ambiguity_margin_m"]
-        )
+        ):
+            return ordered[0][0]
+        return None
 
     def _appearance_match(self, local: dict[str, Any], other: dict[str, Any]) -> bool | None:
         """Compare current descriptors; missing or incompatible models are unknown."""
@@ -515,6 +605,121 @@ class AssociationEngine:
         ):
             return None
         return 1 - float(np.dot(first, second)) <= self.config["max_cosine_distance"]
+
+    def _singleton_neighbor(self, state: dict[str, Any], key: str) -> str | None:
+        """Find a uniquely closest, independent and appearance-compatible owner."""
+        local = state["locals"][key]
+        if local["global_id"] is None:
+            return None
+        fresh = {
+            other_key: other
+            for other_key, other in state["locals"].items()
+            if other["global_id"] is not None
+            and abs(other["last_seen"] - local["last_seen"]) <= self.config["max_time_skew_s"]
+        }
+        owners: dict[str, list[str]] = {}
+        for other_key, other in fresh.items():
+            owners.setdefault(other["global_id"], []).append(other_key)
+        if len(owners.get(local["global_id"], [])) != 1:
+            return None
+        candidates: dict[str, tuple[float, str]] = {}
+        for other_key, other in fresh.items():
+            if other["camera_id"] == local["camera_id"] or other["global_id"] == local["global_id"]:
+                continue
+            distance = math.dist(local["position"], other["position"])
+            if distance > self.config["max_distance_m"] or self._appearance_match(local, other) is not True:
+                continue
+            comparison = self._motion_comparison(local, other, other["motion"])
+            if comparison is None or not comparison[2]:
+                continue
+            previous = candidates.get(other["global_id"])
+            if previous is None or distance < previous[0]:
+                candidates[other["global_id"]] = (distance, other_key)
+        ranked = sorted(candidates.items(), key=lambda item: (item[1][0], item[0]))
+        if not ranked or (
+            len(ranked) > 1 and ranked[1][1][0] - ranked[0][1][0] < self.config["ambiguity_margin_m"]
+        ):
+            return None
+        identity, (_, other_key) = ranked[0]
+        if len(owners[identity]) != 1:
+            return None
+        return other_key
+
+    def _rebind_singletons(
+        self,
+        state: dict[str, Any],
+        updated: dict[str, dict[str, Any]],
+        previous_endpoints: dict[str, dict[str, Any] | None],
+        contradicted: set[str],
+    ) -> list[dict[str, Any]]:
+        """Reconcile independently born IDs prospectively, retaining earlier evidence.
+
+        Both identities must have one fresh owner, in different cameras, and
+        prefer each other unambiguously. Positive comparable appearance and a
+        direct distance bound are required in addition to independent motion.
+        Repeated observations from both cameras must span the identity delay.
+        Only the higher UUID's future local interval changes; no old global ID
+        or historical assignment is renamed.
+        """
+        closures = []
+        for key in sorted(updated):
+            local = updated[key]
+            peer_key = self._singleton_neighbor(state, key) if key not in contradicted else None
+            peer = state["locals"].get(peer_key)
+            if (
+                peer is None
+                or peer_key in contradicted
+                or self._singleton_neighbor(state, peer_key) != key
+                or not local["global_id"] > peer["global_id"]
+            ):
+                local.pop("singleton_candidate", None)
+                continue
+            previous = previous_endpoints.get(key)
+            if previous is None or previous["global_id"] != local["global_id"]:
+                local.pop("singleton_candidate", None)
+                continue
+            target = _key(peer_key, peer["global_id"])
+            evidence = local.get("singleton_candidate")
+            if (
+                evidence is None
+                or evidence["target"] != target
+                or local["last_seen"] - evidence["local_time"] > self.config["max_handoff_s"]
+            ):
+                evidence = {
+                    "target": target,
+                    "first_seen": local["last_seen"],
+                    "first_peer_time": peer["last_seen"],
+                    "count": 0,
+                    "local_time": float("-inf"),
+                    "peer_time": float("-inf"),
+                }
+            if local["last_seen"] > evidence["local_time"] and peer["last_seen"] > evidence["peer_time"]:
+                evidence.update(count=evidence["count"] + 1, local_time=local["last_seen"], peer_time=peer["last_seen"])
+            local["singleton_candidate"] = evidence
+            if (
+                evidence["count"] < self.config["confirmation_observations"]
+                or min(
+                    evidence["local_time"] - evidence["first_seen"],
+                    evidence["peer_time"] - evidence["first_peer_time"],
+                ) + 1e-8 < self.config["new_identity_delay_s"]
+            ):
+                continue
+            # Recheck ownership immediately before changing this one interval.
+            # The lower UUID remains unchanged in its camera.
+            if self._singleton_neighbor(state, key) != peer_key or self._singleton_neighbor(state, peer_key) != key:
+                local.pop("singleton_candidate", None)
+                continue
+            closed = self._assignment(state, local)
+            closed.update(
+                last_seen=previous["last_seen"],
+                last_timestamp_s=previous["last_timestamp_s"],
+                ended_timestamp_s=local["last_timestamp_s"],
+            )
+            closures.append(closed)
+            local.update(first_seen=local["last_seen"], first_timestamp_s=local["last_timestamp_s"])
+            self._confirm(local, peer["global_id"])
+            local.pop("singleton_candidate", None)
+        return closures
 
     def _close_interval(self, state: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
         """Close old evidence, reset suspect local motion and require reproof."""
@@ -561,7 +766,15 @@ class AssociationEngine:
             elapsed = local["last_seen"] - other["last_seen"]
             if recovering and abs(elapsed) > self.config["max_time_skew_s"]:
                 continue
-            motion = other["motion"] if recovering else state["world_motion"].get(global_id)
+            # Overlapping views provide independent measurements. A shared fit
+            # may already contain the target's previous mistakes, so it cannot
+            # supply independent evidence for a new overlap link. Use shared
+            # motion only for a bounded handoff after the source view is stale.
+            motion = (
+                other["motion"]
+                if recovering or abs(elapsed) <= self.config["max_time_skew_s"]
+                else state["world_motion"].get(global_id)
+            )
             if motion is None:
                 continue
             comparison = self._motion_comparison(local, other, motion)
@@ -743,7 +956,12 @@ class AssociationEngine:
         if elapsed < 0:
             metrics["reordered_world_observations"] += 1
             return
-        prediction = self._predict_motion(motion, local["last_seen"])
+        # This is a measurement correction, not an extrapolated identity
+        # proposal. At low publication rates the prior may exceed the strict
+        # association uncertainty limit while a real observation can still
+        # constrain it. Preserve both cameras' accumulated evidence instead
+        # of repeatedly replacing the shared fit with one local camera's fit.
+        prediction = self._predict_motion(motion, local["last_seen"], measurement_available=True)
         if prediction is None:
             # The durable identity survives a long interruption, but a stale
             # velocity must not masquerade as continuous measured motion.

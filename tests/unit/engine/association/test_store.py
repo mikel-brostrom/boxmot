@@ -567,6 +567,140 @@ def test_real_engine_switch_intervals_persist_without_merging_or_rewriting_histo
     assert read_track_assignments(*key, new["confirmed_timestamp_s"])[10]["global_id"] == new["global_id"]
 
 
+@pytest.mark.parametrize("restart_while_quarantined", [False, True])
+def test_real_engine_reciprocal_switch_persists_both_disjoint_interval_pairs(setup, restart_while_quarantined):
+    import json
+
+    from boxmot_platform.association.engine import AssociationEngine
+
+    from tests.unit.association.test_engine import calibration, pair_crossing_frames
+
+    worker = setup["worker"]()
+    epoch = setup["db"].execute(
+        "SELECT max(id) AS epoch FROM boxmot_attributes.calibration_history WHERE group_id=%s", (setup["group"],)
+    ).fetchone()["epoch"]
+    scene = {**calibration(), "group_id": setup["group"], "version_id": setup["version"], "epoch": epoch}
+    engine, state = AssociationEngine(), {}
+    clock = time.time() - 10
+    batches = ((0, 12), (12, 13), (13, 25)) if restart_while_quarantined else ((0, 12), (12, 25))
+    original = {}
+    for first, last in batches:
+        observations = [
+            {**frame, "observed_at": clock + frame["timestamp_s"]}
+            for sequence in range(first, last) for frame in pair_crossing_frames(sequence)
+        ]
+        state, updates, _ = engine.process(state, observations, scene)
+        worker._assignments(updates, epoch)
+        if first == 0:
+            original = {(row["camera_id"], row["track_id"]): row for row in updates}
+        if restart_while_quarantined and first == 12:
+            assert read_track_assignments(setup["db"], "b", "session-b", 1, [10, 20], 2.4) == {}
+            assert all(local["global_id"] is None for local in state["locals"].values() if local["camera_id"] == "b")
+            state = json.loads(json.dumps(state))
+            engine = AssociationEngine()
+            worker.close()
+            worker = setup["worker"]()
+    rows = setup["db"].execute(
+        "SELECT * FROM boxmot_attributes.association_assignments WHERE group_id=%s "
+        "ORDER BY camera_id,track_id,confirmed_timestamp_s", (setup["group"],),
+    ).fetchall()
+    assert len(rows) == 6
+    for anchor in (row for row in rows if row["camera_id"] == "a"):
+        assert anchor["global_id"] == original["a", anchor["track_id"]]["global_id"]
+        assert anchor["ended_timestamp_s"] is None
+    for identity, expected_anchor in ((10, 2), (20, 1)):
+        old, new = [row for row in rows if row["camera_id"] == "b" and row["track_id"] == identity]
+        before = original["b", identity]
+        for field in ("global_id", "first_seen", "first_timestamp_s", "confirmed_at", "confirmed_timestamp_s"):
+            assert old[field] == before[field]
+        assert old["global_id"] != new["global_id"] == original["a", expected_anchor]["global_id"]
+        assert old["last_timestamp_s"] < old["ended_timestamp_s"] < new["confirmed_timestamp_s"]
+        assert new["ended_timestamp_s"] is None
+        key = (setup["db"], "b", "session-b", 1, [identity])
+        assert read_track_assignments(*key, old["confirmed_timestamp_s"])[identity]["global_id"] == old["global_id"]
+        assert read_track_assignments(*key, old["ended_timestamp_s"]) == {}
+        assert read_track_assignments(*key, new["confirmed_timestamp_s"])[identity]["global_id"] == new["global_id"]
+
+
+@pytest.mark.parametrize("restart_while_confirming", [False, True])
+def test_real_engine_singleton_rebinding_keeps_history_and_same_batch_closure(setup, restart_while_confirming):
+    import json
+
+    from boxmot_platform.association.engine import AssociationEngine
+    from psycopg.types.json import Jsonb
+
+    from tests.unit.association.test_engine import calibration, singleton_frames
+
+    worker = setup["worker"]()
+    db = setup["db"]
+    epoch = db.execute(
+        "SELECT max(id) AS epoch FROM boxmot_attributes.calibration_history WHERE group_id=%s", (setup["group"],)
+    ).fetchone()["epoch"]
+    scene = {**calibration(), "group_id": setup["group"], "version_id": setup["version"], "epoch": epoch}
+    engine, state = AssociationEngine(), {}
+    clock = time.time() - 10
+
+    def observations(first, last):
+        return [
+            {**frame, "observed_at": clock + frame["timestamp_s"]}
+            for sequence in range(first, last) for frame in singleton_frames(sequence)
+        ]
+
+    state, original, _ = engine.process(state, observations(0, 10), scene)
+    worker._assignments(original, epoch)
+    anchor = min(item["global_id"] for item in original)
+    before = next(item for item in original if item["global_id"] != anchor)
+    first = 10
+    if restart_while_confirming:
+        for sequence in range(10, 18):
+            state, updates, metrics = engine.process(state, observations(sequence, sequence + 1), scene)
+            worker._assignments(updates, epoch)
+            assert not metrics["singleton_rebound_tracks"]
+            evidence = [
+                local["singleton_candidate"] for local in state["locals"].values() if "singleton_candidate" in local
+            ]
+            if evidence and evidence[0]["count"] >= 2:
+                first = sequence + 1
+                break
+        else:
+            pytest.fail("Expected repeated singleton evidence before confirmation")
+        db.execute(
+            "INSERT INTO boxmot_attributes.association_states "
+            "(group_id,calibration_version,calibration_epoch,state,metrics) VALUES (%s,%s,%s,%s,'{}')",
+            (setup["group"], setup["version"], epoch, Jsonb(json.loads(json.dumps(state, allow_nan=False)))),
+        )
+        worker.close()
+        worker = setup["worker"]()
+        engine = AssociationEngine()
+        state = db.execute(
+            "SELECT state FROM boxmot_attributes.association_states WHERE group_id=%s", (setup["group"],)
+        ).fetchone()["state"]
+    # This single process call emits old-identity updates before confirmation,
+    # then its closure and the new interval. The closure must survive merging.
+    state, updates, metrics = engine.process(state, observations(first, 28), scene)
+    assert metrics["singleton_rebound_tracks"] == 1
+    worker._assignments(updates, epoch)
+    rows = db.execute(
+        "SELECT * FROM boxmot_attributes.association_assignments WHERE group_id=%s "
+        "ORDER BY camera_id,track_id,confirmed_timestamp_s", (setup["group"],),
+    ).fetchall()
+    assert len(rows) == 3
+    old, new = [row for row in rows if row["camera_id"] == before["camera_id"]]
+    for field in ("global_id", "first_seen", "first_timestamp_s", "confirmed_at", "confirmed_timestamp_s"):
+        assert old[field] == before[field]
+    assert old["last_timestamp_s"] > before["last_timestamp_s"]
+    assert old["last_timestamp_s"] < old["ended_timestamp_s"] == new["confirmed_timestamp_s"]
+    assert new["first_timestamp_s"] == new["confirmed_timestamp_s"]
+    assert new["global_id"] == anchor
+    assert new["ended_timestamp_s"] is None
+    key = (db, before["camera_id"], before["session_id"], before["generation"], [before["track_id"]])
+    identity = before["track_id"]
+    assert read_track_assignments(*key, old["confirmed_timestamp_s"])[identity]["global_id"] == old["global_id"]
+    assert read_track_assignments(*key, old["last_timestamp_s"])[identity]["global_id"] == old["global_id"]
+    assert read_track_assignments(*key, new["confirmed_timestamp_s"])[identity]["global_id"] == anchor
+    assert {local["global_id"] for local in state["locals"].values()} == {anchor}
+
+
 def test_schema_twelve_upgrade_preserves_existing_identity_and_requires_explicit_upgrade(setup):
     from boxmot_platform.attributes.database import SCHEMA_VERSION
     from psycopg import errors

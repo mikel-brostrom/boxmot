@@ -94,6 +94,9 @@ cameraRegistry:
   # Camera-ID keyed calibrated tracker/kalman/calibration mappings. Applied only
   # to the named registry live cameras; association settings remain unchanged.
   liveKalmanProfiles: {}
+  # Measured time_offset_s / timing_uncertainty_s overrides by camera ID.
+  # Only the named registry live cameras change; publication remains opt-in.
+  liveAssociationTiming: {}
   # Each profile merges resources/env over cameraDefaults independently. These
   # administrator-owned budgets do not change tracking settings or static cameras.
   computeProfiles:
