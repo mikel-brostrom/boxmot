@@ -92,6 +92,85 @@ def test_gta_module_contains_only_in_memory_algorithms():
     assert not hasattr(gta_algorithms, "main")
 
 
+def _moving_tracklet(track_id: int, frames: list[int]) -> gta_algorithms.Tracklet:
+    """Model one person moving right by ten pixels per frame."""
+    return gta_algorithms.Tracklet(
+        track_id,
+        frames=list(frames),
+        scores=[1.0] * len(frames),
+        bboxes=[[10.0 * frame, 0.0, 10.0, 10.0] for frame in frames],
+        feats=[np.array([1.0, 0.0])] * len(frames),
+        classes=[0] * len(frames),
+    )
+
+
+@pytest.mark.parametrize("reverse_tracks", [False, True])
+@pytest.mark.parametrize(
+    ("frames1", "frames2", "expected"),
+    [
+        pytest.param(
+            [*range(1, 6), *range(10, 16)],
+            list(range(17, 26)),
+            [(1, 1, 5), (1, 10, 15), (2, 17, 25)],
+            id="occlusion-before-handoff",
+        ),
+        pytest.param(
+            [1, 2, 9, 10, 13, 14],
+            [5, 6, 17, 18],
+            [(1, 1, 2), (2, 5, 6), (1, 9, 10), (1, 13, 14), (2, 17, 18)],
+            id="interleaved-unequal-segments",
+        ),
+        pytest.param([1, 2, 5], [], [(1, 1, 2), (1, 5, 5)], id="one-empty-track"),
+        pytest.param([], [], [], id="both-empty-tracks"),
+    ],
+)
+def test_gta_query_subtracks_orders_all_segments_by_time(
+    frames1: list[int],
+    frames2: list[int],
+    expected: list[tuple[int, int, int]],
+    reverse_tracks: bool,
+) -> None:
+    """Subtracks follow frame order even when one track has several earlier runs."""
+    first, second = _moving_tracklet(1, frames1), _moving_tracklet(2, frames2)
+    if reverse_tracks:
+        first, second = second, first
+    seg1 = gta_algorithms.find_consecutive_segments(first.times)
+    seg2 = gta_algorithms.find_consecutive_segments(second.times)
+    original_segments = (list(seg1), list(seg2))
+
+    subtracks = gta_algorithms.query_subtracks(seg1, seg2, first, second)
+
+    assert [(subtrack.track_id, subtrack.times) for subtrack in subtracks] == [
+        (track_id, list(range(start, end + 1))) for track_id, start, end in expected
+    ]
+    assert (seg1, seg2) == original_segments
+
+
+@pytest.mark.parametrize("reverse_tracks", [False, True])
+@pytest.mark.parametrize("with_gap", [False, True])
+@pytest.mark.parametrize(("spatial_gate", "should_merge"), [(30.0, True), (19.0, False)])
+def test_gta_spatial_gate_and_merge_use_the_nearest_handoff(
+    spatial_gate: float, should_merge: bool, with_gap: bool, reverse_tracks: bool
+) -> None:
+    """An earlier occlusion must not change the 20-pixel handoff at frames 15–17."""
+    frames1 = [*range(1, 6), *range(10, 16)] if with_gap else list(range(1, 16))
+    frames2 = list(range(17, 26))
+    first, second = _moving_tracklet(1, frames1), _moving_tracklet(2, frames2)
+    if reverse_tracks:
+        first, second = second, first
+
+    assert gta_algorithms.check_spatial_constraints(first, second, spatial_gate, spatial_gate) is should_merge
+
+    expected_ids = [first.track_id] if should_merge else [first.track_id, second.track_id]
+    merged = gta_algorithms.merge_tracklets(
+        {first.track_id: first, second.track_id: second}, 0.4, spatial_gate, spatial_gate
+    )
+
+    assert list(merged) == expected_ids
+    if should_merge:
+        assert merged[first.track_id].times == frames1 + frames2
+
+
 def test_gta_observation_references_survive_extract_merge_and_time_sort():
     first = gta_algorithms.Tracklet(
         1,
