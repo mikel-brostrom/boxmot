@@ -102,6 +102,102 @@ def camera():
     }
 
 
+@pytest.fixture
+def kalman_profile():
+    """Use a complete, portable calibration without changing association defaults."""
+    return {
+        "tracker": "bytetrack",
+        "kalman": {
+            "type": "xywh", "variable_dt": True,
+            "noise": {"time_unit": "seconds", "reference_dt_s": 1 / 30, "measurement_noise_scale": 1.5},
+        },
+        "calibration": {
+            "tracker": "bytetrack", "backend": "python", "geometry": "aabb", "filter": "xywh",
+            "state_dimensions": 8, "measurement_dimensions": 4, "variable_dt": True,
+            "time_unit": "seconds", "reference_dt_s": 1 / 30, "dataset": "terrace", "split": "train",
+        },
+    }
+
+
+def test_live_kalman_profile_mounts_selected_camera_and_preserves_association(config, camera, kalman_profile, tmp_path):
+    from boxmot.trackers.common.config import load_tracker_config
+
+    configured = replace(config, live_kalman_profiles={"door": kalman_profile})
+    manifests = render_camera(configured, camera)
+    stream_map = next(item for item in manifests if item["kind"] == "ConfigMap")
+    stream = yaml.safe_load(stream_map["data"]["stream.yaml"])
+    assert stream["tracking"] == {"tracker_config": "/etc/boxmot/kalman.yaml", "variable_dt": True}
+    assert yaml.safe_load(stream_map["data"]["kalman.yaml"]) == kalman_profile
+    path = tmp_path / "kalman.yaml"
+    path.write_text(stream_map["data"]["kalman.yaml"])
+    baseline = load_tracker_config("bytetrack")
+    fitted = load_tracker_config("bytetrack", path)
+    assert {key: value for key, value in fitted.items() if not key.startswith(("kalman.", "calibration."))} == {
+        key: value for key, value in baseline.items() if not key.startswith(("kalman.", "calibration."))
+    }
+    assert fitted["kalman.type"] == "xywh"
+    assert fitted["kalman.variable_dt"] is True
+    other = {**camera, "id": "other"}
+    assert render_camera(configured, other) == render_camera(config, other)
+    recorded = {**camera, "source_type": "recording", "source_secret": None, "recording_id": "a" * 32}
+    assert render_camera(replace(configured, recordings_claim="recordings"), recorded) == render_camera(
+        replace(config, recordings_claim="recordings"), recorded
+    )
+
+
+def test_live_kalman_profile_content_changes_rollout_checksum(config, camera, kalman_profile):
+    def checksum(profile):
+        objects = render_camera(replace(config, live_kalman_profiles={"door": profile}), camera)
+        deployment = next(item for item in objects if item["kind"] == "Deployment")
+        return deployment["spec"]["template"]["metadata"]["annotations"]["checksum/config"]
+
+    original = checksum(kalman_profile)
+    changed = copy.deepcopy(kalman_profile)
+    changed["kalman"]["noise"]["measurement_noise_scale"] = 2.0
+    assert checksum(changed) != original
+    assert checksum(kalman_profile) == original
+
+
+@pytest.mark.parametrize("mutation", [
+    {"match_thresh": 0.1},
+    {"calibration": {}},
+    {"kalman": {"type": "xywh", "variable_dt": False, "noise": {"time_unit": "frames"}}},
+    {"kalman": {"type": "unknown", "variable_dt": True, "noise": {}}},
+    {"kalman": {
+        "type": "xywh", "variable_dt": True,
+        "noise": {"time_unit": "seconds", "reference_dt_s": 1 / 30, "process_position_diagonal": [1, 1, 1]},
+    }},
+])
+def test_live_kalman_profile_rejects_non_kalman_and_incompatible_settings(config, kalman_profile, mutation):
+    with pytest.raises(ConfigurationError):
+        replace(config, live_kalman_profiles={"door": {**kalman_profile, **mutation}})
+
+
+@pytest.mark.parametrize("camera_id", ["", "../door", "x" * 21])
+def test_live_kalman_profile_rejects_invalid_camera_ids(config, kalman_profile, camera_id):
+    with pytest.raises(ConfigurationError, match="camera IDs"):
+        replace(config, live_kalman_profiles={camera_id: kalman_profile})
+
+
+@pytest.mark.parametrize("tracking", [
+    {"tracker_config": "/existing.yaml"},
+    {"tracker": "botsort"},
+    {"tracker_backend": "cpp"},
+    {"geometry": "obb"},
+])
+def test_live_kalman_profile_refuses_incompatible_camera_configuration(config, camera, kalman_profile, tracking):
+    templates = list(yaml.safe_load_all(config.manifest_template))
+    stream_map = next(item for item in templates if item["kind"] == "ConfigMap")
+    stream = yaml.safe_load(stream_map["data"]["stream.yaml"])
+    stream["tracking"] = tracking
+    stream_map["data"]["stream.yaml"] = yaml.safe_dump(stream)
+    configured = replace(
+        config, manifest_template=yaml.safe_dump_all(templates), live_kalman_profiles={"door": kalman_profile},
+    )
+    with pytest.raises(ConfigurationError):
+        render_camera(configured, camera)
+
+
 class FakeKubernetes:
     """Model API defaulting, resource-version checks and asynchronous readiness."""
 

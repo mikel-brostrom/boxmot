@@ -91,6 +91,9 @@ cameraRegistry:
   # Tracking overrides for registry live cameras only. Empty inherits
   # cameraDefaults.config.tracking; recordings keep their experiment defaults.
   liveTracking: {}
+  # Camera-ID keyed calibrated tracker/kalman/calibration mappings. Applied only
+  # to the named registry live cameras; association settings remain unchanged.
+  liveKalmanProfiles: {}
   # Each profile merges resources/env over cameraDefaults independently. These
   # administrator-owned budgets do not change tracking settings or static cameras.
   computeProfiles:

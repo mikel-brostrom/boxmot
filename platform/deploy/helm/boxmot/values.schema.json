@@ -1099,6 +1099,24 @@
           "$ref": "#/definitions/tracking",
           "description": "Tracking overrides applied over cameraDefaults.config.tracking only to registry live cameras. Recording and materialized templates retain shared tracking defaults."
         },
+        "liveKalmanProfiles": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9]([-a-z0-9]{0,18}[a-z0-9])?$": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tracker", "kalman", "calibration"],
+              "properties": {
+                "tracker": {"type": "string", "minLength": 1},
+                "kalman": {"type": "object", "required": ["type", "variable_dt", "noise"]},
+                "calibration": {"type": "object", "minProperties": 1}
+              }
+            }
+          },
+          "description": "Calibrated Kalman profiles applied only to the named registry live cameras. Include tracker, kalman and calibration from the selected profile, without association parameters."
+        },
         "computeProfiles": {
           "type": "object",
           "additionalProperties": false,
@@ -1128,6 +1146,7 @@
         "suspend",
         "maxConcurrentRecordings",
         "liveTracking",
+        "liveKalmanProfiles",
         "computeProfiles"
       ]
     },

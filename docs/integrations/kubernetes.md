@@ -1614,6 +1614,35 @@ When publishing association embeddings, also update
 `association.publisher.embedding_model` to identify the selected checkpoint and
 preprocessing consistently across the camera group.
 
+Use `cameraRegistry.liveKalmanProfiles` to apply a calibrated motion filter to
+specific live camera IDs. Each entry contains only the `tracker`, `kalman` and
+`calibration` sections from the selected calibration YAML. Keep the calibration
+metadata intact: the controller checks its tracker, geometry, backend and time
+units. Association thresholds remain at their existing defaults. This setting
+cannot be combined with an existing `tracking.tracker_config` preset.
+
+For example, create a values file from a selected profile:
+
+```python
+from pathlib import Path
+import yaml
+
+selected = yaml.safe_load(Path("selected.yaml").read_text())
+profile = {key: selected[key] for key in ("tracker", "kalman", "calibration")}
+values = {"cameraRegistry": {"liveKalmanProfiles": {
+    "terrace-c0": profile,
+    "terrace-c1": profile,
+}}}
+Path("live-kalman.yaml").write_text(yaml.safe_dump(values))
+```
+
+Include `live-kalman.yaml` in the release's Helm values. The controller mounts
+each selected profile at `/etc/boxmot/kalman.yaml`, uses its timing mode, and
+restarts the affected worker when the profile changes. Unlisted live cameras,
+recordings and materialized replays retain their existing settings. The map
+defaults to `{}`; it is administrator configuration, separate from the camera
+registration API.
+
 `cameraRegistry.maxConcurrentRecordings` defaults to `1` (range `1`–`64`). It
 limits recording processing across the registry scope, including materialized
 runs. Requests wait in submission order, which persists through camera renames

@@ -10,6 +10,7 @@ import threading
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,7 @@ class ControllerConfig:
     recording_manifest_template: str | None = None
     materialized_manifest_template: str | None = None
     max_concurrent_recordings: int = 1
+    live_kalman_profiles: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for field in ("scope", "namespace", "resource_prefix"):
@@ -92,6 +94,14 @@ class ControllerConfig:
             raise ConfigurationError("Controller health_port must be between 1 and 65535.")
         if type(self.max_concurrent_recordings) is not int or not 1 <= self.max_concurrent_recordings <= 64:
             raise ConfigurationError("Controller max_concurrent_recordings must be between 1 and 64.")
+        if not isinstance(self.live_kalman_profiles, dict) or len(self.live_kalman_profiles) > 64:
+            raise ConfigurationError("Controller live_kalman_profiles must map at most 64 camera IDs to profiles.")
+        for camera_id, profile in self.live_kalman_profiles.items():
+            if not isinstance(camera_id, str) or len(camera_id) > 20 or not _DNS.fullmatch(camera_id):
+                raise ConfigurationError("Live Kalman profiles require camera IDs of 1 to 20 DNS-label characters.")
+            _validate_live_kalman_profile(profile)
+        if len(yaml.safe_dump(self.live_kalman_profiles).encode()) > 256 * 1024:
+            raise ConfigurationError("Controller live_kalman_profiles must fit within 256 KiB.")
         self.templates()
         for value in (self.recording_manifest_template, self.materialized_manifest_template):
             if value is not None:
@@ -138,6 +148,33 @@ def load_controller_config(path: Path) -> ControllerConfig:
         return ControllerConfig(**value)
     except TypeError:
         raise ConfigurationError("Unknown or missing controller configuration fields.") from None
+
+
+def _validate_live_kalman_profile(profile: dict[str, Any]) -> None:
+    """Accept only calibrated Kalman settings, retaining their compatibility metadata."""
+    if not isinstance(profile, dict) or set(profile) != {"tracker", "kalman", "calibration"}:
+        raise ConfigurationError("Live Kalman profiles require exactly tracker, kalman and calibration fields.")
+    if not isinstance(profile["kalman"], dict) or not isinstance(profile["calibration"], dict):
+        raise ConfigurationError("Live Kalman profile kalman and calibration fields must be mappings.")
+    if not {"type", "variable_dt", "noise"}.issubset(profile["kalman"]):
+        raise ConfigurationError("Live Kalman profiles must declare their filter, variable_dt and noise settings.")
+    # Keep the default controller/Helm validation lightweight. Numerical profile
+    # validation is needed only when an administrator supplies a calibration.
+    from boxmot.trackers.common.motion.kalman_filters.config import normalize_kalman_config
+    from boxmot.trackers.common.motion.kalman_filters.profile import validate_calibration_profile
+
+    try:
+        if not profile["calibration"]:
+            raise ValueError("Calibration metadata must not be empty.")
+        validate_calibration_profile(
+            profile, tracker_name=profile["tracker"],
+            geometry=profile["calibration"].get("geometry"), backend="python",
+        )
+        normalize_kalman_config(profile, tracker_name=profile["tracker"]).noise.validate_layout(
+            profile["calibration"]["state_dimensions"], profile["calibration"]["measurement_dimensions"],
+        )
+    except (TypeError, ValueError) as error:
+        raise ConfigurationError(f"Invalid live Kalman profile: {error}") from error
 
 
 def render_camera(
@@ -204,6 +241,26 @@ def render_camera(
     profile["capture_backend"] = capture_backend
     if detector is not None:
         profile["tracking"] = apply_camera_detector(profile.get("tracking", {}), detector)
+    calibrated = None if recorded else config.live_kalman_profiles.get(camera_id)
+    if calibrated is not None:
+        from boxmot_platform.engine.config.tracking import resolve_stream_tracking
+
+        tracking = dict(profile.get("tracking", {}))
+        resolved = resolve_stream_tracking(tracking)
+        if tracking.get("tracker_config") is not None:
+            raise ConfigurationError("A live Kalman profile cannot replace an existing tracker_config preset.")
+        if (
+            resolved.get("tracker") != calibrated["tracker"]
+            or resolved.get("tracker_backend", "python") != "python"
+            or resolved.get("geometry", "aabb") != calibrated["calibration"]["geometry"]
+        ):
+            raise ConfigurationError("Live Kalman profile must match the camera tracker, Python backend and geometry.")
+        stream_config["data"]["kalman.yaml"] = yaml.safe_dump(calibrated, sort_keys=False)
+        profile["tracking"] = {
+            **tracking,
+            "tracker_config": "/etc/boxmot/kalman.yaml",
+            "variable_dt": calibrated["kalman"]["variable_dt"],
+        }
     if recorded:
         generation = camera.get("processing_generation", 0)
         if type(generation) is not int or generation < 0:
@@ -219,6 +276,10 @@ def render_camera(
         profile["media"] = {"enabled": False}
     stream_config["data"]["stream.yaml"] = yaml.safe_dump(profile, sort_keys=False)
     digest = hashlib.sha256(stream_config["data"]["stream.yaml"].encode()).hexdigest()
+    if calibrated is not None:
+        digest = hashlib.sha256(
+            (stream_config["data"]["stream.yaml"] + stream_config["data"]["kalman.yaml"]).encode()
+        ).hexdigest()
     deployment = next(item for item in manifests if item["kind"] == "Deployment")
     deployment["spec"]["replicas"] = int(camera["enabled"])
     if recorded:

@@ -185,6 +185,76 @@ def test_registry_live_tracking_rejects_non_tracking_and_invalid_settings(live_t
     render({"cameraRegistry": {"liveTracking": live_tracking}}, valid=False)
 
 
+def test_registry_live_kalman_profiles_mount_only_named_live_camera(tmp_path):
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+    from boxmot_platform.engine.config.streams import StreamConfig
+
+    from boxmot.engine.config.trackers import resolve_tracker_options
+    from tests.ci.helm_contract import ROOT, by_name, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate live Kalman profiles.")
+    profile = {
+        "tracker": "bytetrack",
+        "kalman": {"type": "xywh", "variable_dt": True, "noise": {"time_unit": "seconds", "reference_dt_s": 1 / 30}},
+        "calibration": {
+            "tracker": "bytetrack", "backend": "python", "geometry": "aabb", "filter": "xywh",
+            "state_dimensions": 8, "measurement_dimensions": 4, "variable_dt": True,
+            "time_unit": "seconds", "reference_dt_s": 1 / 30,
+        },
+    }
+    objects = render(
+        {"cameraRegistry": {"liveKalmanProfiles": {"door": profile}}},
+        files=tuple(ROOT / "platform/deploy/helm/examples" / name for name in (
+            "camera-registry.yaml", "recordings.yaml", "materializations.yaml",
+        )),
+    )
+    controller = ControllerConfig(**yaml.safe_load(
+        by_name(objects, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"]
+    ))
+    for mode in ("live", "other", "recording", "materialized"):
+        camera = {"id": "other" if mode == "other" else "door", "enabled": False, "revision": 1}
+        if mode in {"live", "other"}:
+            camera["source_secret"] = {"name": "source", "key": "url"}
+        else:
+            camera.update(source_type="recording", recording_id="a" * 32, source_secret=None)
+        generated = render_camera(controller, camera, materialized=mode == "materialized")
+        data = by_name(generated, "ConfigMap", f"test-{camera['id']}-config")["data"]
+        stream = yaml.safe_load(data["stream.yaml"])
+        if mode != "live":
+            assert "kalman.yaml" not in data
+            assert stream["tracking"] == {"tracker": "bytetrack", "device": "cpu"}
+            continue
+        assert stream["tracking"]["tracker_config"] == "/etc/boxmot/kalman.yaml"
+        assert yaml.safe_load(data["kalman.yaml"]) == profile
+        path = tmp_path / "kalman.yaml"
+        path.write_text(data["kalman.yaml"])
+        stream["tracking"]["tracker_config"] = str(path)
+        args = StreamConfig(**stream).tracking_args()
+        options = resolve_tracker_options(args, include_defaults=True, stamp_timing=True)
+        assert options["kalman.type"] == "xywh"
+        assert options["kalman.variable_dt"] is True
+        assert options["kalman.noise.time_unit"] == "seconds"
+        assert options["match_thresh"] == 0.9
+        pod = by_name(generated, "Deployment", "test-door")["spec"]["template"]["spec"]
+        assert next(volume for volume in pod["volumes"] if volume["name"] == "config")["configMap"] == {
+            "name": "test-door-config",
+        }
+
+
+@pytest.mark.parametrize("profiles", [{"../door": {}}, {"door": {"match_thresh": 0.1}}, {"door": "profile.yaml"}])
+def test_registry_live_kalman_profiles_reject_invalid_helm_settings(profiles):
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate live Kalman profiles.")
+    render({"cameraRegistry": {"liveKalmanProfiles": profiles}}, valid=False)
+
+
 def test_minikube_registry_profiles_reserve_live_cpu_and_bound_recording_cpu():
     """The local overlay reserves live capacity without changing static workers."""
     import shutil
