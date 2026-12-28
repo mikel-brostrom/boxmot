@@ -186,18 +186,6 @@ def test_same_camera_overlapping_tracks_cannot_share_one_global_id():
             calibration(),
         )
         emitted.update({(item["camera_id"], item["track_id"]): item["global_id"] for item in assignments})
-    # Neither competing box has enough evidence to claim the foreign ID.
-    assert set(emitted) == {("a", 1)}
-    for i in range(15, 30):
-        state, assignments, _ = engine.process(
-            state,
-            [
-                frame("a", i),
-                frame("b", i, tracks=[track(10, 2), track(11, min(5, 2.1 + (i - 14) * 0.3))]),
-            ],
-            calibration(),
-        )
-        emitted.update({(item["camera_id"], item["track_id"]): item["global_id"] for item in assignments})
     assert emitted[("a", 1)] == emitted[("b", 10)]
     assert emitted[("b", 10)] != emitted[("b", 11)]
 

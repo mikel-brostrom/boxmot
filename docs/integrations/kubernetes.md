@@ -1830,8 +1830,8 @@ used to propose identities still obey the configured uncertainty limit, and
 incompatible measurement innovations remain rejected. State and uncertainty are persisted
 with the identity. Camera-local bounding-box filters continue independently:
 their pixel velocities, box sizes and covariance cannot be copied between views.
-Fresh overlapping views are linked using independent motion estimates from both
-cameras. The shared world filter is used for bounded handoffs after a view
+Fresh overlapping views are linked using the other camera's independent motion
+estimate. The shared world filter is used for bounded handoffs after that view
 becomes stale; it cannot replace independent evidence from a current camera.
 For integrations, `boxmot_platform.calibration.geometry.project_world_motion`
 projects floor position, velocity and covariance through the target camera's
@@ -1872,33 +1872,9 @@ stops after two seconds or when position standard deviation exceeds one metre;
 stationary proximity alone does not confirm a stale-source handoff. These bounds
 do not guarantee identity recovery after occlusion.
 
-For overlapping views, the worker jointly matches all boxes in the incoming
-camera observation against each other camera's latest consumed near-time observation.
-Only tracks present in that exact latest frame participate. Empty frames, frames
-with unusable image geometry and camera-session changes invalidate previous
-boxes as current overlap evidence. Calibrated ground positions and independent motion
-define the costs, with appearance acting as an additional gate when available.
-The one-to-one assignment allows objects to remain unmatched. A proposed pair
-must beat the best complete alternative assignment by `ambiguity_margin_m`,
-including the alternative of leaving objects unmatched. An isolated pair must
-be closer than `max_distance_m`; input box order and global UUIDs do not choose
-the match. Conflicting identity proposals from different cameras remain unresolved.
-
-Confirmation requires advancing observations from both cameras. Repeated frames
-from one camera cannot turn a frozen observation in the other into additional
-overlap evidence, even when their velocities agree. Matching runs after the
-existing queue reorder window; it does not invent synchronized frames or repair
-incorrect timestamps. The solver bounds work to 65,536 possible pairs per camera
-pair and 64 objects per connected candidate component. Oversized cases abstain
-from new links and expose `joint_oversized_components`; established identities
-remain intact. The component limit applies after cheap geometry and appearance
-gates, before expensive motion comparisons, so a crowded component can abstain
-even if later motion gates might have split it. This is pairwise joint assignment, not a simultaneous optimization
-over every camera in a group.
-
 If the cameras independently published separate identities for the same person,
-the worker can link their future observations after reciprocal, unambiguous
-joint matching. Each identity must have exactly one fresh local owner. Current
+the worker can link their future observations after reciprocal, uniquely closest
+agreement. Each identity must have exactly one fresh local owner. Current
 appearance from the same encoder must agree, the raw ground positions must be
 within `max_distance_m`, and both cameras must provide enough fresh observations
 over the confirmation delay. An ambiguous neighbor or another active owner
