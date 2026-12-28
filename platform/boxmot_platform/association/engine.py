@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 
+from boxmot_platform.association.limits import MAX_EMBEDDING_DIMENSIONS
 from boxmot_platform.association.motion import (
     initialize_motion,
     innovation_distance,
@@ -60,7 +61,7 @@ def _embedding(track: dict[str, Any]) -> tuple[list[float] | None, str | None]:
         return None, None
     if (
         not isinstance(values, list)
-        or not 1 <= len(values) <= 4096
+        or not 1 <= len(values) <= MAX_EMBEDDING_DIMENSIONS
         or not isinstance(model, str)
         or not 1 <= len(model) <= 256
         or not all(_finite(value) for value in values)
@@ -245,20 +246,28 @@ class AssociationEngine:
                 local = self._update_local(result, frame, track, projections.get(id(track)), local_key, metrics)
                 if local is None:
                     continue
-                if local["global_id"] is None and prior is not None:
-                    for name in (
-                        "global_id",
-                        "first_seen",
-                        "first_timestamp_s",
-                        "confirmed_at",
-                        "confirmed_timestamp_s",
-                    ):
-                        local[name] = prior[name]
+                if local["global_id"] is None and prior is not None and not local.get("identity_suspended"):
+                    if prior.get("ended_timestamp_s") is not None:
+                        local.update(identity_suspended=True, suspended_after_timestamp_s=prior["ended_timestamp_s"])
+                    else:
+                        for name in (
+                            "global_id",
+                            "first_seen",
+                            "first_timestamp_s",
+                            "confirmed_at",
+                            "confirmed_timestamp_s",
+                        ):
+                            local[name] = prior[name]
+                if local["global_id"] is not None and self._identity_contradicted(result, local):
+                    closed = self._close_interval(result, local)
+                    assignments[_key(local_key, closed["confirmed_timestamp_s"])] = closed
+                    published_locals.get((local["camera_id"], closed["global_id"]), {}).pop(local_key, None)
+                    metrics["identity_suspended_tracks"] += 1
                 if local["global_id"] is None:
                     self._associate(result, local, metrics)
                 if local["global_id"] is not None:
                     self._update_world_motion(result, local, metrics)
-                    assignments[local_key] = self._assignment(result, local)
+                    assignments[_key(local_key, local["confirmed_timestamp_s"])] = self._assignment(result, local)
                     published_locals.setdefault((local["camera_id"], local["global_id"]), {})[local_key] = local
             metrics["frames"] += 1
         self._prune(result, metrics)
@@ -373,8 +382,9 @@ class AssociationEngine:
                 "samples": local["samples"] + 1,
             }
         )
-        if embedding is not None:
-            local.update({"embedding": embedding, "embedding_model": model})
+        # A previous person's descriptor must not stand in for an observation
+        # whose encoder output is missing after an occlusion or local ID switch.
+        local.update({"embedding": embedding, "embedding_model": model})
         return local
 
     @staticmethod
@@ -393,9 +403,146 @@ class AssociationEngine:
             and 0 <= track["confidence"] <= 1
         )
 
+    def _motion_comparison(
+        self, local: dict[str, Any], other: dict[str, Any], motion: dict[str, Any]
+    ) -> tuple[float, float, bool] | None:
+        """Compare independent positions forward, retaining all physical gates."""
+        elapsed = local["last_seen"] - other["last_seen"]
+        if elapsed < -self.config["max_time_skew_s"] or elapsed > self.config["max_handoff_s"]:
+            return None
+        # A separate queue batch can put an accepted target slightly behind a
+        # reference or another fused camera. Predict both forward, never rewind.
+        compared_at = max(local["last_seen"], other["last_seen"], motion["observed_at"])
+        lead = compared_at - local["last_seen"]
+        if lead > self.config["max_time_skew_s"]:
+            return None
+        prediction = self._predict_motion(motion, compared_at)
+        if prediction is None:
+            return None
+        uncertainty = local["uncertainty"] + other["uncertainty"]
+        if lead > 0:
+            target = self._predict_motion(local["motion"], compared_at)
+            if target is None:
+                return None
+            distance, mahalanobis = innovation_distance(
+                prediction, target[0][:2], position_noise_m=0, position_covariance=target[1][:2, :2]
+            )
+        else:
+            distance, mahalanobis = innovation_distance(
+                prediction, local["position"], position_noise_m=self._measurement_noise(uncertainty)
+            )
+        raw_distance = math.dist(local["position"], other["position"])
+        compatible = (
+            raw_distance <= self.config["max_distance_m"] + self.config["max_speed_m_s"] * (abs(elapsed) + uncertainty)
+            and distance <= self.config["max_distance_m"] + self.config["max_speed_m_s"] * uncertainty
+            and mahalanobis <= self.config["mahalanobis_limit"]
+        )
+        return distance, mahalanobis, compatible
+
+    def _identity_contradicted(self, state: dict[str, Any], local: dict[str, Any]) -> bool:
+        """Quarantine a switched local only with independent opposing evidence.
+
+        The shared filter may already contain the suspect local's observations.
+        Use fresh foreign-camera fits to corroborate or contradict its identity;
+        closeness to another person alone never closes a published interval.
+        """
+        own, alternatives = [], {}
+        occupied = {
+            other["global_id"]
+            for other in state["locals"].values()
+            if other["camera_id"] == local["camera_id"]
+            and abs(other["last_seen"] - local["last_seen"]) <= self.config["max_time_skew_s"]
+        }
+        for other in state["locals"].values():
+            identity = other["global_id"]
+            if (
+                identity is None
+                or other["camera_id"] == local["camera_id"]
+                or abs(other["last_seen"] - local["last_seen"]) > self.config["max_time_skew_s"]
+            ):
+                continue
+            comparison = self._motion_comparison(local, other, other["motion"])
+            if comparison is None:
+                continue
+            distance, _, compatible = comparison
+            appearance = self._appearance_match(local, other)
+            if identity == local["global_id"]:
+                if compatible and appearance is not False:
+                    # Missing or incompatible encoders are not evidence of an
+                    # identity switch. Only comparable appearance (or a fully
+                    # geometry-only pair) can corroborate an interval's tail.
+                    if appearance is True or (
+                        local.get("embedding") is None and other.get("embedding") is None
+                    ):
+                        local["corroborated_at"] = local["last_seen"]
+                        local["corroborated_timestamp_s"] = local["last_timestamp_s"]
+                    return False
+                own.append((distance, compatible, appearance))
+            elif compatible:
+                if local.get("embedding") is not None and other.get("embedding") is not None:
+                    if appearance is not True:
+                        continue
+                previous = alternatives.get(identity)
+                if previous is None or distance < previous[0]:
+                    alternatives[identity] = (distance, appearance)
+        ordered = sorted(alternatives.items(), key=lambda item: (item[1][0], item[0]))
+        if not own or not ordered or ordered[0][0] in occupied:
+            return False
+        best_distance, best_appearance = ordered[0][1]
+        # When geometry cannot distinguish crossing people, require positive
+        # appearance evidence for the alternative before using appearance to
+        # contradict the old identity. No model mismatch or missing descriptor
+        # can supply this proof, and a single observation still cannot rebind.
+        if any(compatible and best_appearance is not True for _, compatible, _ in own):
+            return False
+        own_distance = min(
+            math.inf if appearance is False and best_appearance is True else distance
+            for distance, _, appearance in own
+        )
+        return bool(
+            (len(ordered) == 1 or ordered[1][1][0] - best_distance >= self.config["ambiguity_margin_m"])
+            and own_distance - best_distance >= self.config["ambiguity_margin_m"]
+        )
+
+    def _appearance_match(self, local: dict[str, Any], other: dict[str, Any]) -> bool | None:
+        """Compare current descriptors; missing or incompatible models are unknown."""
+        first, second = local.get("embedding"), other.get("embedding")
+        if (
+            first is None
+            or second is None
+            or local["embedding_model"] != other["embedding_model"]
+            or len(first) != len(second)
+        ):
+            return None
+        return 1 - float(np.dot(first, second)) <= self.config["max_cosine_distance"]
+
+    def _close_interval(self, state: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
+        """Close old evidence, reset suspect local motion and require reproof."""
+        closed = self._assignment(state, local)
+        closed.update(
+            ended_timestamp_s=local["last_timestamp_s"],
+            last_seen=local.get("corroborated_at", local["confirmed_at"]),
+            last_timestamp_s=local.get("corroborated_timestamp_s", local["confirmed_timestamp_s"]),
+        )
+        local.update(
+            global_id=None,
+            identity_suspended=True,
+            suspended_after_timestamp_s=local["last_timestamp_s"],
+            first_seen=local["last_seen"],
+            first_timestamp_s=local["last_timestamp_s"],
+            samples=1,
+            motion=self._initialize_motion(local["position"], local["last_seen"], local["uncertainty"]),
+            candidate_id=None,
+            candidate_count=0,
+            candidate_reference=None,
+            candidate_reference_time=None,
+        )
+        return closed
+
     def _associate(self, state: dict[str, Any], local: dict[str, Any], metrics: Counter[str]) -> None:
         """Confirm a unique existing identity, or create a new identity after grace."""
         candidates: dict[str, tuple[float, dict[str, Any], bool]] = {}
+        recovering = local.get("identity_suspended", False)
         occupied = {
             other["global_id"]
             for other in state["locals"].values()
@@ -405,34 +552,27 @@ class AssociationEngine:
         }
         for other in state["locals"].values():
             global_id = other["global_id"]
-            if global_id is None or global_id in occupied or other["camera_id"] == local["camera_id"]:
-                continue
-            elapsed = local["last_seen"] - other["last_seen"]
-            if elapsed < 0 or elapsed > self.config["max_handoff_s"]:
-                continue
-            motion = state["world_motion"].get(global_id)
-            if motion is None:
-                continue
-            prediction = self._predict_motion(motion, local["last_seen"])
-            if prediction is None:
-                metrics["uncertain_motion_candidates"] += 1
-                continue
-            uncertainty = local["uncertainty"] + other["uncertainty"]
-            dx = local["position"][0] - other["position"][0]
-            dy = local["position"][1] - other["position"][1]
-            if math.hypot(dx, dy) > self.config["max_distance_m"] + self.config["max_speed_m_s"] * (
-                abs(elapsed) + uncertainty
+            if (
+                global_id is None
+                or (global_id in occupied and not recovering)
+                or other["camera_id"] == local["camera_id"]
             ):
                 continue
-            distance, mahalanobis = innovation_distance(
-                prediction, local["position"], position_noise_m=self._measurement_noise(uncertainty)
-            )
-            if distance > self.config["max_distance_m"] + self.config["max_speed_m_s"] * uncertainty:
+            elapsed = local["last_seen"] - other["last_seen"]
+            if recovering and abs(elapsed) > self.config["max_time_skew_s"]:
                 continue
-            if mahalanobis > self.config["mahalanobis_limit"]:
-                metrics["motion_rejected_candidates"] += 1
+            motion = other["motion"] if recovering else state["world_motion"].get(global_id)
+            if motion is None:
                 continue
-            handoff = self._supports_handoff(motion, local)
+            comparison = self._motion_comparison(local, other, motion)
+            if comparison is None:
+                metrics["uncertain_motion_candidates"] += 1
+                continue
+            distance, mahalanobis, compatible = comparison
+            if not compatible:
+                metrics["motion_rejected_candidates"] += mahalanobis > self.config["mahalanobis_limit"]
+                continue
+            handoff = not recovering and self._supports_handoff(motion, local)
             if elapsed > self.config["max_time_skew_s"] and not handoff:
                 continue
             if local.get("embedding") is not None and other.get("embedding") is not None:
@@ -450,6 +590,7 @@ class AssociationEngine:
                 candidates[global_id] = (distance, other, handoff)
         ordered = sorted(candidates.items(), key=lambda item: (item[1][0], item[0]))
         ambiguous = len(ordered) > 1 and ordered[1][1][0] - ordered[0][1][0] < self.config["ambiguity_margin_m"]
+        ambiguous = ambiguous or bool(recovering and ordered and ordered[0][0] in occupied)
         if ambiguous:
             metrics["ambiguous_tracks"] += 1
         if ordered and not ambiguous:
@@ -481,8 +622,14 @@ class AssociationEngine:
                 local["candidate_count"] += 1
                 local["candidate_reference"] = reference_key
                 local["candidate_reference_time"] = reference["last_seen"]
-            if local["candidate_count"] >= self.config["confirmation_observations"]:
+            recovery_ready = not local.get("identity_suspended") or (
+                local["last_seen"] - local["first_seen"] >= self.config["new_identity_delay_s"]
+                and local["last_timestamp_s"] > local["suspended_after_timestamp_s"]
+            )
+            if local["candidate_count"] >= self.config["confirmation_observations"] and recovery_ready:
+                recovered = bool(local.get("identity_suspended"))
                 self._confirm(local, global_id)
+                metrics["identity_rebound_tracks"] += recovered
                 metrics["matched_tracks"] += 1
                 metrics["motion_handoffs"] += bool(handoff and not fresh_reference)
         else:
@@ -496,6 +643,7 @@ class AssociationEngine:
             )
             if (
                 not ambiguous
+                and not local.get("identity_suspended")
                 and local["samples"] >= self.config["confirmation_observations"]
                 and local["last_seen"] - local["first_seen"] >= self.config["new_identity_delay_s"]
             ):
@@ -623,6 +771,9 @@ class AssociationEngine:
                 "global_id": global_id,
                 "confirmed_at": local["last_seen"],
                 "confirmed_timestamp_s": local["last_timestamp_s"],
+                "identity_suspended": False,
+                "corroborated_at": local["last_seen"],
+                "corroborated_timestamp_s": local["last_timestamp_s"],
             }
         )
 
@@ -650,6 +801,7 @@ class AssociationEngine:
                 "group_id": state["group_id"],
                 "calibration_version": state["calibration_version"],
                 "calibration_epoch": state["calibration_epoch"],
+                "ended_timestamp_s": None,
             }
         )
         return result

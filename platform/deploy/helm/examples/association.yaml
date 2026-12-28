@@ -1,5 +1,5 @@
 # Apply alongside existing camera/database values and immutable image reference.
-# Existing databases require the explicit schema v8 upgrade first.
+# Existing databases require the explicit schema v13 upgrade first.
 # Activate a validated floor calibration in the UI before expecting global IDs.
 # The worker remains idle when no calibration group is active.
 association:
@@ -18,6 +18,19 @@ association:
     # Measure each source's delay and uncertainty; these are starting values.
     time_offset_s: 0
     timing_uncertainty_s: 0.25
+
+# For people crossing close together, publish appearance descriptors from the
+# same encoder/checkpoint in every participating camera. This adds ReID work
+# even when the local tracker itself only uses motion (for example ByteTrack).
+# cameraDefaults:
+#   config:
+#     tracking:
+#       reid: osnet-x0-25-msmt17
+#     association:
+#       include_embeddings: true
+#       embedding_model: osnet-x0-25-msmt17-v1
+# Use a distinct embedding_model identifier when the checkpoint or preprocessing
+# changes; descriptors from different versions must not be compared.
 
 # Per-camera timing overrides use the existing config map:
 # cameras:

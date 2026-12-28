@@ -399,7 +399,19 @@ ALTER TABLE boxmot_attributes.camera_registry
     CHECK (detector IS NULL OR (source_type='network' AND char_length(detector) BETWEEN 1 AND 200));
 COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:12';
 """
-SCHEMA_VERSION = "boxmot_attributes:12"
+_ASSOCIATION_INTERVALS_UPGRADE_SQL = """
+ALTER TABLE boxmot_attributes.association_assignments
+    ADD COLUMN IF NOT EXISTS ended_timestamp_s DOUBLE PRECISION;
+ALTER TABLE boxmot_attributes.association_assignments
+    DROP CONSTRAINT association_assignments_pkey,
+    ADD PRIMARY KEY(group_id,calibration_epoch,camera_id,session_id,generation,track_id,confirmed_timestamp_s);
+CREATE UNIQUE INDEX IF NOT EXISTS association_assignment_open
+    ON boxmot_attributes.association_assignments
+    (group_id,calibration_epoch,camera_id,session_id,generation,track_id)
+    WHERE ended_timestamp_s IS NULL;
+COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:13';
+"""
+SCHEMA_VERSION = "boxmot_attributes:13"
 
 
 def lock_incidents(db: Any, camera_id: str) -> None:
@@ -544,6 +556,7 @@ def ensure_schema(connection: Any, *, upgrade: bool = False) -> None:
             connection.execute(_RECORDING_RESULTS_UPGRADE_SQL, prepare=False)
             connection.execute(_MATERIALIZATIONS_UPGRADE_SQL, prepare=False)
             connection.execute(_CAMERA_DETECTOR_UPGRADE_SQL, prepare=False)
+            connection.execute(_ASSOCIATION_INTERVALS_UPGRADE_SQL, prepare=False)
         elif upgrade and row["version"] in {
             _SCHEMA_VERSION,
             "boxmot_attributes:2",
@@ -556,6 +569,7 @@ def ensure_schema(connection: Any, *, upgrade: bool = False) -> None:
             "boxmot_attributes:9",
             "boxmot_attributes:10",
             "boxmot_attributes:11",
+            "boxmot_attributes:12",
         }:
             if row["version"] == _SCHEMA_VERSION:
                 connection.execute(_UPGRADE_SQL, prepare=False)
@@ -565,30 +579,35 @@ def ensure_schema(connection: Any, *, upgrade: bool = False) -> None:
                 connection.execute(_CALIBRATION_UPGRADE_SQL, prepare=False)
             if row["version"] not in {
                 "boxmot_attributes:5", "boxmot_attributes:6", "boxmot_attributes:7", "boxmot_attributes:8",
-                "boxmot_attributes:9", "boxmot_attributes:10", "boxmot_attributes:11",
+                "boxmot_attributes:9", "boxmot_attributes:10", "boxmot_attributes:11", "boxmot_attributes:12",
             }:
                 connection.execute(_ASSOCIATION_UPGRADE_SQL, prepare=False)
             if row["version"] not in {
                 "boxmot_attributes:6", "boxmot_attributes:7", "boxmot_attributes:8", "boxmot_attributes:9",
-                "boxmot_attributes:10", "boxmot_attributes:11",
+                "boxmot_attributes:10", "boxmot_attributes:11", "boxmot_attributes:12",
             }:
                 connection.execute(_CAMERA_REGISTRY_UPGRADE_SQL, prepare=False)
             if row["version"] not in {
                 "boxmot_attributes:7", "boxmot_attributes:8", "boxmot_attributes:9", "boxmot_attributes:10",
-                "boxmot_attributes:11",
+                "boxmot_attributes:11", "boxmot_attributes:12",
             }:
                 connection.execute(_INCIDENTS_UPGRADE_SQL, prepare=False)
             if row["version"] not in {
                 "boxmot_attributes:8", "boxmot_attributes:9", "boxmot_attributes:10", "boxmot_attributes:11",
+                "boxmot_attributes:12",
             }:
                 connection.execute(_CAPTURE_BACKEND_UPGRADE_SQL, prepare=False)
-            if row["version"] not in {"boxmot_attributes:9", "boxmot_attributes:10", "boxmot_attributes:11"}:
+            if row["version"] not in {
+                "boxmot_attributes:9", "boxmot_attributes:10", "boxmot_attributes:11", "boxmot_attributes:12",
+            }:
                 connection.execute(_RECORDINGS_UPGRADE_SQL, prepare=False)
-            if row["version"] not in {"boxmot_attributes:10", "boxmot_attributes:11"}:
+            if row["version"] not in {"boxmot_attributes:10", "boxmot_attributes:11", "boxmot_attributes:12"}:
                 connection.execute(_RECORDING_RESULTS_UPGRADE_SQL, prepare=False)
-            if row["version"] != "boxmot_attributes:11":
+            if row["version"] not in {"boxmot_attributes:11", "boxmot_attributes:12"}:
                 connection.execute(_MATERIALIZATIONS_UPGRADE_SQL, prepare=False)
-            connection.execute(_CAMERA_DETECTOR_UPGRADE_SQL, prepare=False)
+            if row["version"] != "boxmot_attributes:12":
+                connection.execute(_CAMERA_DETECTOR_UPGRADE_SQL, prepare=False)
+            connection.execute(_ASSOCIATION_INTERVALS_UPGRADE_SQL, prepare=False)
         elif row["version"] != SCHEMA_VERSION:
             raise ConfigurationError(
                 "Attribute PostgreSQL schema version is unsupported. "

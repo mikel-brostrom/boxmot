@@ -167,6 +167,7 @@ class EvidenceReader:
                   LEFT JOIN boxmot_attributes.archive_policies p ON p.camera_id=f.camera_id
                   WHERE f.camera_id=a.camera_id AND f.session=a.session_id AND f.generation=a.generation
                     AND f.observed BETWEEN a.confirmed_timestamp_s AND a.last_timestamp_s
+                    AND (a.ended_timestamp_s IS NULL OR f.observed<a.ended_timestamp_s)
                     AND f.seen>=extract(epoch FROM clock_timestamp())-
                       COALESCE((p.config->>'retention_seconds')::float,3600)
                     AND EXISTS(SELECT 1 FROM jsonb_array_elements(f.metadata->'tracks') t
@@ -385,11 +386,12 @@ class EvidenceReader:
                           JOIN boxmot_attributes.calibration_groups g ON g.id=a.group_id
                           WHERE a.camera_id=%s AND a.session_id=%s AND a.generation=%s AND a.track_id=q.track_id
                             AND q.timestamp_s BETWEEN a.confirmed_timestamp_s AND a.last_timestamp_s
+                            AND (a.ended_timestamp_s IS NULL OR q.timestamp_s<a.ended_timestamp_s)
                             AND (%s::jsonb IS NULL OR g.camera_ids <@ %s::jsonb)
                             AND a.last_seen>=extract(epoch FROM clock_timestamp())-86400*COALESCE(
                               (SELECT (policy->>'retention_days')::float
                                FROM boxmot_attributes.association_service WHERE id=1),7)
-                          ORDER BY a.last_seen DESC LIMIT 1
+                          ORDER BY a.confirmed_timestamp_s DESC,a.last_seen DESC LIMIT 1
                         ) a ON true""",
                         (
                             Jsonb(

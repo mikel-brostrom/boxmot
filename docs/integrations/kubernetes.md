@@ -194,7 +194,7 @@ environment until restarted; increment `secretRevision` in `environment.yaml`
 and run the Helm upgrade again. This is credential injection, not a database
 password-rotation procedure.
 
-An existing schema version 1–11 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
+An existing schema version 1–12 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
 before camera clients start. A new database initializes automatically. The
 PostgreSQL role must be able to create the `boxmot_attributes` schema and
 read/write its tables and sequences.
@@ -509,7 +509,9 @@ and credentials are not in the chart.
 
 ## Upgrade the schema and install
 
-Schema version 12 adds independent detector selections for registered live cameras;
+Schema version 13 adds time-bounded cross-camera identity assignments so a local
+tracker ID can be reassigned without rewriting its earlier person history.
+Version 12 added independent detector selections for registered live cameras;
 existing cameras retain deployment defaults. Version 11 added the materialization
 catalog and recording bindings;
 artifacts remain on shared storage. Version 10 added saved recording runs,
@@ -520,7 +522,7 @@ existing cameras. Version 7 introduced camera zones, dwell rules, incident
 snapshots and acknowledgement records; version 6 introduced camera registration,
 controller ownership and independent group modes. The additive
 upgrade preserves runs, outcomes, sampled frames/crops, calibration and registry records.
-New databases initialize automatically; existing version 1–11 databases
+New databases initialize automatically; existing version 1–12 databases
 need an explicit additive upgrade before updated clients start, even when
 incidents, registration and association are disabled. Existing groups retain overlapping mode
 and their saved calibration. Helm never runs
@@ -561,10 +563,10 @@ helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   --set dashboard.enabled=false \
   --set recordings.enabled=false --set materializations.enabled=false \
   --set association.enabled=false \
-  --set migration.enabled=true --set-string migration.id=v12-001
+  --set migration.enabled=true --set-string migration.id=v13-001
 kubectl -n boxmot-helm wait --for=condition=complete \
-  job/boxmot-db-upgrade-v12-001 --timeout=900s
-kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v12-001 > schema-upgrade.log
+  job/boxmot-db-upgrade-v13-001 --timeout=900s
+kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v13-001 > schema-upgrade.log
 helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml \
   --set migration.enabled=false --wait --timeout 30m
@@ -702,7 +704,9 @@ inspector; the selected local identity remains explicit.
 In **Live view**, confirmed cross-camera links show `G` followed by a short
 global ID and share one color across cameras. Tracks without a confirmed link
 show `L` followed by the camera-local ID. The inspector retains both identities;
-labels do not imply that one camera's box geometry was transferred to another.
+the object list and inspector use that same shared ID as their primary label.
+Camera-local IDs remain secondary details. Labels do not imply that one camera's
+box geometry was transferred to another.
 Live links are checked against the exact camera, session, generation and track,
 and the active calibration epoch. Once confirmed, the same local track keeps
 its global label and color even when motion updates pause or it leaves the
@@ -991,7 +995,7 @@ number waiting, while dwell alerts on an individual staying too long. Use the
 detector's vehicle class IDs for a loading or parking region. These rules
 measure observed presence in the drawn area.
 
-Upgrade existing databases to [schema version 12](#upgrade-the-schema-and-install)
+Upgrade existing databases to [schema version 13](#upgrade-the-schema-and-install)
 first. Layer the incident example onto your existing camera and image settings:
 
 ```bash
@@ -1377,7 +1381,7 @@ before importing. When using `persistence.existingClaim`, provision or expand
 that claim separately. Keep the appropriate access mode from the recordings
 overlay for your cluster.
 
-Existing installations must upgrade to database schema 12 with the documented
+Existing installations must upgrade to database schema 13 with the documented
 `stream-db upgrade` procedure before starting the new application version.
 Network-camera records, rules and evidence are retained by the upgrade.
 
@@ -1573,7 +1577,7 @@ metadata. Update a live camera through its usual revision-checked API:
 ```
 
 Send `"detector": null` to restore deployment defaults. Installations upgrading from
-an earlier version must run the explicit [schema 12 upgrade](#upgrade-the-schema-and-install)
+an earlier version must run the explicit [schema 13 upgrade](#upgrade-the-schema-and-install)
 with application clients stopped before starting the new version.
 
 Registry mode needs a release/fullname of at most 24 characters so all generated
@@ -1636,7 +1640,7 @@ tracking continues independently. The optional association service below consume
 active versions. Calibration does not synchronize camera clocks or estimate lens
 parameters from a ChArUco board.
 
-Upgrade existing databases to schema version 12 using the procedure above, and
+Upgrade existing databases to schema version 13 using the procedure above, and
 build an image containing the calibration UI and backend:
 
 ```bash
@@ -1775,8 +1779,11 @@ pod-to-pod transfer of image-space Kalman state or JPEG frames.
 
 Each confirmed global identity also has a shared floor-plane Kalman state
 `[x, y, vx, vy]` in metres and metres per second, with a full 4×4 covariance.
-The association worker predicts this state to an observation's common time and
-corrects it with calibrated foot positions. State and uncertainty are persisted
+The association worker compares views at a common time by predicting forward
+within the configured timing and uncertainty limits. Slightly out-of-order camera
+updates do not create a new identity merely because the shared filter is newer;
+the worker never updates that filter backwards in time. It corrects the shared
+state with calibrated foot positions. State and uncertainty are persisted
 with the identity. Camera-local bounding-box filters continue independently:
 their pixel velocities, box sizes and covariance cannot be copied between views.
 For integrations, `boxmot_platform.calibration.geometry.project_world_motion`
@@ -1794,6 +1801,17 @@ the bottom centre of each box, applies lens correction, and checks the calibrate
 image dimensions and valid region. Observations outside that contract cannot
 produce a global assignment. Stairs, elevated objects, occluded feet and crowded
 crossings need additional validation before deployment.
+
+When a camera-local ID switches to another person, strong independent opposing
+evidence from another camera can close the old identity interval. Repeated fresh
+agreement is required before confirming a replacement.
+The local track stays unresolved while the change is uncertain. Earlier retained
+frames keep their earlier global ID; later frames use the new confirmed interval.
+This does not merge the two people or combine their Kalman filters. A brief
+position fluctuation or an ambiguous crossing is not enough to reassign an ID.
+Automatic correction is unavailable when two local tracks swap people
+simultaneously: this version does not jointly reassign occupied identities.
+Geometry alone cannot always determine which camera's tracker switched people.
 
 The association algorithm uses time, position and covariance-aware motion gates,
 repeated observations and an ambiguity margin. New identities wait for enough evidence;
@@ -1814,6 +1832,15 @@ identifier, and `cameras.<id>.config.tracking.reid` for participating cameras
 weights and version in all participating cameras. This computes embeddings for
 every tracking frame, even when publication samples at a lower FPS, so measure
 the extra CPU/GPU cost before enabling it. Private tracker state is not exchanged.
+See `platform/deploy/helm/examples/association.yaml` for configuration.
+Appearance is useful when people
+cross close together: a position match alone cannot distinguish them. Current
+descriptors also check an existing identity; missing or incompatible descriptors
+do not prove an identity switch, and an earlier person's descriptor is not reused
+when a current observation has none.
+Descriptors support up to 4,096 values, including LMBN's 3,584-value output.
+Each observation message is limited to 1 MiB; the configured queue byte limit
+still bounds total pending metadata.
 The default is geometry-only matching; it should not be
 interpreted as unrestricted person re-identification across a site.
 

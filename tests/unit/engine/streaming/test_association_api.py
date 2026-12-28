@@ -226,3 +226,56 @@ def test_live_identity_queries_visible_ids_after_many_previous_tracks(live_ident
     rows = reader.live_assignments(cameras[0], cameras[0] + "-s", 1, [400])["assignments"]
     assert list(rows) == [400]
     assert rows[400]["global_id"] == "later-400"
+
+
+@pytest.mark.parametrize("same_global", [False, True])
+def test_closed_and_rebound_local_track_keep_source_time_history_and_only_open_live_identity(
+    live_identity, attribute_database, same_global
+):
+    """One local ID can describe separate people without rewriting its old evidence."""
+    from psycopg.types.json import Jsonb
+
+    reader, cameras, original, group, _ = live_identity
+    db = attribute_database
+    replacement = original if same_global else "replacement-" + original
+    db.execute(
+        "UPDATE boxmot_attributes.association_assignments SET ended_timestamp_s=20,last_timestamp_s=19 "
+        "WHERE group_id=%s AND camera_id=%s", (group, cameras[0]),
+    )
+    assert reader.live_assignments(cameras[0], cameras[0] + "-s", 1, [42])["assignments"] == {}
+    db.execute(
+        """INSERT INTO boxmot_attributes.association_assignments
+        (group_id,calibration_version,calibration_epoch,camera_id,session_id,generation,track_id,
+         global_id,first_seen,last_seen,confirmed_at,first_timestamp_s,last_timestamp_s,confirmed_timestamp_s)
+        SELECT group_id,calibration_version,calibration_epoch,camera_id,session_id,generation,track_id,
+         %s,last_seen,last_seen,last_seen,20,30,25 FROM boxmot_attributes.association_assignments
+        WHERE group_id=%s AND camera_id=%s""", (replacement, group, cameras[0]),
+    )
+    saved = db.execute("SELECT metadata FROM boxmot_attributes.frames WHERE id=%s", (cameras[0] + "-15",)).fetchone()
+    for timestamp in (20, 24, 25, 30):
+        metadata = {**saved["metadata"], "id": f"{cameras[0]}-{timestamp}", "timestamp_s": timestamp}
+        db.execute(
+            """INSERT INTO boxmot_attributes.frames(id,camera_id,seen,session,generation,observed,metadata,image,size)
+            VALUES(%s,%s,%s,%s,1,%s,%s,%s,4)""",
+            (metadata["id"], cameras[0], time.time(), cameras[0] + "-s", timestamp, Jsonb(metadata), b"jpeg"),
+        )
+    live = reader.live_assignments(cameras[0], cameras[0] + "-s", 1, [42])["assignments"][42]
+    assert live["global_id"] == replacement and live["confirmed_timestamp_s"] == 25
+    assert live["ended_timestamp_s"] is None
+    expected = {5: None, 15: (original, 10), 20: None, 24: None, 25: (replacement, 25), 30: (replacement, 25)}
+    for timestamp, identity in expected.items():
+        frame = reader.read(cameras[0], f"/viewer/frame?id={cameras[0]}-{timestamp}")["frame"]
+        assignment = frame["tracks"][0]["association"]
+        assert ((assignment["global_id"], assignment["confirmed_timestamp_s"]) if assignment else None) == identity
+    history = reader.read(cameras[0], f"/viewer/search?session={cameras[0]}-s&generation=1&track=42")["observations"]
+    assert len(history) == len(expected)
+    for observation in history:
+        assignment = observation["association"]
+        assert ((assignment["global_id"], assignment["confirmed_timestamp_s"]) if assignment else None) == expected[
+            observation["timestamp_s"]
+        ]
+    members = reader.association_identity(cameras, replacement)["members"]
+    own = [member for member in members if member["camera_id"] == cameras[0]]
+    assert {(member["confirmed_timestamp_s"], member["frame_id"]) for member in own} == (
+        {(10, cameras[0] + "-15"), (25, cameras[0] + "-30")} if same_global else {(25, cameras[0] + "-30")}
+    )

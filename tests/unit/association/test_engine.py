@@ -243,6 +243,116 @@ def test_compatible_appearance_resolves_geometrically_ambiguous_candidates():
     assert result["global_id"] == next(item["global_id"] for item in original if item["track_id"] == 1)
 
 
+def appearance_frames(sequence: int, *, target: dict | None = None, occupied: bool = False) -> list[dict]:
+    """Keep two nearby people separable by current appearance in both views."""
+    anchors = [
+        track(1, 2, embedding=[1, 0], embedding_model="v1"),
+        track(2, 2.4, embedding=[0, 1], embedding_model="v1"),
+    ]
+    targets = [track(10, 2, embedding=[1, 0], embedding_model="v1") if target is None else target]
+    if occupied:
+        targets.append(track(20, 2.4, embedding=[0, 1], embedding_model="v1"))
+    return [frame("a", sequence, tracks=anchors), frame("b", sequence, tracks=targets)]
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "corroborated"),
+    [
+        ({"embedding": [1, 0], "embedding_model": "v1"}, True),
+        ({}, False),
+        ({"embedding": [1, 0], "embedding_model": "v2"}, False),
+        ({"embedding": [1, 0, 0], "embedding_model": "v1"}, False),
+    ],
+)
+def test_current_appearance_corroboration_requires_comparable_descriptors(descriptor, corroborated):
+    engine = AssociationEngine()
+    state, _, _ = engine.process(
+        {}, [item for i in range(10) for item in appearance_frames(i)], calibration()
+    )
+    original = next(local for local in state["locals"].values() if local["camera_id"] == "b")
+    state, updates, metrics = engine.process(
+        state, appearance_frames(10, target=track(10, 2.2, **descriptor)), calibration()
+    )
+    target = next(local for local in state["locals"].values() if local["camera_id"] == "b")
+    assert target["global_id"] == original["global_id"]
+    assert not metrics.get("identity_suspended_tracks")
+    assert all(item["ended_timestamp_s"] is None for item in updates)
+    assert target["corroborated_timestamp_s"] == (2 if corroborated else original["corroborated_timestamp_s"])
+    assert target["embedding"] == descriptor.get("embedding")
+    assert target["embedding_model"] == descriptor.get("embedding_model")
+
+
+def test_appearance_switch_at_crossing_quarantines_then_rebinds_after_repeated_confirmation():
+    engine = AssociationEngine()
+    state, original, _ = engine.process(
+        {}, [item for i in range(10) for item in appearance_frames(i)], calibration()
+    )
+    anchors = {item["track_id"]: item["global_id"] for item in original if item["camera_id"] == "a"}
+    changed = track(10, 2.2, embedding=[0, 1], embedding_model="v1")
+    state, updates, metrics = engine.process(state, appearance_frames(10, target=changed), calibration())
+    closed = next(item for item in updates if item["camera_id"] == "b")
+    assert closed["global_id"] == anchors[1]
+    assert closed["last_timestamp_s"] == 1.8
+    assert closed["ended_timestamp_s"] == 2
+    assert metrics["identity_suspended_tracks"] == 1
+    assert next(local for local in state["locals"].values() if local["camera_id"] == "b")["global_id"] is None
+    snapshot = json.loads(json.dumps(state))
+    observations = [item for i in range(11, 17) for item in appearance_frames(i, target=changed)]
+    resumed = engine.process(snapshot, observations, calibration())
+    assert resumed == engine.process(state, observations, calibration())
+    _, updates, metrics = resumed
+    reopened = next(item for item in updates if item["camera_id"] == "b")
+    assert reopened["global_id"] == anchors[2]
+    assert reopened["confirmed_timestamp_s"] >= 3
+    assert reopened["ended_timestamp_s"] is None
+    assert metrics["identity_rebound_tracks"] == 1
+    assert {item["track_id"]: item["global_id"] for item in updates if item["camera_id"] == "a"} == anchors
+
+
+def test_single_bad_descriptor_cannot_rebind_and_original_identity_can_recover():
+    engine = AssociationEngine()
+    state, original, _ = engine.process(
+        {}, [item for i in range(10) for item in appearance_frames(i)], calibration()
+    )
+    identity = next(item["global_id"] for item in original if item["camera_id"] == "b")
+    state, _, _ = engine.process(
+        state, appearance_frames(10, target=track(10, 2.2, embedding=[0, 1], embedding_model="v1")), calibration()
+    )
+    state, updates, _ = engine.process(
+        state, [item for i in range(11, 17) for item in appearance_frames(i)], calibration()
+    )
+    reopened = next(item for item in updates if item["camera_id"] == "b")
+    assert reopened["global_id"] == identity
+    assert reopened["confirmed_timestamp_s"] >= 3
+
+
+@pytest.mark.parametrize("alternative_descriptor", [{}, {"embedding": [0, 1], "embedding_model": "v2"}])
+def test_missing_or_incompatible_alternative_cannot_prove_appearance_switch(alternative_descriptor):
+    engine = AssociationEngine()
+    state, _, _ = engine.process(
+        {}, [item for i in range(10) for item in appearance_frames(i)], calibration()
+    )
+    observations = appearance_frames(10, target=track(10, 2.2, embedding=[0, 1], embedding_model="v1"))
+    observations[0]["tracks"][1] = track(2, 2.4, **alternative_descriptor)
+    _, updates, metrics = engine.process(state, observations, calibration())
+    assert not metrics.get("identity_suspended_tracks")
+    assert all(item["ended_timestamp_s"] is None for item in updates)
+
+
+def test_current_appearance_does_not_override_same_camera_occupancy():
+    engine = AssociationEngine()
+    state, _, _ = engine.process(
+        {}, [item for i in range(10) for item in appearance_frames(i, occupied=True)], calibration()
+    )
+    _, updates, metrics = engine.process(
+        state,
+        appearance_frames(10, target=track(10, 2.2, embedding=[0, 1], embedding_model="v1"), occupied=True),
+        calibration(),
+    )
+    assert not metrics.get("identity_suspended_tracks")
+    assert len({item["global_id"] for item in updates if item["camera_id"] == "b"}) == 2
+
+
 def test_zero_timing_uncertainty_and_publication_delay_are_supported():
     engine = AssociationEngine({"max_timing_uncertainty_s": 0, "new_identity_delay_s": 0})
     _, assignments, _ = engine.process({}, [frame(sequence=i, timing_uncertainty_s=0) for i in range(3)], calibration())
@@ -429,6 +539,229 @@ def test_reordered_confirmed_camera_does_not_move_world_filter_backwards():
     assert metrics["reordered_world_observations"] == 1
     assert state["world_motion"] == motion
     assert assignments[0]["camera_id"] == "b"
+
+
+@pytest.mark.parametrize("speed", [0, 0.3])
+@pytest.mark.parametrize("batched", [False, True])
+def test_small_cross_camera_reorder_links_identically_across_queue_batches(speed, batched):
+    engine = AssociationEngine()
+
+    def observation(camera: str, sequence: int, timestamp: float) -> dict:
+        return frame(camera, sequence, time=timestamp, tracks=[track(x=2 + speed * timestamp)])
+
+    state, emitted, _ = engine.process(
+        {}, [observation("a", i, i * 0.2) for i in range(6)], calibration()
+    )
+    identity = emitted[0]["global_id"]
+    for i in range(6, 16):
+        pair = [observation("a", i, i * 0.2), observation("b", i, i * 0.2 - 0.05)]
+        for chunk in ([pair] if batched else [[pair[0]], [pair[1]]]):
+            state, updates, metrics = engine.process(state, chunk, calibration())
+            emitted.extend(updates)
+            assert metrics.get("new_global_tracks", 0) == 0
+        assert state["world_motion"][identity]["observed_at"] == pytest.approx(1000 + i * 0.2)
+    assert {item["camera_id"] for item in emitted} == {"a", "b"}
+    assert {item["global_id"] for item in emitted} == {identity}
+
+
+def test_comparison_includes_newer_shared_world_observation_from_third_camera():
+    engine = AssociationEngine()
+    group = calibration()
+    group["document"]["cameras"].append({**copy.deepcopy(group["document"]["cameras"][0]), "camera_id": "c"})
+    group["report"]["cameras"].append({**copy.deepcopy(group["report"]["cameras"][0]), "camera_id": "c"})
+    state = {}
+    for i in range(10):
+        state, _, _ = engine.process(state, [frame("a", i), frame("b", i)], group)
+    identity = next(iter(state["world_motion"]))
+    emitted = []
+    for i in range(10, 20):
+        for camera, offset in (("a", 0), ("b", 0.1), ("c", 0.05)):
+            state, updates, metrics = engine.process(state, [frame(camera, i, time=i * 0.2 + offset)], group)
+            emitted.extend(updates)
+            assert metrics.get("new_global_tracks", 0) == 0
+        assert state["world_motion"][identity]["observed_at"] == pytest.approx(1000 + i * 0.2 + 0.1)
+    assert {item["camera_id"] for item in emitted} == {"a", "b", "c"}
+    assert {item["global_id"] for item in emitted} == {identity}
+
+
+def test_reordered_target_still_requires_fresh_independent_confirmation():
+    engine = AssociationEngine()
+    state, _ = seed(engine)
+    for i, timestamp in enumerate((0.7, 0.8, 0.9)):
+        state, updates, _ = engine.process(state, [frame("b", i, time=timestamp)], calibration())
+        assert updates == []
+    target = next(local for local in state["locals"].values() if local["camera_id"] == "b")
+    assert target["candidate_count"] == 1
+
+
+def test_reordered_target_keeps_ambiguity_and_lateness_gates():
+    engine = AssociationEngine()
+    state, _ = seed(engine, tracks=[track(1, 2), track(2, 2.4)])
+    for i in range(6, 15):
+        state, _, _ = engine.process(state, [frame("a", i, tracks=[track(1, 2), track(2, 2.4)])], calibration())
+        state, updates, metrics = engine.process(
+            state, [frame("b", i, time=i * 0.2 - 0.05, tracks=[track(10, 2.2)])], calibration()
+        )
+        assert updates == []
+        assert metrics["ambiguous_tracks"] == 1
+    _, updates, metrics = engine.process(state, [frame("b", 15, time=2.2)], calibration())
+    assert updates == []
+    assert metrics["late_frames"] == 1
+
+
+def crossing_frames(sequence: int, *, switched: bool = True) -> list[dict]:
+    """Two people cross; camera b may incorrectly retain its local ID."""
+    elapsed = sequence * 0.2
+    first, second = 2 + elapsed, 6 - elapsed
+    target = second if switched and elapsed > 2 else first
+    return [
+        frame("a", sequence, tracks=[track(1, first), track(2, second)]),
+        frame("b", sequence, tracks=[track(10, target)]),
+    ]
+
+
+def test_local_id_switch_creates_disjoint_intervals_without_merging_people():
+    engine = AssociationEngine()
+    state, original, _ = engine.process(
+        {}, [item for i in range(11) for item in crossing_frames(i)], calibration()
+    )
+    anchors = {item["track_id"]: item["global_id"] for item in original if item["camera_id"] == "a"}
+    assert len(set(anchors.values())) == 2
+    state, updates, metrics = engine.process(
+        state, [item for i in range(11, 24) for item in crossing_frames(i)], calibration()
+    )
+    intervals = [item for item in updates if item["camera_id"] == "b"]
+    assert len(intervals) == 2  # Both closures and confirmations survive one batch.
+    old, new = sorted(intervals, key=lambda item: item["confirmed_timestamp_s"])
+    assert old["global_id"] == anchors[1]
+    assert new["global_id"] == anchors[2]
+    assert old["last_timestamp_s"] < old["ended_timestamp_s"] < new["confirmed_timestamp_s"]
+    assert new["ended_timestamp_s"] is None
+    assert new["confirmed_timestamp_s"] - old["ended_timestamp_s"] >= engine.config["new_identity_delay_s"] - 1e-8
+    assert metrics["identity_suspended_tracks"] == metrics["identity_rebound_tracks"] == 1
+    assert set(state["world_motion"]) == set(anchors.values())
+    assert {item["track_id"]: item["global_id"] for item in updates if item["camera_id"] == "a"} == anchors
+
+
+def test_correctly_tracked_crossing_and_small_box_jitter_do_not_close_intervals():
+    engine = AssociationEngine()
+    state, emitted = {}, []
+    for i in range(24):
+        observations = crossing_frames(i, switched=False)
+        observations[1]["tracks"][0]["geometry"][0] += 5 * (-1) ** i
+        observations[1]["tracks"][0]["geometry"][2] += 5 * (-1) ** i
+        state, updates, metrics = engine.process(state, observations, calibration())
+        emitted.extend(updates)
+        assert not metrics.get("identity_suspended_tracks")
+    assert all(item["ended_timestamp_s"] is None for item in emitted)
+    assert len({item["global_id"] for item in emitted if item["camera_id"] == "b"}) == 1
+
+
+def test_one_contradictory_box_cannot_reassign_identity_and_original_can_recover():
+    engine = AssociationEngine()
+    state, emitted = {}, []
+
+    def observations(sequence: int, target: float = 2) -> list[dict]:
+        return [
+            frame("a", sequence, tracks=[track(1, 2), track(2, 3.2)]),
+            frame("b", sequence, tracks=[track(10, target)]),
+        ]
+
+    for i in range(10):
+        state, updates, _ = engine.process(state, observations(i), calibration())
+        emitted.extend(updates)
+    original = next(item["global_id"] for item in emitted if item["camera_id"] == "b")
+    state, updates, metrics = engine.process(state, observations(10, target=3.2), calibration())
+    closed = next(item for item in updates if item["camera_id"] == "b")
+    assert closed["global_id"] == original
+    assert closed["ended_timestamp_s"] == 2
+    assert metrics["identity_suspended_tracks"] == 1
+    reopened = []
+    for i in range(11, 20):
+        state, updates, _ = engine.process(state, observations(i), calibration())
+        reopened.extend(item for item in updates if item["camera_id"] == "b")
+    assert reopened
+    assert {item["global_id"] for item in reopened} == {original}
+    assert all(item["ended_timestamp_s"] is None for item in reopened)
+    assert reopened[0]["confirmed_timestamp_s"] >= 3
+
+
+def test_suspended_identity_waits_for_independent_evidence_and_survives_restart():
+    engine = AssociationEngine()
+    state, updates, _ = engine.process(
+        {}, [item for i in range(13) for item in crossing_frames(i)], calibration()
+    )
+    closed = next(item for item in updates if item["camera_id"] == "b")
+    assert closed["ended_timestamp_s"] is not None
+    snapshot = json.loads(json.dumps(state))
+    for i in range(13, 30):
+        state, updates, _ = engine.process(state, [crossing_frames(i)[1]], calibration())
+        assert updates == []
+    # A worker restart preserves the quarantine and repeated-evidence counter.
+    state, updates, metrics = engine.process(
+        snapshot, [item for i in range(13, 24) for item in crossing_frames(i)], calibration()
+    )
+    rebound = next(item for item in updates if item["camera_id"] == "b")
+    assert rebound["global_id"] != closed["global_id"]
+    assert rebound["ended_timestamp_s"] is None
+    assert metrics["identity_rebound_tracks"] == 1
+
+
+def test_latest_closed_durable_interval_is_not_restored_after_state_eviction():
+    engine = AssociationEngine()
+    _, assignments, _ = engine.process(
+        {}, [item for i in range(13) for item in crossing_frames(i)], calibration()
+    )
+    group = calibration()
+    group["prior_assignments"] = assignments
+    state, updates, _ = engine.process({}, crossing_frames(13), group)
+    assert all(item["camera_id"] == "a" for item in updates)
+    target = next(local for local in state["locals"].values() if local["camera_id"] == "b")
+    assert target["global_id"] is None and target["identity_suspended"]
+    for i in range(14, 24):
+        state, updates, _ = engine.process(state, crossing_frames(i), group)
+    target_assignment = next(item for item in updates if item["camera_id"] == "b")
+    assert target_assignment["global_id"] == next(
+        item["global_id"] for item in updates if item["camera_id"] == "a" and item["track_id"] == 2
+    )
+    assert target_assignment["confirmed_timestamp_s"] > 2.4
+
+
+def test_ambiguous_alternative_or_occupied_identity_cannot_rebind_published_local():
+    engine = AssociationEngine()
+    state = {}
+    for i in range(10):
+        state, _, _ = engine.process(
+            state,
+            [frame("a", i, tracks=[track(1, 2), track(2, 4), track(3, 4.3)]), frame("b", i, tracks=[track(10, 2)])],
+            calibration(),
+        )
+    before = next(local["global_id"] for local in state["locals"].values() if local["camera_id"] == "b")
+    # The long but permitted interval allows the local box to move plausibly;
+    # equally close people in the other camera do not justify a reassignment.
+    state, updates, metrics = engine.process(
+        state,
+        [frame("a", 15, tracks=[track(1, 2), track(2, 4), track(3, 4.3)]), frame("b", 15, tracks=[track(10, 4.15)])],
+        calibration(),
+    )
+    assert not metrics.get("identity_suspended_tracks")
+    assert next(item["global_id"] for item in updates if item["camera_id"] == "b") == before
+    # A second local already owns the otherwise uniquely matching alternative.
+    other = copy.deepcopy(
+        next(local for local in state["locals"].values() if local["camera_id"] == "a" and local["track_id"] == 2)
+    )
+    other.update(camera_id="b", session_id="session-b", track_id=20, position=[4.15, 5])
+    state["locals"][json.dumps(["b", "session-b", 1, 20], separators=(",", ":"))] = other
+    state, _, metrics = engine.process(
+        state,
+        [
+            frame("a", 16, tracks=[track(1, 2), track(2, 4.15)]),
+            frame("b", 16, tracks=[track(10, 4.15), track(20, 4.15)]),
+        ],
+        calibration(),
+    )
+    assert not metrics.get("identity_rebound_tracks")
+    assert not metrics.get("identity_suspended_tracks")
 
 
 def test_pruning_bounds_global_motion_state_and_covariance_is_finite():

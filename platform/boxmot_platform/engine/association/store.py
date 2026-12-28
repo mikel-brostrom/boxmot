@@ -7,12 +7,45 @@ import math
 from typing import Any
 from uuid import uuid4
 
+from boxmot_platform.association.limits import (
+    MAX_EMBEDDING_DIMENSIONS,
+    MAX_OBSERVATION_BYTES,
+    MAX_OBSERVATION_TRACKS,
+)
 from boxmot_platform.attributes.database import connect, ensure_schema, prune_association
 from boxmot_platform.attributes.streams import CameraLease
 
 _LOCK_NAMESPACE = 1095979855
-_MAX_PAYLOAD_BYTES = 262144
 _MAX_STATE_BYTES = 8388608
+_ASSIGNMENT_LOCAL_FIELDS = ("group_id", "calibration_epoch", "camera_id", "session_id", "generation", "track_id")
+_ASSIGNMENT_FIXED_FIELDS = (
+    *_ASSIGNMENT_LOCAL_FIELDS,
+    "calibration_version", "global_id", "first_seen", "first_timestamp_s", "confirmed_at", "confirmed_timestamp_s",
+)
+
+
+def _assignment_key(value: dict[str, Any]) -> tuple[Any, ...]:
+    """Identify a time-scoped binding without replacing an earlier segment."""
+    return tuple(value[name] for name in (*_ASSIGNMENT_LOCAL_FIELDS, "confirmed_timestamp_s"))
+
+
+def _merge_assignment(previous: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
+    """Extend an open interval or freeze it; published interval identities are immutable."""
+    if any(previous[name] != value[name] for name in _ASSIGNMENT_FIXED_FIELDS):
+        raise RuntimeError("Association attempted to replace an already confirmed global identity or interval.")
+    if previous["ended_timestamp_s"] is not None:
+        if any(previous[name] != value[name] for name in ("last_seen", "last_timestamp_s", "ended_timestamp_s")):
+            raise RuntimeError("Association attempted to advance or reopen a closed identity interval.")
+        return previous
+    if value["ended_timestamp_s"] is not None:
+        # A contradiction may withdraw an uncorroborated tail. Its last good
+        # observation is explicit; never extend that tail with GREATEST.
+        return value
+    return {
+        **value,
+        "last_seen": max(previous["last_seen"], value["last_seen"]),
+        "last_timestamp_s": max(previous["last_timestamp_s"], value["last_timestamp_s"]),
+    }
 
 
 def _json(value: Any) -> Any:
@@ -40,8 +73,8 @@ def _validate(payload: dict[str, Any]) -> int:
     if payload["timing_uncertainty_s"] < 0 or payload.get("clock_source") != "decoder_receipt":
         raise ValueError("Association timing metadata is invalid.")
     tracks = payload.get("tracks")
-    if not isinstance(tracks, list) or len(tracks) > 256:
-        raise ValueError("Association observations support at most 256 tracks.")
+    if not isinstance(tracks, list) or len(tracks) > MAX_OBSERVATION_TRACKS:
+        raise ValueError(f"Association observations support at most {MAX_OBSERVATION_TRACKS} tracks.")
     identifiers = set()
     for track in tracks:
         if not isinstance(track, dict) or type(track.get("track_id")) is not int:
@@ -63,15 +96,15 @@ def _validate(payload: dict[str, Any]) -> int:
         if "embedding" in track:
             embedding = track["embedding"]
             model = track.get("embedding_model")
-            if not isinstance(embedding, list) or not 1 <= len(embedding) <= 2048:
-                raise ValueError("Association appearance vectors must contain 1 to 2048 values.")
+            if not isinstance(embedding, list) or not 1 <= len(embedding) <= MAX_EMBEDDING_DIMENSIONS:
+                raise ValueError(f"Association appearance vectors must contain 1 to {MAX_EMBEDDING_DIMENSIONS} values.")
             if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in embedding):
                 raise ValueError("Association appearance vectors must be finite.")
             if not isinstance(model, str) or not 1 <= len(model) <= 256:
                 raise ValueError("Association appearance vectors require a bounded model identity.")
     size = len(json.dumps(payload, allow_nan=False, separators=(",", ":")).encode())
-    if size > _MAX_PAYLOAD_BYTES:
-        raise ValueError("Association observation exceeds 256 KiB.")
+    if size > MAX_OBSERVATION_BYTES:
+        raise ValueError("Association observation exceeds 1 MiB.")
     return size
 
 
@@ -324,10 +357,12 @@ class AssociationWorker:
             }
             if keys:
                 calibration["prior_assignments"] = self.db.execute(
-                    """SELECT a.* FROM boxmot_attributes.association_assignments a
+                    """SELECT DISTINCT ON(a.camera_id,a.session_id,a.generation,a.track_id) a.*
+                    FROM boxmot_attributes.association_assignments a
                     JOIN jsonb_to_recordset(%s) AS k(camera_id text,session_id text,generation bigint,track_id bigint)
                     USING(camera_id,session_id,generation,track_id)
-                    WHERE group_id=%s AND calibration_epoch=%s""",
+                    WHERE group_id=%s AND calibration_epoch=%s
+                    ORDER BY a.camera_id,a.session_id,a.generation,a.track_id,a.confirmed_timestamp_s DESC""",
                     (
                         _json([dict(zip(("camera_id", "session_id", "generation", "track_id"), key)) for key in keys]),
                         group_id,
@@ -355,34 +390,84 @@ class AssociationWorker:
             return {**metrics, "processed": len(rows), "stale_dropped": dropped}
 
     def _assignments(self, assignments: list[dict[str, Any]], epoch: int) -> None:
-        # One row per key within a statement; the engine can update a key several
-        # times in one batch as new observations confirm and extend it.
-        latest = {}
+        """Commit disjoint identity intervals atomically, retaining earlier evidence."""
+        latest: dict[tuple[Any, ...], dict[str, Any]] = {}
         for assignment in assignments:
             value = {**assignment, "calibration_epoch": epoch}
-            key = tuple(value[k] for k in ("group_id", "camera_id", "session_id", "generation", "track_id"))
-            latest[key] = value
+            times = [value[name] for name in (
+                "first_seen", "last_seen", "confirmed_at", "first_timestamp_s", "last_timestamp_s",
+                "confirmed_timestamp_s",
+            )]
+            ended = value["ended_timestamp_s"]
+            if ended is not None:
+                times.append(ended)
+            if (
+                not all(type(item) in (float, int) and math.isfinite(item) for item in times)
+                or not 0 <= value["first_timestamp_s"] <= value["confirmed_timestamp_s"] <= value["last_timestamp_s"]
+                or not value["first_seen"] <= value["confirmed_at"] <= value["last_seen"]
+                or (ended is not None and ended <= value["last_timestamp_s"])
+            ):
+                raise RuntimeError("Association identity interval has invalid time bounds.")
+            key = _assignment_key(value)
+            latest[key] = _merge_assignment(latest[key], value) if key in latest else value
         if not latest:
             return
-        written = self.db.execute(
-            """INSERT INTO boxmot_attributes.association_assignments AS a
-            (group_id,calibration_version,calibration_epoch,camera_id,session_id,generation,track_id,
-             global_id,first_seen,last_seen,confirmed_at,first_timestamp_s,last_timestamp_s,confirmed_timestamp_s)
-            SELECT group_id,calibration_version,calibration_epoch,camera_id,session_id,generation,track_id,
-             global_id,first_seen,last_seen,confirmed_at,first_timestamp_s,last_timestamp_s,confirmed_timestamp_s
-            FROM jsonb_to_recordset(%s) AS r(group_id text,calibration_version text,calibration_epoch bigint,
-             camera_id text,session_id text,generation bigint,track_id bigint,global_id text,
-             first_seen double precision,last_seen double precision,confirmed_at double precision,
-             first_timestamp_s double precision,last_timestamp_s double precision,
-             confirmed_timestamp_s double precision)
-            ON CONFLICT(group_id,calibration_epoch,camera_id,session_id,generation,track_id) DO UPDATE
-            SET last_seen=GREATEST(a.last_seen,excluded.last_seen),
-                last_timestamp_s=GREATEST(a.last_timestamp_s,excluded.last_timestamp_s)
-            WHERE a.global_id=excluded.global_id""",
-            (_json(list(latest.values())),),
-        ).rowcount
-        if written != len(latest):
-            raise RuntimeError("Association attempted to replace an already confirmed global identity.")
+        with self.db.transaction():
+            # Only intervals that can overlap this batch are read. The worker
+            # owns the database association lease; row locks also fence updates
+            # to existing intervals throughout validation and both writes.
+            existing = self.db.execute(
+                """WITH changed AS (
+                SELECT group_id,calibration_epoch,camera_id,session_id,generation,track_id,
+                       min(confirmed_timestamp_s) AS first_start
+                FROM jsonb_to_recordset(%s) AS r(group_id text,calibration_epoch bigint,camera_id text,
+                  session_id text,generation bigint,track_id bigint,confirmed_timestamp_s double precision)
+                GROUP BY group_id,calibration_epoch,camera_id,session_id,generation,track_id)
+                SELECT a.* FROM boxmot_attributes.association_assignments a JOIN changed k
+                USING(group_id,calibration_epoch,camera_id,session_id,generation,track_id)
+                WHERE a.ended_timestamp_s IS NULL OR a.ended_timestamp_s>=k.first_start FOR UPDATE OF a""",
+                (_json(list(latest.values())),),
+            ).fetchall()
+            combined = {_assignment_key(row): row for row in existing}
+            for key, value in latest.items():
+                if key in combined:
+                    latest[key] = _merge_assignment(combined[key], value)
+                combined[key] = latest[key]
+            intervals: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+            for key, value in combined.items():
+                intervals.setdefault(key[:-1], []).append(value)
+            for values in intervals.values():
+                ordered = sorted(values, key=lambda value: value["confirmed_timestamp_s"])
+                if any(
+                    old["ended_timestamp_s"] is None or old["ended_timestamp_s"] > new["confirmed_timestamp_s"]
+                    for old, new in zip(ordered, ordered[1:])
+                ):
+                    raise RuntimeError("Association identity intervals must not overlap.")
+            # Close old segments before inserting their replacements so the
+            # partial unique index permits exactly one open local binding.
+            for closed in (True, False):
+                values = [value for value in latest.values() if (value["ended_timestamp_s"] is not None) == closed]
+                if not values:
+                    continue
+                self.db.execute(
+                    """INSERT INTO boxmot_attributes.association_assignments AS a
+                    (group_id,calibration_version,calibration_epoch,camera_id,session_id,generation,track_id,
+                     global_id,first_seen,last_seen,confirmed_at,first_timestamp_s,last_timestamp_s,
+                     confirmed_timestamp_s,ended_timestamp_s)
+                    SELECT group_id,calibration_version,calibration_epoch,camera_id,session_id,generation,track_id,
+                     global_id,first_seen,last_seen,confirmed_at,first_timestamp_s,last_timestamp_s,
+                     confirmed_timestamp_s,ended_timestamp_s
+                    FROM jsonb_to_recordset(%s) AS r(group_id text,calibration_version text,calibration_epoch bigint,
+                     camera_id text,session_id text,generation bigint,track_id bigint,global_id text,
+                     first_seen double precision,last_seen double precision,confirmed_at double precision,
+                     first_timestamp_s double precision,last_timestamp_s double precision,
+                     confirmed_timestamp_s double precision,ended_timestamp_s double precision)
+                    ON CONFLICT(group_id,calibration_epoch,camera_id,session_id,generation,track_id,
+                                confirmed_timestamp_s) DO UPDATE
+                    SET last_seen=excluded.last_seen,last_timestamp_s=excluded.last_timestamp_s,
+                        ended_timestamp_s=excluded.ended_timestamp_s""",
+                    (_json(values),),
+                )
 
 
 def read_association_status(db: Any, cameras: list[str]) -> dict[str, Any]:
@@ -429,15 +514,18 @@ def read_track_assignments(
         JOIN boxmot_attributes.calibration_groups g ON g.id=a.group_id
         WHERE a.camera_id=%s AND a.session_id=%s AND a.generation=%s AND a.track_id=ANY(%s)
         AND (%s::double precision IS NULL OR %s BETWEEN confirmed_timestamp_s AND last_timestamp_s)
+        AND (%s::double precision IS NULL OR ended_timestamp_s IS NULL OR %s<ended_timestamp_s)
         AND (%s::jsonb IS NULL OR g.camera_ids <@ %s::jsonb)
         AND a.last_seen>=extract(epoch FROM clock_timestamp())-86400*COALESCE(
           (SELECT (policy->>'retention_days')::integer FROM boxmot_attributes.association_service WHERE id=1),7)
-        ORDER BY a.track_id,a.last_seen DESC LIMIT 256""",
+        ORDER BY a.track_id,a.confirmed_timestamp_s DESC,a.last_seen DESC LIMIT 256""",
         (
             camera_id,
             session_id,
             generation,
             track_ids[:256],
+            timestamp_s,
+            timestamp_s,
             timestamp_s,
             timestamp_s,
             _json(cameras) if cameras is not None else None,
@@ -489,6 +577,7 @@ def read_live_track_assignments(
         """SELECT a.* FROM boxmot_attributes.association_assignments a
         WHERE a.group_id=%s AND a.calibration_version=%s AND a.calibration_epoch=%s
           AND a.camera_id=%s AND a.session_id=%s AND a.generation=%s AND a.track_id=ANY(%s)
+          AND a.ended_timestamp_s IS NULL
         LIMIT 256""",
         (
             calibration["group_id"],

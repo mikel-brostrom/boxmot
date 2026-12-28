@@ -7,7 +7,7 @@ import json
 
 import numpy as np
 import pytest
-from boxmot_platform.association.motion import initialize_motion, predict_motion, update_motion
+from boxmot_platform.association.motion import initialize_motion, innovation_distance, predict_motion, update_motion
 
 
 def fitted_motion() -> dict:
@@ -61,3 +61,14 @@ def test_correction_caps_speed_preserves_covariance_and_rejects_reverse_time():
     assert np.linalg.eigvalsh(covariance).min() > 0
     with pytest.raises(ValueError, match="backwards"):
         update_motion(motion, prediction, [4, 2], 11, position_noise_m=0.15, max_speed_m_s=3)
+
+
+def test_predicted_target_covariance_contributes_to_common_time_comparison():
+    first = (np.array([2, 3, 0, 0]), np.diag([0.04, 0.09, 1, 1]))
+    covariance = np.array([[0.16, 0.03], [0.03, 0.25]])
+    distance, mahalanobis = innovation_distance(
+        first, np.array([2.2, 3.3]), position_noise_m=0, position_covariance=covariance
+    )
+    residual = np.array([0.2, 0.3])
+    assert distance == pytest.approx(np.linalg.norm(residual))
+    assert mahalanobis == pytest.approx(residual @ np.linalg.solve(first[1][:2, :2] + covariance, residual))

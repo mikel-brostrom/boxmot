@@ -10,6 +10,11 @@ import time
 from typing import Any
 
 from boxmot.engine.tracking.sinks import _json_tracks
+from boxmot_platform.association.limits import (
+    MAX_EMBEDDING_DIMENSIONS,
+    MAX_OBSERVATION_BYTES,
+    MAX_OBSERVATION_TRACKS,
+)
 from boxmot_platform.attributes.streams import OwnershipLost
 from boxmot_platform.engine.config.association import AssociationPublisherConfig
 
@@ -59,7 +64,7 @@ class AssociationPublisher:
                 return
         self._previous_clock = (clock, now)
         rows = _json_tracks(result, include_attributes=False)
-        if len(rows) > 256:
+        if len(rows) > MAX_OBSERVATION_TRACKS:
             self.dropped += 1
             self.reason = "too_many_tracks"
             return
@@ -81,7 +86,7 @@ class AssociationPublisher:
             if self.config.include_embeddings:
                 if embeddings is not None and 0 <= index < len(embeddings):
                     vector = embeddings[index].detach().cpu().tolist()
-                    if 1 <= len(vector) <= 2048 and all(
+                    if 1 <= len(vector) <= MAX_EMBEDDING_DIMENSIONS and all(
                         isinstance(x, (int, float)) and math.isfinite(x) for x in vector
                     ):
                         track.update(embedding=vector, embedding_model=self.config.embedding_model)
@@ -109,7 +114,7 @@ class AssociationPublisher:
             self.dropped += 1
             self.reason = "invalid_metadata"
             return
-        if size > 262144:
+        if size > MAX_OBSERVATION_BYTES:
             self.dropped += 1
             self.reason = "payload_limit"
             return

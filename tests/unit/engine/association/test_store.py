@@ -23,10 +23,15 @@ class RecordingEngine:
     def process(self, state, observations, calibration):
         count = state.get("count", 0) + len(observations)
         assignments = []
+        prior = {
+            tuple(value[name] for name in ("camera_id", "session_id", "generation", "track_id")): value
+            for value in calibration.get("prior_assignments", [])
+            if value["ended_timestamp_s"] is None
+        }
         for item in observations:
             for track in item["tracks"]:
-                assignments.append(
-                    {
+                key = (item["camera_id"], item["session_id"], item["generation"], track["track_id"])
+                value = {
                         "group_id": calibration["group_id"],
                         "calibration_version": calibration["version_id"],
                         "camera_id": item["camera_id"],
@@ -40,8 +45,13 @@ class RecordingEngine:
                         "first_timestamp_s": item["timestamp_s"],
                         "last_timestamp_s": item["timestamp_s"],
                         "confirmed_timestamp_s": item["timestamp_s"],
+                        "ended_timestamp_s": None,
                     }
-                )
+                if key in prior:
+                    for name in ("first_seen", "first_timestamp_s", "confirmed_at", "confirmed_timestamp_s"):
+                        value[name] = prior[key][name]
+                prior[key] = value
+                assignments.append(value)
         return {"count": count}, assignments, {"assignments": len(assignments)}
 
 
@@ -208,6 +218,31 @@ def test_queue_limits_evict_oldest_and_disclose_drops(setup):
     assert setup["publish"](4, limits=limits)["reason"] == "queue_size"
     assert count(setup, "association_observations") == 2
     assert setup["publish"](5, observed_at=time.time() - 100)["reason"] == "invalid_time"
+
+
+def test_full_lmbn_descriptors_are_persisted_and_durable_queue_bytes_stay_bounded(setup):
+    import torch
+    from boxmot_platform.association.limits import MAX_OBSERVATION_BYTES
+    from boxmot_platform.engine.association.store import _validate
+
+    vector = torch.linspace(-1, 1, 3584).tolist()
+    template = setup["observation"]()["tracks"][0]
+    tracks = [
+        {**template, "track_id": index, "embedding": vector, "embedding_model": "lmbn-n-cuhk03-d/default"}
+        for index in range(6)
+    ]
+    assert 256 * 1024 < _validate(setup["observation"](tracks=tracks)) <= MAX_OBSERVATION_BYTES
+    limits = {"max_queue_rows": 100, "max_queue_bytes": MAX_OBSERVATION_BYTES, "max_lag_s": 30}
+    for sequence in range(1, 4):
+        result = setup["publish"](sequence, tracks=tracks, limits=limits)
+        assert result["queued"] == 1
+    assert result["dropped"] > 0
+    rows = setup["db"].execute(
+        "SELECT sequence,payload,size FROM boxmot_attributes.association_observations ORDER BY sequence"
+    ).fetchall()
+    assert sum(row["size"] for row in rows) <= limits["max_queue_bytes"]
+    assert rows[-1]["sequence"] == 3
+    assert all(track["embedding"] == vector for row in rows for track in row["payload"]["tracks"])
 
 
 def test_calibration_reactivation_resets_state_preserves_history_and_drops_old_queue(setup):
@@ -403,3 +438,163 @@ def test_invalid_observations_do_not_advance_watermark(setup, change):
     with pytest.raises(ValueError):
         setup["publish"](**change)
     assert setup["publish"]()["queued"] == 1
+
+
+def _saved_assignment(setup):
+    """Publish one canonical interval for storage boundary tests."""
+    setup["publish"]()
+    worker = setup["worker"]()
+    worker.step()
+    row = setup["db"].execute("SELECT * FROM boxmot_attributes.association_assignments").fetchone()
+    return worker, row
+
+
+def _next_interval(previous, *, start=3.0, identity="replacement"):
+    """Create a separately confirmed binding after an explicit unresolved gap."""
+    return {
+        **previous,
+        "global_id": identity,
+        "first_seen": previous["last_seen"] + start,
+        "last_seen": previous["last_seen"] + start,
+        "confirmed_at": previous["last_seen"] + start,
+        "first_timestamp_s": start,
+        "last_timestamp_s": start,
+        "confirmed_timestamp_s": start,
+        "ended_timestamp_s": None,
+    }
+
+
+def test_interval_close_and_replacement_are_atomic_and_history_keeps_both_ids(setup):
+    worker, original = _saved_assignment(setup)
+    closed = {**original, "ended_timestamp_s": 2.0}
+    replacement = _next_interval(original)
+    # Input order does not expose two open rows or overwrite the old identity.
+    worker._assignments([replacement, closed], original["calibration_epoch"])
+    worker._assignments([closed, replacement], original["calibration_epoch"])
+    assert count(setup, "association_assignments") == 2
+    key = (setup["db"], setup["camera"], setup["session"], 1, [1])
+    assert read_track_assignments(*key, 1)[1]["global_id"] == original["global_id"]
+    assert read_track_assignments(*key, 2) == {}
+    assert read_track_assignments(*key, 2.9) == {}
+    assert read_track_assignments(*key, 3)[1]["global_id"] == "replacement"
+
+
+@pytest.mark.parametrize("change", ["identity", "reopen", "extend", "end"])
+def test_closed_intervals_cannot_change_identity_reopen_or_advance(setup, change):
+    worker, original = _saved_assignment(setup)
+    closed = {**original, "ended_timestamp_s": 2.0}
+    worker._assignments([closed], original["calibration_epoch"])
+    changed = {
+        "identity": {**closed, "global_id": "rewritten"},
+        "reopen": {**closed, "ended_timestamp_s": None},
+        "extend": {**closed, "last_timestamp_s": 1.5},
+        "end": {**closed, "ended_timestamp_s": 2.5},
+    }[change]
+    with pytest.raises(RuntimeError, match="already confirmed|closed"):
+        worker._assignments([changed], original["calibration_epoch"])
+    assert setup["db"].execute("SELECT * FROM boxmot_attributes.association_assignments").fetchone() == closed
+
+
+@pytest.mark.parametrize("new_start", [1.5, 2.0])
+def test_overlapping_intervals_reject_whole_batch_without_closing_old_binding(setup, new_start):
+    worker, original = _saved_assignment(setup)
+    closed = {**original, "ended_timestamp_s": 2.5}
+    with pytest.raises(RuntimeError, match="overlap"):
+        worker._assignments([closed, _next_interval(original, start=new_start)], original["calibration_epoch"])
+    assert setup["db"].execute("SELECT * FROM boxmot_attributes.association_assignments").fetchone() == original
+
+
+def test_closure_withdraws_only_uncorroborated_tail_and_preserves_interval_start(setup):
+    worker, original = _saved_assignment(setup)
+    extended = {**original, "last_timestamp_s": 5.0, "last_seen": original["last_seen"] + 4}
+    worker._assignments([extended], original["calibration_epoch"])
+    closed = {**original, "ended_timestamp_s": 2.0}
+    worker._assignments([closed], original["calibration_epoch"])
+    assert setup["db"].execute("SELECT * FROM boxmot_attributes.association_assignments").fetchone() == closed
+    assert read_track_assignments(setup["db"], setup["camera"], setup["session"], 1, [1], 4) == {}
+
+
+def test_restart_prior_lookup_returns_latest_closed_interval_not_earlier_identity(setup):
+    worker, original = _saved_assignment(setup)
+    later = {**_next_interval(original), "ended_timestamp_s": 4.0}
+    worker._assignments([{**original, "ended_timestamp_s": 2.0}, later], original["calibration_epoch"])
+    worker.close()
+    observed = []
+
+    class ClosedPriorEngine:
+        def process(self, state, observations, calibration):
+            observed.extend(calibration["prior_assignments"])
+            return state, [], {}
+
+    setup["publish"](5)
+    assert setup["worker"](engine=ClosedPriorEngine()).step()["processed"] == 1
+    assert observed == [later]
+
+
+def test_real_engine_switch_intervals_persist_without_merging_or_rewriting_history(setup):
+    from boxmot_platform.association.engine import AssociationEngine
+
+    from tests.unit.association.test_engine import calibration, crossing_frames
+
+    worker = setup["worker"]()
+    epoch = setup["db"].execute(
+        "SELECT max(id) AS epoch FROM boxmot_attributes.calibration_history WHERE group_id=%s", (setup["group"],)
+    ).fetchone()["epoch"]
+    scene = {**calibration(), "group_id": setup["group"], "version_id": setup["version"], "epoch": epoch}
+    engine, state = AssociationEngine(), {}
+    clock = time.time() - 10
+    original = None
+    for first, last in ((0, 11), (11, 24)):
+        observations = [
+            {**frame, "observed_at": clock + frame["timestamp_s"]}
+            for sequence in range(first, last) for frame in crossing_frames(sequence)
+        ]
+        state, updates, _ = engine.process(state, observations, scene)
+        worker._assignments(updates, epoch)
+        if original is None:
+            original = next(row for row in updates if row["camera_id"] == "b")
+    intervals = setup["db"].execute(
+        "SELECT * FROM boxmot_attributes.association_assignments WHERE group_id=%s AND camera_id='b' "
+        "ORDER BY confirmed_timestamp_s", (setup["group"],),
+    ).fetchall()
+    assert len(intervals) == 2
+    old, new = intervals
+    assert old["global_id"] == original["global_id"] != new["global_id"]
+    assert old["last_timestamp_s"] < old["ended_timestamp_s"] < new["confirmed_timestamp_s"]
+    key = (setup["db"], "b", "session-b", 1, [10])
+    assert read_track_assignments(*key, old["confirmed_timestamp_s"])[10]["global_id"] == old["global_id"]
+    assert read_track_assignments(*key, old["ended_timestamp_s"]) == {}
+    assert read_track_assignments(*key, new["confirmed_timestamp_s"])[10]["global_id"] == new["global_id"]
+
+
+def test_schema_twelve_upgrade_preserves_existing_identity_and_requires_explicit_upgrade(setup):
+    from boxmot_platform.attributes.database import SCHEMA_VERSION
+    from psycopg import errors
+
+    from boxmot.utils.config import ConfigurationError
+
+    _, original = _saved_assignment(setup)
+    db = setup["db"]
+    with db.transaction(force_rollback=True):
+        db.execute("DROP INDEX boxmot_attributes.association_assignment_open")
+        db.execute("ALTER TABLE boxmot_attributes.association_assignments DROP CONSTRAINT association_assignments_pkey")
+        db.execute("ALTER TABLE boxmot_attributes.association_assignments DROP COLUMN ended_timestamp_s")
+        db.execute("ALTER TABLE boxmot_attributes.association_assignments ADD PRIMARY KEY "
+                   "(group_id,calibration_epoch,camera_id,session_id,generation,track_id)")
+        db.execute("COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:12'")
+        before = db.execute("SELECT * FROM boxmot_attributes.association_assignments").fetchone()
+        with pytest.raises(ConfigurationError, match="upgrade"):
+            ensure_schema(db)
+        ensure_schema(db, upgrade=True)
+        ensure_schema(db, upgrade=True)
+        assert db.execute("SELECT * FROM boxmot_attributes.association_assignments").fetchone() == {
+            **before, "ended_timestamp_s": None,
+        } == original
+        assert db.execute("SELECT obj_description(oid,'pg_namespace') AS version FROM pg_namespace "
+                          "WHERE nspname='boxmot_attributes'").fetchone()["version"] == SCHEMA_VERSION
+        # A second open interval for this exact local key is also fenced by PostgreSQL.
+        with pytest.raises(errors.UniqueViolation), db.transaction():
+            db.execute("INSERT INTO boxmot_attributes.association_assignments SELECT "
+                       "group_id,calibration_version,calibration_epoch,camera_id,session_id,generation,track_id,"
+                       "'other',first_seen,last_seen+3,confirmed_at,first_timestamp_s,last_timestamp_s+3,"
+                       "confirmed_timestamp_s+3,NULL FROM boxmot_attributes.association_assignments")

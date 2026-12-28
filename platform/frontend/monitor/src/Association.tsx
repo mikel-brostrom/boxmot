@@ -200,7 +200,11 @@ export function GlobalIdentity({
         <>
           <ul className="association-members" aria-label="Linked camera tracks">
             {members.map((member) => {
-              const selected = identityKey(member) === identityKey(selection);
+              const selected =
+                identityKey(member) === identityKey(selection) &&
+                member.calibration_epoch === assignment.calibration_epoch &&
+                member.confirmed_timestamp_s ===
+                  assignment.confirmed_timestamp_s;
               const location =
                 member.frame_id && member.seen !== null
                   ? { ...member, frame_id: member.frame_id, seen: member.seen }
@@ -222,7 +226,9 @@ export function GlobalIdentity({
                 </>
               );
               return (
-                <li key={`${member.calibration_epoch}:${identityKey(member)}`}>
+                <li
+                  key={`${member.calibration_epoch}:${identityKey(member)}:${member.confirmed_timestamp_s}`}
+                >
                   {location ? (
                     <button
                       type="button"

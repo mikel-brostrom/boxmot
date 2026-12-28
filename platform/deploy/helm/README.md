@@ -30,8 +30,8 @@ live health and transient exact tracking frames independently of PostgreSQL.
 Retained history remains accessible while a camera worker is
 stopped. No camera source credentials or database URLs reach the browser.
 
-Existing schema version 1–11 databases need the guide's explicit additive
-upgrade to **schema version 12** before starting updated clients, even when
+Existing schema version 1–12 databases need the guide's explicit additive
+upgrade to **schema version 13** before starting updated clients, even when
 association is disabled. Stop every database client before upgrading, including
 the dashboard, calibration worker and association service. Use a unique migration ID such as
 `v12-001`; the chart does not run upgrade hooks. The upgrade

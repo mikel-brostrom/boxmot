@@ -62,12 +62,22 @@ def predict_motion(
 
 
 def innovation_distance(
-    prediction: tuple[np.ndarray, np.ndarray], position: list[float], *, position_noise_m: float
+    prediction: tuple[np.ndarray, np.ndarray],
+    position: list[float] | np.ndarray,
+    *,
+    position_noise_m: float,
+    position_covariance: np.ndarray | None = None,
 ) -> tuple[float, float]:
-    """Return Euclidean and squared Mahalanobis residuals in the floor plane."""
+    """Compare a floor observation or independently predicted position.
+
+    A predicted target contributes its full position covariance, including
+    velocity uncertainty accumulated while advancing to the comparison time.
+    """
     mean, covariance = prediction
     residual = np.asarray(position, dtype=np.float64) - mean[:2]
     innovation = covariance[:2, :2] + np.eye(2) * position_noise_m**2
+    if position_covariance is not None:
+        innovation = innovation + position_covariance
     return float(np.linalg.norm(residual)), float(residual @ np.linalg.solve(innovation, residual))
 
 

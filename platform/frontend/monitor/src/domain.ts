@@ -63,6 +63,8 @@ export type AssociationAssignment = Identity & {
   first_timestamp_s: number;
   last_timestamp_s: number;
   confirmed_timestamp_s: number;
+  // Exclusive source-time boundary when a local ID stops identifying this person.
+  ended_timestamp_s?: number | null;
   // The live gateway verified this immutable local binding against the active epoch.
   live_identity_confirmed?: boolean;
 };

@@ -24,6 +24,8 @@ export function cameraTrackPresentation(
     assignment.generation === frame.generation &&
     assignment.track_id === track.track_id &&
     frame.timestamp_s >= assignment.confirmed_timestamp_s &&
+    (assignment.ended_timestamp_s == null ||
+      frame.timestamp_s < assignment.ended_timestamp_s) &&
     (liveIdentity || frame.timestamp_s <= assignment.last_timestamp_s)
   ) {
     return {

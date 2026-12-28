@@ -143,6 +143,9 @@ projection helper translates world motion and covariance into target-camera pixe
 without injecting state into those local trackers. Ambiguous matches remain unresolved.
 Confirmed links in **Live view** share a global `G…` label and color across
 cameras; `L…` labels identify camera-local tracks without a confirmed link.
+The object list and inspector use the same shared ID. Repeated evidence of a
+local tracker switching people can start a new identity interval while preserving
+the earlier person's history; uncertain changes remain unresolved.
 An established link stays with the same local track through gaps in motion
 updates. The monitor revalidates its calibration epoch and allows at most two
 seconds without a successful refresh; historical evidence stays time-bounded.
@@ -170,7 +173,7 @@ rule type and review status to filter its inbox. Live region counts, queue dwell
 statistics and a time-weighted activity heatmap use the same observed tracks.
 The [incident overlay](deploy/helm/examples/incidents.yaml)
 sets independent per-camera age, count and byte limits; existing databases need
-the explicit schema upgrade (currently version 12).
+the explicit schema upgrade (currently version 13).
 
 <table>
   <thead>

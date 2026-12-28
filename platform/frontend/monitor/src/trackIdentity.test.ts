@@ -228,3 +228,58 @@ test("a new confirmed epoch replaces a live identity immediately instead of pres
   assert.notEqual(next.label, previous.label);
   assert.notEqual(next.color, previous.color);
 });
+
+test("closed local identity intervals exclude the end boundary even with live proof", () => {
+  const closed = {
+    ...track,
+    association: {
+      ...assignment,
+      ended_timestamp_s: 12,
+      live_identity_confirmed: true,
+    },
+  };
+  for (const live of [false, true]) {
+    const observed = { ...frame, live_blob: new Blob() };
+    assert.equal(
+      cameraTrackPresentation(
+        { ...observed, timestamp_s: 11.99 },
+        closed,
+        "all",
+        live,
+      ).globalId,
+      globalId,
+    );
+    for (const timestamp_s of [12, 12.01, 20])
+      assert.equal(
+        cameraTrackPresentation(
+          { ...observed, timestamp_s },
+          closed,
+          "all",
+          live,
+        ).globalId,
+        null,
+      );
+    const replacement = {
+      ...track,
+      association: {
+        ...assignment,
+        global_id: "replacement-person",
+        confirmed_timestamp_s: 12,
+        ended_timestamp_s: null,
+      },
+    };
+    assert.equal(
+      cameraTrackPresentation(
+        { ...observed, timestamp_s: 12 },
+        replacement,
+        "all",
+        live,
+      ).globalId,
+      "replacement-person",
+    );
+    assert.equal(
+      cameraTrackPresentation(observed, replacement, "all", live).globalId,
+      null,
+    );
+  }
+});

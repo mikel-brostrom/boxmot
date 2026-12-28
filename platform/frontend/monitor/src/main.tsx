@@ -1296,10 +1296,26 @@ function ObservationWorkspace({
   const rawSelectedTrack = selectedFrame?.tracks.find(
     (t) => t.track_id === selection?.track_id,
   );
+  const selectedPresentation =
+    selectedFrame &&
+    rawSelectedTrack &&
+    workspace === "monitor" &&
+    cameras.find((camera) => camera.id === selectedFrame.camera_id)
+      ?.source_type !== "recording"
+      ? cameraTrackPresentation(
+          selectedFrame,
+          rawSelectedTrack,
+          scope,
+          at === null && Boolean(matching),
+        )
+      : null;
   const selectedTrack = rawSelectedTrack
     ? {
         ...rawSelectedTrack,
-        association: associationInScope(rawSelectedTrack.association, scope),
+        association:
+          selectedPresentation && !selectedPresentation.globalId
+            ? null
+            : associationInScope(rawSelectedTrack.association, scope),
       }
     : undefined;
   const rows = (
@@ -1861,6 +1877,19 @@ function ObservationWorkspace({
                           const key = identityKey(row),
                             selected = selectionId === key;
                           const frame = displayedFrames[row.camera_id];
+                          const presentation =
+                            workspace === "monitor" &&
+                            frame?.id === row.frame_id &&
+                            cameras.find(
+                              (camera) => camera.id === row.camera_id,
+                            )?.source_type !== "recording"
+                              ? cameraTrackPresentation(
+                                  frame,
+                                  row,
+                                  scope,
+                                  at === null,
+                                )
+                              : null;
                           return (
                             <tr
                               key={key}
@@ -1887,11 +1916,21 @@ function ObservationWorkspace({
                                   <span>
                                     <strong>
                                       {label(row)}{" "}
-                                      <span className="mono">
-                                        T{row.track_id}
+                                      <span
+                                        className="mono"
+                                        title={presentation?.title}
+                                        style={{ color: presentation?.color }}
+                                        data-global-id={
+                                          presentation?.globalId || undefined
+                                        }
+                                      >
+                                        {presentation?.label ||
+                                          `T${row.track_id}`}
                                       </span>
                                     </strong>
                                     <small>
+                                      {presentation &&
+                                        `Local L${row.track_id} · `}
                                       Session {row.session_id.slice(0, 8)}
                                     </small>
                                   </span>
@@ -2055,16 +2094,30 @@ function ObservationWorkspace({
                       </div>
                       <div className="object-title">
                         <div>
-                          <span className="eyebrow">CAMERA TRACK</span>
+                          <span className="eyebrow">
+                            {selectedPresentation?.globalId
+                              ? "GLOBAL TRACK"
+                              : "CAMERA TRACK"}
+                          </span>
                           <h2>
                             {label(selectedTrack)}{" "}
-                            <span className="mono">
-                              T{selectedTrack.track_id}
+                            <span
+                              className="mono"
+                              title={selectedPresentation?.title}
+                              style={{ color: selectedPresentation?.color }}
+                              data-global-id={
+                                selectedPresentation?.globalId || undefined
+                              }
+                            >
+                              {selectedPresentation?.label ||
+                                `T${selectedTrack.track_id}`}
                             </span>
                           </h2>
                           <p>
-                            {selection.camera_id} · Session{" "}
-                            {selection.session_id.slice(0, 8)}
+                            {selection.camera_id} ·{" "}
+                            {selectedPresentation &&
+                              `Local L${selectedTrack.track_id} · `}
+                            Session {selection.session_id.slice(0, 8)}
                           </p>
                         </div>
                         <span className="tag">{selectedState}</span>

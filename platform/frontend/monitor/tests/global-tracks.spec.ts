@@ -149,6 +149,10 @@ const track = (page: Page, camera: string, id: number) =>
     name: `Select Person track ${id}`,
     exact: true,
   });
+const objectRow = (page: Page, camera: string) =>
+  page.locator(".object-section tbody tr").filter({
+    has: page.getByRole("cell", { name: camera, exact: true }),
+  });
 
 test("the same global object keeps its label and color on both live cameras and local reselection", async ({
   page,
@@ -164,7 +168,24 @@ test("the same global object keeps its label and color on both live cameras and 
   );
   await expect(second.locator("polygon")).toHaveCSS("stroke", color);
   await expect(second.locator("text")).toHaveCSS("fill", color);
+  for (const [camera, localId] of [
+    ["terrace-0", 7],
+    ["terrace-1", 82],
+  ] as const) {
+    const row = objectRow(page, camera);
+    await expect(row.locator("strong")).toHaveText("Person G72b39b31");
+    await expect(row.locator("strong .mono")).toHaveCSS("color", color);
+    await expect(row).toContainText(`Local L${localId}`);
+  }
   await first.click();
+  await expect(page.locator(".object-title h2")).toHaveText("Person G72b39b31");
+  await expect(page.locator(".object-title h2 .mono")).toHaveCSS(
+    "color",
+    color,
+  );
+  await expect(page.locator(".object-title p")).toContainText(
+    "terrace-0 · Local L7",
+  );
   await expect(first).toHaveAttribute("aria-pressed", "true");
   await expect(second).toHaveAttribute("aria-pressed", "false");
   await expect(
@@ -177,6 +198,10 @@ test("the same global object keeps its label and color on both live cameras and 
   await second.locator("polygon").click();
   await expect(second).toHaveAttribute("aria-pressed", "true");
   await expect(first).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".object-title h2")).toHaveText("Person G72b39b31");
+  await expect(page.locator(".object-title p")).toContainText(
+    "terrace-1 · Local L82",
+  );
 
   // A new local fragment can be linked to the same global object without changing its appearance.
   state.frames.set("terrace-1", frame("terrace-1", 83, 251));
@@ -198,13 +223,33 @@ test("pending local tracks become global only after confirmation and scope chang
   const second = track(page, "terrace-1", 82);
   await expect(second.locator("text")).toHaveText("Person · L82");
   await expect(second).not.toHaveAttribute("data-global-id");
+  await expect(objectRow(page, "terrace-1").locator("strong")).toHaveText(
+    "Person L82",
+  );
+  await second.click();
+  await expect(page.locator(".object-title h2")).toHaveText("Person L82");
+  await expect(
+    page.getByRole("region", { name: "Global identity", exact: true }),
+  ).toHaveCount(0);
   state.frames.set("terrace-1", frame("terrace-1", 82, 252));
   await expect(second.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(objectRow(page, "terrace-1").locator("strong")).toHaveText(
+    "Person G72b39b31",
+  );
+  await expect(page.locator(".object-title h2")).toHaveText("Person G72b39b31");
   await page
     .getByRole("combobox", { name: "Camera group", exact: true })
     .selectOption("group:another");
   await expect(second.locator("text")).toHaveText("Person · L82");
   await expect(second).not.toHaveAttribute("data-global-id");
+  await expect(objectRow(page, "terrace-1").locator("strong")).toHaveText(
+    "Person L82",
+  );
+  await second.click();
+  await expect(page.locator(".object-title h2")).toHaveText("Person L82");
+  await expect(
+    page.getByRole("region", { name: "Global identity", exact: true }),
+  ).toHaveCount(0);
   await page
     .getByRole("combobox", { name: "Camera group", exact: true })
     .selectOption("group:terrace");
@@ -285,17 +330,56 @@ test("live identity stays stable through advancing frames with old motion eviden
     );
     await expect(first.locator("text")).toHaveText("Person · G72b39b31");
     await expect(first.locator("polygon")).toHaveCSS("stroke", color);
+    await expect(objectRow(page, "terrace-0").locator("strong")).toHaveText(
+      "Person G72b39b31",
+    );
   }
+  await first.click();
+  await expect(page.locator(".object-title h2")).toHaveText("Person G72b39b31");
   const slider = page.getByRole("slider", {
     name: "Playback time",
     exact: true,
   });
   const latest = Number(await slider.getAttribute("max"));
+  state.frames.set("terrace-0", {
+    ...state.frames.get("terrace-0")!,
+    captured_at_unix_s: latest - 2,
+  });
   await slider.fill(String(latest - 1));
   await expect(first.locator("text")).toHaveText("Person · L7");
+  await expect(objectRow(page, "terrace-0").locator("strong")).toHaveText(
+    "Person L7",
+  );
+  // Inspect the returned historical frame after seeking.
+  await first.click();
+  await expect(page.locator(".object-title h2")).toHaveText("Person L7");
+  await expect(
+    page.getByRole("region", { name: "Global identity", exact: true }),
+  ).toHaveCount(0);
   await page.getByRole("button", { name: "Live", exact: true }).click();
   await expect(first.locator("text")).toHaveText("Person · G72b39b31");
 
+  // A contradictory local-ID switch closes the previous interval even if a
+  // delayed packet still includes its old live proof.
+  state.frames.set("terrace-0", {
+    ...current,
+    id: "closed-interval",
+    timestamp_s: 27,
+    tracks: [
+      {
+        ...current.tracks[0],
+        association: {
+          ...current.tracks[0].association!,
+          ended_timestamp_s: 27,
+        },
+      },
+    ],
+  });
+  await expect(first.locator("text")).toHaveText("Person · L7");
+  await expect(objectRow(page, "terrace-0").locator("strong")).toHaveText(
+    "Person L7",
+  );
+  await expect(page.locator(".object-title h2")).toHaveText("Person L7");
   state.frames.set("terrace-0", {
     ...current,
     id: "invalidated-epoch",
@@ -305,14 +389,13 @@ test("live identity stays stable through advancing frames with old motion eviden
   await expect(first.locator("text")).toHaveText("Person · L7");
   state.frames.set("terrace-0", {
     ...current,
-    id: "new-epoch",
+    id: "new-interval",
     timestamp_s: 28,
     tracks: [
       {
         ...current.tracks[0],
         association: {
           ...current.tracks[0].association!,
-          calibration_epoch: 2,
           global_id: "a9c39b31-9c55-5e86-80ea-6e078b30e3cd",
           confirmed_timestamp_s: 27,
           last_timestamp_s: 27,
@@ -322,6 +405,53 @@ test("live identity stays stable through advancing frames with old motion eviden
   });
   await expect(first.locator("text")).toHaveText("Person · Ga9c39b31");
   await expect(first.locator("polygon")).not.toHaveCSS("stroke", color);
+  await expect(objectRow(page, "terrace-0").locator("strong")).toHaveText(
+    "Person Ga9c39b31",
+  );
+  await expect(page.locator(".object-title h2")).toHaveText("Person Ga9c39b31");
+  expect(state.errors).toEqual([]);
+  expect(state.writes).toEqual([]);
+});
+
+test("linked-camera history distinguishes separate intervals for the same local track", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  const current = state.frames.get("terrace-0")!;
+  const assignment = current.tracks[0].association!;
+  await page.route("**/api/association/identities/*", (route) =>
+    route.fulfill({
+      json: {
+        global_id: globalId,
+        truncated: false,
+        members: [
+          {
+            ...assignment,
+            confirmed_timestamp_s: 1,
+            last_timestamp_s: 2,
+            ended_timestamp_s: 3,
+            frame_id: "older-interval",
+            seen: current.captured_at_unix_s - 8,
+          },
+          {
+            ...assignment,
+            ended_timestamp_s: null,
+            frame_id: current.id,
+            seen: current.captured_at_unix_s,
+          },
+        ],
+      },
+    }),
+  );
+  await track(page, "terrace-0", 7).click();
+  const members = page
+    .getByRole("list", { name: "Linked camera tracks", exact: true })
+    .locator("li");
+  await expect(members).toHaveCount(2);
+  await expect(members.first().locator(".association-current")).toHaveCount(0);
+  await expect(members.last().locator(".association-current")).toHaveText(
+    "Selected",
+  );
   expect(state.errors).toEqual([]);
   expect(state.writes).toEqual([]);
 });
