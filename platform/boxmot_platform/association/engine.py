@@ -13,11 +13,13 @@ import json
 import math
 import uuid
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
 from boxmot_platform.association.limits import MAX_EMBEDDING_DIMENSIONS
+from boxmot_platform.association.matching import MAX_COMPONENT_VERTICES, candidate_components, joint_assignment
 from boxmot_platform.association.motion import (
     initialize_motion,
     innovation_distance,
@@ -73,6 +75,15 @@ def _embedding(track: dict[str, Any]) -> tuple[list[float] | None, str | None]:
     if not math.isfinite(norm) or norm < 1e-12:
         raise ValueError("An embedding must have nonzero finite length.")
     return (vector / norm).tolist(), model
+
+
+@dataclass(frozen=True)
+class _OverlapMatches:
+    """Immutable pair choices from complete, near-time camera observations."""
+
+    peers: dict[str, tuple[str, ...]]
+    ambiguous: frozenset[str]
+    current: frozenset[str]
 
 
 class AssociationEngine:
@@ -274,8 +285,11 @@ class AssociationEngine:
                 updated_locals[local_key] = local
                 if local["global_id"] is not None:
                     published_locals.setdefault((local["camera_id"], local["global_id"]), {})[local_key] = local
-            contradicted = self._contradicted_locals(result, updated_locals)
-            for closed in self._rebind_singletons(result, updated_locals, previous_endpoints, set(contradicted)):
+            overlap = self._joint_overlap(result, frame, updated_locals, metrics)
+            contradicted = self._contradicted_locals(result, updated_locals, overlap)
+            for closed in self._rebind_singletons(
+                result, updated_locals, previous_endpoints, set(contradicted), overlap
+            ):
                 closed_key = _key(closed["camera_id"], closed["session_id"], closed["generation"], closed["track_id"])
                 singleton_closures[_key(closed_key, closed["confirmed_timestamp_s"])] = closed
             for local_key in contradicted:
@@ -287,7 +301,7 @@ class AssociationEngine:
                     metrics["identity_suspended_tracks"] += 1
             for local_key, local in updated_locals.items():
                 if local["global_id"] is None:
-                    self._associate(result, local, metrics)
+                    self._associate(result, local_key, local, overlap, metrics)
                 if local["global_id"] is not None:
                     self._update_world_motion(result, local, metrics)
                     assignments[_key(local_key, local["confirmed_timestamp_s"])] = self._assignment(result, local)
@@ -466,8 +480,154 @@ class AssociationEngine:
         )
         return distance, mahalanobis, compatible
 
+    def _joint_overlap(
+        self,
+        state: dict[str, Any],
+        frame: dict[str, Any],
+        updated: dict[str, dict[str, Any]],
+        metrics: Counter[str],
+    ) -> _OverlapMatches:
+        """Match whole current camera views before any global ownership changes.
+
+        Consumption cursors identify the exact latest frame, including empty or
+        rejected frames. A track absent from that frame cannot masquerade as a
+        current detection. Independent motion brings near-time observations to
+        a common forward time; neither a fused identity nor its UUID is a cost.
+        """
+        latest: dict[str, tuple[tuple[float, int, str], str]] = {}
+        for stream_key, cursor in state["streams"].items():
+            camera, session, generation = json.loads(stream_key)
+            order = (cursor["observed_at"], generation, session)
+            if camera not in latest or order > latest[camera][0]:
+                latest[camera] = (order, stream_key)
+        views: dict[str, dict[str, dict[str, Any]]] = {}
+        for key, local in state["locals"].items():
+            camera = local["camera_id"]
+            stream_key = _key(camera, local["session_id"], local["generation"])
+            cursor = state["streams"].get(stream_key)
+            if (
+                camera not in latest
+                or latest[camera][1] != stream_key
+                or cursor["sequence"] != local["sequence"]
+                or cursor["observed_at"] != local["last_seen"]
+                or abs(local["last_seen"] - frame["observed_at"]) > self.config["max_time_skew_s"]
+            ):
+                continue
+            views.setdefault(camera, {})[key] = local
+        peers: dict[str, list[str]] = {}
+        current_rows = updated.keys() & views.get(frame["camera_id"], {}).keys()
+        # A late observation from a superseded camera session is not the
+        # current source view either. It cannot create an overlap identity or
+        # silently fall back to a new identity or stale-source handoff.
+        ambiguous: set[str] = updated.keys() - current_rows
+        rows = sorted(current_rows)
+        for camera, view in sorted(views.items()):
+            if camera == frame["camera_id"] or not rows:
+                continue
+            columns = sorted(view)
+            if len(rows) * len(columns) > 65536:
+                metrics["joint_oversized_components"] += 1
+                ambiguous.update(rows)
+                ambiguous.update(columns)
+                continue
+            costs = np.zeros((len(rows), len(columns)), dtype=np.float64)
+            allowed = np.zeros_like(costs, dtype=bool)
+            for row, key in enumerate(rows):
+                local = updated[key]
+                for column, other_key in enumerate(columns):
+                    other = view[other_key]
+                    raw_bound = self.config["max_distance_m"] + self.config["max_speed_m_s"] * (
+                        abs(local["last_seen"] - other["last_seen"]) + local["uncertainty"] + other["uncertainty"]
+                    )
+                    if math.dist(local["position"], other["position"]) > raw_bound:
+                        continue
+                    if local.get("embedding") is not None and other.get("embedding") is not None:
+                        appearance = self._appearance_match(local, other)
+                        if appearance is not True:
+                            metrics["joint_appearance_rejected_pairs"] += 1
+                            metric = (
+                                "incompatible_embeddings" if appearance is None else "appearance_rejected_candidates"
+                            )
+                            metrics[metric] += 1
+                            continue
+                    allowed[row, column] = True
+            # Bound expensive motion comparisons before computing every dense
+            # pair. Cheap gates form a conservative superset of the final graph;
+            # overflowing a component is an abstention, never a greedy match.
+            for component_rows, component_columns in candidate_components(allowed):
+                if len(component_rows) + len(component_columns) > MAX_COMPONENT_VERTICES:
+                    metrics["joint_oversized_components"] += 1
+                    ambiguous.update(rows[index] for index in component_rows)
+                    ambiguous.update(columns[index] for index in component_columns)
+                    allowed[np.ix_(component_rows, component_columns)] = False
+                    continue
+                for row in component_rows:
+                    local = updated[rows[row]]
+                    for column in component_columns:
+                        if not allowed[row, column]:
+                            continue
+                        other = view[columns[column]]
+                        forward = self._motion_comparison(local, other, other["motion"])
+                        reverse = self._motion_comparison(other, local, local["motion"])
+                        if forward is None or reverse is None or not forward[2] or not reverse[2]:
+                            metrics["joint_motion_rejected_pairs"] += 1
+                            allowed[row, column] = False
+                            continue
+                        costs[row, column] = (forward[0] + reverse[0]) / 2
+            solution = joint_assignment(
+                costs,
+                allowed=allowed,
+                row_keys=rows,
+                column_keys=columns,
+                # Preserve the configured distance for an isolated pair: its
+                # alternative is to leave both endpoints unmatched. Competing
+                # whole assignments must still clear the ambiguity margin.
+                unmatched_cost=(self.config["max_distance_m"] + self.config["ambiguity_margin_m"]) / 2,
+                ambiguity_margin=self.config["ambiguity_margin_m"],
+            )
+            metrics["joint_matched_pairs"] += len(solution.pairs)
+            metrics["joint_ambiguous_pairs"] += len(solution.ambiguous_pairs)
+            metrics["joint_oversized_components"] += solution.oversized_components
+            for row, column in solution.pairs:
+                peers.setdefault(rows[row], []).append(columns[column])
+                peers.setdefault(columns[column], []).append(rows[row])
+            for row, column in solution.ambiguous_pairs:
+                ambiguous.add(rows[row])
+                ambiguous.add(columns[column])
+                # Unselected competitors must not invent a separate identity
+                # while the assignment cannot distinguish them from this pair.
+                ambiguous.update(rows[index] for index in solution.unmatched_rows if allowed[index, column])
+                ambiguous.update(columns[index] for index in solution.unmatched_columns if allowed[row, index])
+            if solution.oversized_components:
+                # Preserve the bounded solver's abstention through callers;
+                # capacity overflow must never silently become a greedy link.
+                ambiguous.update(rows[index] for index in solution.unmatched_rows if allowed[index].any())
+                ambiguous.update(columns[index] for index in solution.unmatched_columns if allowed[:, index].any())
+        identity_rows: dict[str, set[str]] = {}
+        for key, selected in peers.items():
+            identities = {state["locals"][other]["global_id"] for other in selected}
+            identities.discard(None)
+            if len(identities) > 1:
+                ambiguous.add(key)
+            if key in updated:
+                for identity in identities:
+                    identity_rows.setdefault(identity, set()).add(key)
+        # Pairwise assignments can independently select two foreign views of
+        # one identity for different incoming boxes. Resolve this conflict
+        # before any row claims ownership; iteration order is not evidence.
+        for claimants in identity_rows.values():
+            if len(claimants) > 1:
+                ambiguous.update(claimants)
+                for key in claimants:
+                    ambiguous.update(peers[key])
+        return _OverlapMatches(
+            {key: tuple(sorted(selected)) for key, selected in peers.items()},
+            frozenset(ambiguous),
+            frozenset(key for view in views.values() for key in view),
+        )
+
     def _contradicted_locals(
-        self, state: dict[str, Any], updated: dict[str, dict[str, Any]]
+        self, state: dict[str, Any], updated: dict[str, dict[str, Any]], overlap: _OverlapMatches
     ) -> list[str]:
         """Decide all closures before changing the frame's identity assignments.
 
@@ -481,7 +641,7 @@ class AssociationEngine:
             key: target
             for key, local in updated.items()
             if local["global_id"] is not None
-            and (target := self._identity_alternative(state, local)) is not None
+            and (target := self._identity_alternative(state, key, local, overlap)) is not None
         }
         contradicted = set()
         for key, target in alternatives.items():
@@ -533,7 +693,9 @@ class AssociationEngine:
             and current[0] - proposed[0] >= self.config["ambiguity_margin_m"]
         )
 
-    def _identity_alternative(self, state: dict[str, Any], local: dict[str, Any]) -> str | None:
+    def _identity_alternative(
+        self, state: dict[str, Any], key: str, local: dict[str, Any], overlap: _OverlapMatches
+    ) -> str | None:
         """Find independent opposing evidence without changing identity ownership.
 
         The shared filter may already contain the suspect local's observations.
@@ -541,10 +703,11 @@ class AssociationEngine:
         closeness to another person alone never closes a published interval.
         """
         own, alternatives = [], {}
-        for other in state["locals"].values():
+        for other_key, other in state["locals"].items():
             identity = other["global_id"]
             if (
                 identity is None
+                or other_key not in overlap.current
                 or other["camera_id"] == local["camera_id"]
                 or abs(other["last_seen"] - local["last_seen"]) > self.config["max_time_skew_s"]
             ):
@@ -559,14 +722,20 @@ class AssociationEngine:
                     # Missing or incompatible encoders are not evidence of an
                     # identity switch. Only comparable appearance (or a fully
                     # geometry-only pair) can corroborate an interval's tail.
-                    if appearance is True or (
+                    comparable = appearance is True or (
                         local.get("embedding") is None and other.get("embedding") is None
+                    )
+                    if (
+                        comparable
+                        and key not in overlap.ambiguous
+                        and other_key not in overlap.ambiguous
+                        and other_key in overlap.peers.get(key, ())
                     ):
                         local["corroborated_at"] = local["last_seen"]
                         local["corroborated_timestamp_s"] = local["last_timestamp_s"]
                     return None
                 own.append((distance, compatible, appearance))
-            elif compatible:
+            elif compatible and key not in overlap.ambiguous and other_key in overlap.peers.get(key, ()):
                 if local.get("embedding") is not None and other.get("embedding") is not None:
                     if appearance is not True:
                         continue
@@ -606,10 +775,10 @@ class AssociationEngine:
             return None
         return 1 - float(np.dot(first, second)) <= self.config["max_cosine_distance"]
 
-    def _singleton_neighbor(self, state: dict[str, Any], key: str) -> str | None:
-        """Find a uniquely closest, independent and appearance-compatible owner."""
+    def _singleton_neighbor(self, state: dict[str, Any], key: str, overlap: _OverlapMatches) -> str | None:
+        """Find the joint assignment's exclusive, appearance-compatible owner."""
         local = state["locals"][key]
-        if local["global_id"] is None:
+        if local["global_id"] is None or key in overlap.ambiguous:
             return None
         fresh = {
             other_key: other
@@ -624,7 +793,11 @@ class AssociationEngine:
             return None
         candidates: dict[str, tuple[float, str]] = {}
         for other_key, other in fresh.items():
-            if other["camera_id"] == local["camera_id"] or other["global_id"] == local["global_id"]:
+            if (
+                other_key not in overlap.peers.get(key, ())
+                or other["camera_id"] == local["camera_id"]
+                or other["global_id"] == local["global_id"]
+            ):
                 continue
             distance = math.dist(local["position"], other["position"])
             if distance > self.config["max_distance_m"] or self._appearance_match(local, other) is not True:
@@ -636,9 +809,7 @@ class AssociationEngine:
             if previous is None or distance < previous[0]:
                 candidates[other["global_id"]] = (distance, other_key)
         ranked = sorted(candidates.items(), key=lambda item: (item[1][0], item[0]))
-        if not ranked or (
-            len(ranked) > 1 and ranked[1][1][0] - ranked[0][1][0] < self.config["ambiguity_margin_m"]
-        ):
+        if len(ranked) != 1:
             return None
         identity, (_, other_key) = ranked[0]
         if len(owners[identity]) != 1:
@@ -651,6 +822,7 @@ class AssociationEngine:
         updated: dict[str, dict[str, Any]],
         previous_endpoints: dict[str, dict[str, Any] | None],
         contradicted: set[str],
+        overlap: _OverlapMatches,
     ) -> list[dict[str, Any]]:
         """Reconcile independently born IDs prospectively, retaining earlier evidence.
 
@@ -664,12 +836,12 @@ class AssociationEngine:
         closures = []
         for key in sorted(updated):
             local = updated[key]
-            peer_key = self._singleton_neighbor(state, key) if key not in contradicted else None
+            peer_key = self._singleton_neighbor(state, key, overlap) if key not in contradicted else None
             peer = state["locals"].get(peer_key)
             if (
                 peer is None
                 or peer_key in contradicted
-                or self._singleton_neighbor(state, peer_key) != key
+                or self._singleton_neighbor(state, peer_key, overlap) != key
                 or not local["global_id"] > peer["global_id"]
             ):
                 local.pop("singleton_candidate", None)
@@ -706,7 +878,10 @@ class AssociationEngine:
                 continue
             # Recheck ownership immediately before changing this one interval.
             # The lower UUID remains unchanged in its camera.
-            if self._singleton_neighbor(state, key) != peer_key or self._singleton_neighbor(state, peer_key) != key:
+            if (
+                self._singleton_neighbor(state, key, overlap) != peer_key
+                or self._singleton_neighbor(state, peer_key, overlap) != key
+            ):
                 local.pop("singleton_candidate", None)
                 continue
             closed = self._assignment(state, local)
@@ -744,10 +919,22 @@ class AssociationEngine:
         )
         return closed
 
-    def _associate(self, state: dict[str, Any], local: dict[str, Any], metrics: Counter[str]) -> None:
+    def _associate(
+        self,
+        state: dict[str, Any],
+        key: str,
+        local: dict[str, Any],
+        overlap: _OverlapMatches,
+        metrics: Counter[str],
+    ) -> None:
         """Confirm a unique existing identity, or create a new identity after grace."""
         candidates: dict[str, tuple[float, dict[str, Any], bool]] = {}
         recovering = local.get("identity_suspended", False)
+        overlap_identities = {
+            state["locals"][other_key]["global_id"]
+            for other_key in overlap.peers.get(key, ())
+            if state["locals"][other_key]["global_id"] is not None
+        }
         occupied = {
             other["global_id"]
             for other in state["locals"].values()
@@ -755,7 +942,7 @@ class AssociationEngine:
             and other["camera_id"] == local["camera_id"]
             and abs(other["last_seen"] - local["last_seen"]) <= self.config["max_time_skew_s"]
         }
-        for other in state["locals"].values():
+        for other_key, other in state["locals"].items():
             global_id = other["global_id"]
             if (
                 global_id is None
@@ -764,6 +951,11 @@ class AssociationEngine:
             ):
                 continue
             elapsed = local["last_seen"] - other["last_seen"]
+            fresh = abs(elapsed) <= self.config["max_time_skew_s"]
+            if fresh and other_key not in overlap.peers.get(key, ()):
+                continue
+            if not fresh and overlap_identities:
+                continue
             if recovering and abs(elapsed) > self.config["max_time_skew_s"]:
                 continue
             # Overlapping views provide independent measurements. A shared fit
@@ -785,7 +977,11 @@ class AssociationEngine:
             if not compatible:
                 metrics["motion_rejected_candidates"] += mahalanobis > self.config["mahalanobis_limit"]
                 continue
-            handoff = not recovering and self._supports_handoff(motion, local)
+            handoff = (
+                not recovering
+                and elapsed > self.config["max_time_skew_s"]
+                and self._supports_handoff(motion, local)
+            )
             if elapsed > self.config["max_time_skew_s"] and not handoff:
                 continue
             if local.get("embedding") is not None and other.get("embedding") is not None:
@@ -802,7 +998,12 @@ class AssociationEngine:
             if previous is None or distance < previous[0]:
                 candidates[global_id] = (distance, other, handoff)
         ordered = sorted(candidates.items(), key=lambda item: (item[1][0], item[0]))
-        ambiguous = len(ordered) > 1 and ordered[1][1][0] - ordered[0][1][0] < self.config["ambiguity_margin_m"]
+        ambiguous = key in overlap.ambiguous or len(overlap_identities) > 1
+        ambiguous = ambiguous or (
+            not overlap_identities
+            and len(ordered) > 1
+            and ordered[1][1][0] - ordered[0][1][0] < self.config["ambiguity_margin_m"]
+        )
         ambiguous = ambiguous or bool(recovering and ordered and ordered[0][0] in occupied)
         if ambiguous:
             metrics["ambiguous_tracks"] += 1

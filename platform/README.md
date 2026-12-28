@@ -141,6 +141,10 @@ state for position and velocity, including uncertainty, to support bounded hando
 between views. Camera-local bounding-box filters remain independent; an optional
 projection helper translates world motion and covariance into target-camera pixels
 without injecting state into those local trackers. Ambiguous matches remain unresolved.
+Overlapping camera observations use joint one-to-one matching of calibrated
+ground positions, with motion and optional appearance gates. Only boxes in the
+latest near-time frames supply overlap evidence, and confirmation requires fresh
+observations from both cameras.
 Confirmed links in **Live view** share a global `G…` label and color across
 cameras; `L…` labels identify camera-local tracks without a confirmed link.
 The object list and inspector use the same shared ID. Repeated evidence of a
