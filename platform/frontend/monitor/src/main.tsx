@@ -58,6 +58,7 @@ import { CameraFeed } from "./CameraFeed";
 import { recordingTime } from "./recordingPlayback";
 import { RecordingCanvas } from "./RecordingCanvas";
 import { retainFrame } from "./live";
+import { LiveFrameSynchronizer } from "./liveSync";
 import { trackColor } from "./trackColors";
 import { cameraTrackPresentation } from "./trackIdentity";
 import { selectionGuides } from "./selectionGuides";
@@ -434,6 +435,8 @@ function CameraView({
         ) : frame ? (
           <svg
             viewBox={`0 0 ${frame.width} ${frame.height}`}
+            data-frame-id={frame.id}
+            data-captured-at={frame.captured_at_unix_s}
             role="group"
             aria-label={
               recording
@@ -960,6 +963,8 @@ function ObservationWorkspace({
         { frame: Frame | null; at: number | null; paused?: boolean }
       >
     >({});
+  const [liveSynchronizer] = useState(() => new LiveFrameSynchronizer());
+  useEffect(() => () => liveSynchronizer.dispose(), [liveSynchronizer]);
   const [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
   const [selection, setSelection] = useState<Identity | null>(null),
@@ -1433,6 +1438,33 @@ function ObservationWorkspace({
   const visibleCameras = expandedCamera
     ? scopedCameras.filter((c) => c.id === expanded)
     : scopedCameras;
+  const liveSyncGroup = (camera: Camera): string | undefined => {
+    if (
+      workspace !== "monitor" ||
+      at !== null ||
+      camera.source_type === "recording"
+    )
+      return undefined;
+    const candidates = groups.filter(
+      (item) =>
+        item.mode === "overlapping" && item.camera_ids.includes(camera.id),
+    );
+    // In All cameras, ambiguous membership cannot select a shared clock safely.
+    const selected =
+      group?.mode === "overlapping"
+        ? group
+        : candidates.length === 1
+          ? candidates[0]
+          : undefined;
+    return selected &&
+      visibleCameras.filter(
+        (item) =>
+          item.source_type !== "recording" &&
+          selected.camera_ids.includes(item.id),
+      ).length > 1
+      ? selected.id
+      : undefined;
+  };
 
   return (
     <div className="app-shell">
@@ -1791,6 +1823,14 @@ function ObservationWorkspace({
                           camera={camera}
                           at={at}
                           onSnapshot={onSnapshot}
+                          liveSync={
+                            liveSyncGroup(camera)
+                              ? {
+                                  coordinator: liveSynchronizer,
+                                  groupId: liveSyncGroup(camera)!,
+                                }
+                              : undefined
+                          }
                           showTrajectories={trajectoryCameras.has(camera.id)}
                           onToggleTrajectories={() =>
                             toggleTrajectory(camera.id)

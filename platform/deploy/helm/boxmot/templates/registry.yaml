@@ -6,6 +6,9 @@
 {{- $config := dict "scope" (default (include "boxmot.fullname" .) .Values.cameraRegistry.scope) "namespace" .Release.Namespace "resource_prefix" (include "boxmot.fullname" .) "database_url_env" "BOXMOT_ATTRIBUTES_DATABASE_URL" "poll_interval_s" .Values.cameraRegistry.pollIntervalSeconds "health_port" 8080 "max_concurrent_recordings" .Values.cameraRegistry.maxConcurrentRecordings }}
 {{- range $profile, $field := dict "live" "manifest_template" "recording" "recording_manifest_template" "materialized" "materialized_manifest_template" }}
 {{- $settings := mergeOverwrite (deepCopy $.Values.cameraDefaults) (deepCopy (index $.Values.cameraRegistry.computeProfiles $profile)) }}
+{{- if eq $profile "live" }}
+{{- $_ := set $settings.config "tracking" (mergeOverwrite (deepCopy $settings.config.tracking) (deepCopy $.Values.cameraRegistry.liveTracking)) }}
+{{- end }}
 {{- $_ := set $settings "sourceSecret" (dict "name" "__BOXMOT_SOURCE_SECRET__" "key" "__BOXMOT_SOURCE_KEY__") }}
 {{- $cameraCtx := dict "root" $ "settings" $settings "name" $cameraName "component" "camera" "camera" $camera }}
 {{- $maintenance := $.Values.maintenance }}

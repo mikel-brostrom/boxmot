@@ -294,6 +294,129 @@ test("live trajectory and selection guides use the current global color without 
   expect(state.writes).toEqual([]);
 });
 
+test("asynchronous live confirmations update boxes, trails, list and selection before the snapshot timer", async ({
+  page,
+}) => {
+  // Hold the snapshot cadence's clock still. Identity changes must propagate on
+  // their own, without a later one-second position refresh making this pass.
+  await page.addInitScript(() => {
+    Object.defineProperty(performance, "now", { value: () => 0 });
+  });
+  const state = await fixture(page, true);
+  const first = track(page, "terrace-0", 7);
+  const second = track(page, "terrace-1", 82);
+  await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+  const color = await first.evaluate(
+    (element) => getComputedStyle(element).color,
+  );
+  for (const [camera, localId] of [
+    ["terrace-0", 7],
+    ["terrace-1", 82],
+  ] as const) {
+    await expect(objectRow(page, camera).locator("strong")).toHaveText(
+      "Person G72b39b31",
+    );
+    await page
+      .getByRole("checkbox", {
+        name: `Show trajectories for ${camera}`,
+        exact: true,
+      })
+      .check();
+    const moved = frame(camera, localId, 251);
+    moved.tracks[0].geometry = [90, 60, 130, 180];
+    state.frames.set(camera, moved);
+    const trajectory = card(page, camera).getByLabel(
+      `Trajectory for track ${localId}`,
+      { exact: true },
+    );
+    await expect(trajectory.locator("polyline")).toHaveAttribute(
+      "points",
+      "100,120 110,120",
+    );
+    await expect(trajectory).toHaveCSS("color", color);
+  }
+  await second.click();
+  const title = page.locator(".object-title h2");
+  await expect(title).toHaveText("Person G72b39b31");
+  await expect(title.locator(".mono")).toHaveCSS("color", color);
+
+  const pending = frame("terrace-1", 82, 252);
+  pending.tracks[0].association = null;
+  state.frames.set("terrace-1", pending);
+  await expect(second.locator("text")).toHaveText("Person · L82");
+  await expect(objectRow(page, "terrace-1").locator("strong")).toHaveText(
+    "Person L82",
+  );
+  await expect(title).toHaveText("Person L82");
+
+  const confirmed = frame("terrace-1", 82, 253);
+  confirmed.tracks[0].association = {
+    ...confirmed.tracks[0].association!,
+    last_timestamp_s: 9.4,
+    live_identity_confirmed: true,
+  };
+  state.frames.set("terrace-1", confirmed);
+  await expect(second.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(second.locator("polygon")).toHaveCSS("stroke", color);
+  await expect(objectRow(page, "terrace-1").locator("strong .mono")).toHaveCSS(
+    "color",
+    color,
+  );
+  await expect(title).toHaveText("Person G72b39b31");
+  await expect(title.locator(".mono")).toHaveCSS("color", color);
+  await expect(
+    card(page, "terrace-1").getByLabel("Trajectory for track 82", {
+      exact: true,
+    }),
+  ).toHaveCSS("color", color);
+  await expect(
+    card(page, "terrace-1").locator(".track-selection-guides"),
+  ).toHaveCSS("color", color);
+
+  // A genuinely different assignment must remain visibly different; the UI
+  // must not conceal a tracking error with a remembered color or old label.
+  const replacementId = "a9c39b31-9c55-5e86-80ea-6e078b30e3cd";
+  state.frames.set("terrace-1", {
+    ...confirmed,
+    id: "replacement-person",
+    frame_index: 254,
+    timestamp_s: 11,
+    tracks: [
+      {
+        ...confirmed.tracks[0],
+        association: {
+          ...confirmed.tracks[0].association!,
+          global_id: replacementId,
+          calibration_epoch: 2,
+          confirmed_timestamp_s: 11,
+        },
+      },
+    ],
+  });
+  await expect(second).toHaveAttribute("data-global-id", replacementId);
+  await expect(title).toHaveText("Person Ga9c39b31");
+  await expect(objectRow(page, "terrace-1").locator("strong")).toHaveText(
+    "Person Ga9c39b31",
+  );
+  const replacementColor = await second.evaluate(
+    (element) => getComputedStyle(element).color,
+  );
+  expect(replacementColor).not.toBe(color);
+  await expect(title.locator(".mono")).toHaveCSS("color", replacementColor);
+  await expect(
+    card(page, "terrace-1").getByLabel("Trajectory for track 82", {
+      exact: true,
+    }),
+  ).toHaveCSS("color", replacementColor);
+  await expect(
+    card(page, "terrace-1").locator(".track-selection-guides"),
+  ).toHaveCSS("color", replacementColor);
+  await expect(first).toHaveAttribute("data-global-id", globalId);
+  await expect(first.locator("polygon")).toHaveCSS("stroke", color);
+  expect(state.errors).toEqual([]);
+  expect(state.writes).toEqual([]);
+});
+
 test("live identity stays stable through advancing frames with old motion evidence but historical and revoked links stay local", async ({
   page,
 }) => {

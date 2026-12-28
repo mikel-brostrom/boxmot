@@ -88,6 +88,9 @@ cameraRegistry:
   # Live cameras are independent. Enabled recordings share this processing queue,
   # including recordings using cached detections/embeddings.
   maxConcurrentRecordings: 1
+  # Tracking overrides for registry live cameras only. Empty inherits
+  # cameraDefaults.config.tracking; recordings keep their experiment defaults.
+  liveTracking: {}
   # Each profile merges resources/env over cameraDefaults independently. These
   # administrator-owned budgets do not change tracking settings or static cameras.
   computeProfiles:

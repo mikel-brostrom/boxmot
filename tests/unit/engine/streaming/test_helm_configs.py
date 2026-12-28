@@ -128,6 +128,63 @@ def test_registry_compute_profiles_preserve_ownership_and_independent_budgets():
     assert identities[0] == identities[1] == identities[2]
 
 
+@pytest.mark.parametrize("live_tracking", [{}, {"reid": "osnet-x0-25-msmt17"}])
+def test_registry_live_tracking_preserves_recording_experiment_defaults(live_tracking):
+    """Live appearance overrides must not leak into either recording template."""
+    import shutil
+
+    from boxmot_platform.engine.cameras.controller import ControllerConfig, render_camera
+    from boxmot_platform.engine.config.streams import StreamConfig
+
+    from tests.ci.helm_contract import ROOT, by_name, render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate live tracking overrides.")
+    objects = render(
+        {"cameraRegistry": {"liveTracking": live_tracking}},
+        files=tuple(ROOT / "platform/deploy/helm/examples" / name for name in (
+            "camera-registry.yaml", "recordings.yaml", "materializations.yaml",
+        )),
+    )
+    controller = ControllerConfig(**yaml.safe_load(
+        by_name(objects, "ConfigMap", "test-camera-registry")["data"]["controller.yaml"]
+    ))
+    for profile in ("live", "recording", "materialized"):
+        camera = {"id": "door", "enabled": False, "revision": 1}
+        if profile == "live":
+            camera["source_secret"] = {"name": "door-source", "key": "url"}
+        else:
+            camera.update(source_type="recording", recording_id="a" * 32, source_secret=None)
+        generated = render_camera(controller, camera, materialized=profile == "materialized")
+        check_stream_configs(generated)
+        config = StreamConfig(**yaml.safe_load(
+            by_name(generated, "ConfigMap", "test-door-config")["data"]["stream.yaml"]
+        ))
+        overrides = live_tracking if profile == "live" else {}
+        assert config.tracking == {"tracker": "bytetrack", "device": "cpu", **overrides}
+        args = config.tracking_args()
+        assert args.experiment_id == "mot17-ablation-yolox-lmbn"
+        assert args.detector == "yolox-x-mot17/ablation"
+        assert args.imgsz == [800, 1440]
+        if overrides:
+            assert args.reid == "osnet-x0-25-msmt17"
+        else:
+            assert args.reid_profile == "lmbn-n-duke"
+            assert Path(args.reid["artifact"]["path"]).name == "lmbn_n_duke.pt"
+
+
+@pytest.mark.parametrize("live_tracking", [{"show": True}, {"conf": -1}, {"resources": {}}])
+def test_registry_live_tracking_rejects_non_tracking_and_invalid_settings(live_tracking):
+    """Live overrides use the same schema as existing authored tracking settings."""
+    import shutil
+
+    from tests.ci.helm_contract import render
+
+    if not shutil.which("helm"):
+        pytest.skip("Helm is required to validate live tracking overrides.")
+    render({"cameraRegistry": {"liveTracking": live_tracking}}, valid=False)
+
+
 def test_minikube_registry_profiles_reserve_live_cpu_and_bound_recording_cpu():
     """The local overlay reserves live capacity without changing static workers."""
     import shutil

@@ -3,6 +3,12 @@ import { apiFetch } from "./auth.ts";
 import type { Camera, Frame } from "./domain";
 import { RecordingPlayer } from "./RecordingPlayer";
 import { connectWhep, fetchLiveFrame, releaseFrame } from "./live";
+import { CameraSnapshotCadence } from "./liveSnapshots";
+import type {
+  LiveDecodedSize,
+  LiveSyncBinding,
+  LiveSyncStatus,
+} from "./liveSync";
 import { TrajectoryHistory } from "./trajectories";
 import type { TrackTrajectory, TrajectoryFrame } from "./trajectories";
 
@@ -103,11 +109,13 @@ function NetworkCameraFeed({
   at,
   onSnapshot,
   showTrajectories,
+  liveSync,
   children,
 }: {
   camera: Camera;
   at: number | null;
   showTrajectories: boolean;
+  liveSync?: LiveSyncBinding;
   onSnapshot: (
     id: string,
     frame: Frame | null,
@@ -123,6 +131,9 @@ function NetworkCameraFeed({
   const [frame, setFrame] = useState<Frame | null>(null);
   const [frameAt, setFrameAt] = useState<number | null>(at);
   const [failed, setFailed] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<LiveSyncStatus>({
+    kind: "independent",
+  });
   const [trackingFps, setTrackingFps] = useState<number | null>(null);
   const previousHealth = useRef<{ frames: number; time: number } | null>(null);
   const urls = useRef(new Set<string>());
@@ -200,7 +211,7 @@ function NetworkCameraFeed({
     let expiry: ReturnType<typeof setTimeout>;
     let after = "";
     let lastFresh = 0;
-    let lastSnapshot = -Infinity;
+    const cadence = new CameraSnapshotCadence(live && at === null);
     const publish = (next: Frame | null, force = false) => {
       if (next?.live_blob) urls.current.add(next.image);
       if (trajectoryEnabledRef.current) {
@@ -210,12 +221,12 @@ function NetworkCameraFeed({
       }
       setFrameAt(at);
       setFrame(next);
-      if (force || performance.now() - lastSnapshot >= 1000) {
+      if (cadence.accept(next, performance.now(), force)) {
         snapshot.current(camera.id, next, at);
-        lastSnapshot = performance.now();
       }
     };
     setFailed(false);
+    setSyncStatus({ kind: "independent" });
     if (!active && !useVideo) {
       // Keep the last observation table stable as it scrolls into view. The tile
       // itself clears, and the inspector explicitly marks this snapshot paused.
@@ -227,12 +238,36 @@ function NetworkCameraFeed({
     }
     publish(null, true);
     if (!active || useVideo) return;
+    const syncMember =
+      live && at === null && liveSync
+        ? liveSync.coordinator.register(
+            liveSync.groupId,
+            camera.id,
+            (delivery) => {
+              if (!running) {
+                releaseFrame(delivery.frame);
+                return;
+              }
+              // Membership/reset changes need a new copy of the current frame,
+              // even when its ID has not advanced since independent playback.
+              if (!delivery.frame) after = "";
+              setSyncStatus(delivery.status);
+              publish(delivery.frame, delivery.frame === null);
+            },
+          )
+        : undefined;
+    const clear = () => {
+      if (syncMember) syncMember.clear();
+      else publish(null, true);
+    };
     const poll = async () => {
       const started = performance.now();
       controller = new AbortController();
       const current = controller;
       const timeout = setTimeout(() => current.abort(), 5000);
       let delay = live && at === null ? 1000 / fps : 1000;
+      let pending: Frame | null = null;
+      let decodedSize: LiveDecodedSize | undefined;
       try {
         let next: Frame | null;
         if (live && at === null) {
@@ -249,31 +284,53 @@ function NetworkCameraFeed({
           if (!response.ok) throw new Error("Preview unavailable.");
           next = (await response.json()).frame;
         }
+        pending = next;
+        if (syncMember && next?.live_blob) {
+          // Decode before committing the paired batch, so a tile cannot keep
+          // its previous JPEG while the other tile shows the new moment.
+          const image = new Image();
+          image.src = next.image;
+          await image.decode();
+          decodedSize = {
+            width: image.naturalWidth,
+            height: image.naturalHeight,
+          };
+        }
         if (!running || current.signal.aborted) {
           releaseFrame(next);
+          pending = null;
           return;
         }
         setFailed(false);
         if (next) {
           after = next.id;
           lastFresh = performance.now();
-          publish(next, at !== null || !live);
+          if (syncMember)
+            syncMember.push(next, {
+              decodedSize,
+              remainingFreshnessMs:
+                maxAge * 1000 -
+                Math.max(0, Date.now() - next.captured_at_unix_s * 1000),
+            });
+          else publish(next, at !== null || !live);
+          pending = null;
           if (live && at === null) {
             clearTimeout(expiry);
             expiry = setTimeout(() => {
-              if (running) publish(null, true);
+              if (running) clear();
             }, maxAge * 1000);
           }
         } else if (
           !live ||
           (lastFresh && performance.now() - lastFresh > maxAge * 1000)
         ) {
-          publish(null, true);
+          clear();
         }
       } catch {
+        releaseFrame(pending);
         if (running) {
           setFailed(true);
-          publish(null, true);
+          clear();
         }
         delay = Math.max(1000, delay);
       } finally {
@@ -291,8 +348,19 @@ function NetworkCameraFeed({
       controller?.abort();
       clearTimeout(timer);
       clearTimeout(expiry);
+      syncMember?.disconnect();
     };
-  }, [camera.id, live, fps, maxAge, at, active, useVideo]);
+  }, [
+    camera.id,
+    live,
+    fps,
+    maxAge,
+    at,
+    active,
+    useVideo,
+    liveSync?.coordinator,
+    liveSync?.groupId,
+  ]);
 
   return (
     <div ref={element} className="camera-feed">
@@ -301,6 +369,16 @@ function NetworkCameraFeed({
         trajectories: trajectoryEnabled ? trajectories : [],
         trackingFps,
         failed,
+        statusText:
+          syncStatus.kind === "aligned"
+            ? `Receipt-aligned · ${Math.round(syncStatus.skewS * 1000)} ms`
+            : syncStatus.kind === "waiting"
+              ? "Waiting for aligned frames"
+              : undefined,
+        emptyText:
+          syncStatus.kind === "waiting"
+            ? "Waiting for the visible cameras to reach the same moment."
+            : undefined,
         paused: !active,
         videoMode: useVideo,
         video:

@@ -1095,6 +1095,10 @@
           "minimum": 1,
           "maximum": 64
         },
+        "liveTracking": {
+          "$ref": "#/definitions/tracking",
+          "description": "Tracking overrides applied over cameraDefaults.config.tracking only to registry live cameras. Recording and materialized templates retain shared tracking defaults."
+        },
         "computeProfiles": {
           "type": "object",
           "additionalProperties": false,
@@ -1123,6 +1127,7 @@
         "resources",
         "suspend",
         "maxConcurrentRecordings",
+        "liveTracking",
         "computeProfiles"
       ]
     },

@@ -1602,6 +1602,18 @@ the shared budget, and static Helm cameras continue using `cameras.<id>` and
 `cameraDefaults`. A verified recording materialization binding selects the
 cached profile automatically; an ordinary recording uses the inference profile.
 
+Use `cameraRegistry.liveTracking` for explicit tracking overrides on registered
+live cameras. It defaults to `{}` and merges over
+`cameraDefaults.config.tracking`. For example,
+`liveTracking: {reid: osnet-x0-25-msmt17}` selects a smaller appearance encoder
+for live feeds while recordings and cached materializations retain their shared
+experiment settings. Static Helm cameras continue using their existing tracking
+configuration. Benchmark the accuracy and latency tradeoff before changing the
+encoder; compute profiles remain limited to resources and environment variables.
+When publishing association embeddings, also update
+`association.publisher.embedding_model` to identify the selected checkpoint and
+preprocessing consistently across the camera group.
+
 `cameraRegistry.maxConcurrentRecordings` defaults to `1` (range `1`–`64`). It
 limits recording processing across the registry scope, including materialized
 runs. Requests wait in submission order, which persists through camera renames
@@ -1947,6 +1959,20 @@ the deployed feeds' delay and remaining uncertainty after decoding and transport
 the association time settings above still apply. Use the same-frame ground-truth
 overlays to check geometry, then inspect global identities through crossings and
 handoffs to assess tracking behavior separately.
+
+Live view aligns the displayed tracking previews of visible cameras in an
+overlapping group within 100 ms of decoder receipt time. Faster views wait for
+their peers in a bounded in-memory queue; a missing matching frame produces a
+waiting status and stale pairs expire. Hidden cameras, individual expanded views,
+recordings and independent groups keep their own playback. This aligns received
+observations; it does not establish exact source-frame or sensor synchronization.
+Use the common-clock replay publisher and measure decoder delay separately.
+
+For CPU demonstrations, `cameraRegistry.liveTracking.reid: osnet-x0-25-msmt17`
+selects a smaller appearance encoder without changing recording experiment
+defaults. Set `association.publisher.embedding_model` to the same canonical
+model/checkpoint fingerprint for every associated camera. Benchmark the resulting
+tracking rate and association accuracy; model changes can alter both.
 
 ## Outputs and retention
 

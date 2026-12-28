@@ -231,13 +231,15 @@ test("selected live evidence survives frame replacement and stale images expire"
   const camera = page.getByRole("region", { name: "north-gate", exact: true });
   await camera.getByRole("button", { name: "Select Person track 42" }).click();
   const inspector = page.locator(".inspector");
+  const selectedTitle = inspector.locator(".object-title h2");
+  await expect(selectedTitle).toBeVisible();
+  const selectedLabel = await selectedTitle.innerText();
   index = 2;
   await expect(
     camera.getByRole("button", { name: "Select Person track 43" }),
   ).toBeVisible();
-  await expect(
-    inspector.getByRole("heading", { name: "Person T42" }),
-  ).toBeVisible();
+  await expect(selectedTitle).toHaveText(selectedLabel);
+  await expect(inspector.locator(".object-title p")).toContainText("Local L42");
   const selectedImage = await inspector
     .locator(".inspector-crop image")
     .getAttribute("href");
