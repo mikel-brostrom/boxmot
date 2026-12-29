@@ -117,6 +117,14 @@ class EvidenceReader:
         with self.connection() as db:
             return read_association_status(db, cameras)
 
+    def ground_view(self, cameras: list[str], group_id: str) -> dict[str, Any]:
+        """Read scoped ground coverage and fresh global tracks without images."""
+        from boxmot_platform.engine.monitoring.ground_view import read_ground_view
+
+        scope = [camera for camera in cameras if self.cameras is None or camera in self.cameras]
+        with self.connection() as db:
+            return read_ground_view(db, scope, group_id)
+
     def live_assignments(
         self, camera_id: str, session_id: str, generation: int, track_ids: list[int]
     ) -> dict[str, Any]:

@@ -1,0 +1,193 @@
+.ground-view {
+  min-width: 0;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.ground-view-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--line);
+}
+.ground-view-header h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+.ground-view-header p {
+  margin: 5px 0 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.ground-view-map {
+  position: relative;
+  background: #f7faf8;
+}
+.ground-view-map svg {
+  display: block;
+  width: 100%;
+  max-height: 65vh;
+  min-height: 260px;
+}
+.ground-grid line {
+  stroke: #e3e9e5;
+  stroke-width: 1;
+}
+.ground-grid .ground-axis {
+  stroke: #b7c5bd;
+  stroke-width: 1.3;
+}
+.ground-grid text {
+  fill: #73847b;
+  font-size: 11px;
+}
+.ground-coverage {
+  fill-opacity: 0.09;
+  stroke-opacity: 0.65;
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+.ground-track {
+  cursor: pointer;
+  outline: none;
+}
+.ground-track text {
+  font-size: 11px;
+  font-weight: 650;
+  fill: #263d32;
+  stroke: #f7faf8;
+  stroke-width: 3px;
+  paint-order: stroke;
+  stroke-linejoin: round;
+}
+.ground-track:focus-visible .ground-track-focus,
+.ground-track:hover .ground-track-focus {
+  opacity: 1;
+}
+.ground-track-focus {
+  stroke-width: 2;
+}
+.ground-view-message {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 13px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: #fffffff0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+  pointer-events: none;
+}
+.ground-view-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 11px 22px;
+  border-top: 1px solid var(--line);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.ground-view-status > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #354f40;
+}
+.ground-view-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  padding: 0 22px;
+  margin: 6px 0 0;
+  list-style: none;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.ground-view-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.ground-view-legend li > span {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  opacity: 0.8;
+}
+.ground-view-note {
+  margin: 0;
+  padding: 13px 22px 18px;
+  max-width: 900px;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.55;
+}
+.ground-view-empty {
+  min-height: 260px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--muted);
+}
+.ground-view-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  margin: 14px 22px 0;
+  padding: 12px 14px;
+  background: #f4f7f5;
+  border-radius: 8px;
+  font-size: 0.8rem;
+}
+.ground-view-selection button {
+  margin-left: auto;
+}
+@media (max-width: 600px) {
+  .ground-view-header,
+  .ground-view-status {
+    padding: 14px;
+  }
+  .ground-view-map svg {
+    min-height: 220px;
+  }
+  /* The world coordinate viewBox stays fixed; only annotations grow on phones. */
+  .ground-grid text {
+    font-size: 24px;
+  }
+  .ground-track text {
+    font-size: 30px;
+    stroke-width: 6px;
+    transform: translate(12px, 6px);
+  }
+  .ground-track-dot {
+    r: 17px;
+    stroke-width: 4px;
+  }
+  .ground-track-focus {
+    r: 27px;
+    stroke-width: 4px;
+  }
+  .ground-view-message {
+    width: max-content;
+    max-width: 90%;
+  }
+  .ground-view-legend {
+    padding: 0 14px;
+  }
+  .ground-view-note {
+    padding: 13px 14px;
+  }
+}

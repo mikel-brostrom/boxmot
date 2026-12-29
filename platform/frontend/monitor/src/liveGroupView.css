@@ -1,0 +1,84 @@
+.live-view-controls {
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #edf2ef;
+  max-width: 100%;
+}
+.live-view-controls button {
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.live-view-controls button[aria-pressed="true"] {
+  background: #fff;
+  color: #173c2b;
+  box-shadow: 0 1px 3px #172a1f20;
+}
+.live-ground-workspace {
+  margin: 0 32px 32px;
+  min-width: 0;
+}
+.ground-group-picker {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 24px;
+}
+.ground-group-picker h2 {
+  font-size: 1.1rem;
+  margin: 0 0 10px;
+}
+.ground-group-picker p {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.ground-group-picker ul {
+  list-style: none;
+  padding: 0;
+  margin: 24px 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+}
+.ground-group-picker li {
+  min-width: 0;
+}
+.ground-group-picker li button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #f9fbfa;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font: inherit;
+  cursor: pointer;
+}
+.ground-group-picker li button:hover {
+  border-color: #537865;
+}
+.ground-group-picker li span {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+@media (max-width: 760px) {
+  .live-ground-workspace {
+    margin: 0 16px 16px;
+  }
+  .ground-group-picker {
+    padding: 16px;
+  }
+}

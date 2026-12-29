@@ -632,6 +632,14 @@ class MonitorGateway:
             if params:
                 raise ValueError("Association status does not accept query parameters.")
             return self._reader.association_status(list(self.cameras))
+        match = re.fullmatch(r"/api/association/groups/([a-z0-9][a-z0-9-]{0,63})/ground-view", parsed.path)
+        if match:
+            if parsed.query or parsed.fragment:
+                raise ValueError("Ground views do not accept query parameters.")
+            try:
+                return self._reader.ground_view(list(self.cameras), match[1])
+            except ConfigurationError:
+                raise ConnectionError("Ground view storage is unavailable.") from None
         match = re.fullmatch(r"/api/association/identities/([A-Za-z0-9_-]{1,128})", parsed.path)
         if match:
             if params:
