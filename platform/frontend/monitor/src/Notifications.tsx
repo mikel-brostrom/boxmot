@@ -13,6 +13,7 @@ import {
 } from "./notifications";
 import type { IncidentAlert } from "./notifications";
 import "./notifications.css";
+import { GroundNotifications } from "./GroundNotifications";
 
 export type IncidentFocus = {
   cameraId: string;
@@ -24,6 +25,7 @@ export type NotificationStatus = { enabled: boolean; error: string };
 export type AlertSummary = {
   needs_review: number;
   cameras: Record<string, number>;
+  groups?: Record<string, number>;
 };
 
 /** Count all retained alerts independently of live camera-group filters. */
@@ -206,12 +208,14 @@ export function Notifications({
   view,
   confirmation,
   onStatus,
+  viewGround,
 }: {
   scope: string;
   groups: CameraGroup[];
   groupsLoaded: boolean;
   sound: ReturnType<typeof useAlertSound>;
   view: (event?: IncidentEvent) => void;
+  viewGround: (groupId: string, eventId?: string) => void;
   confirmation: RegionConfirmation | null;
   onStatus: (status: NotificationStatus) => void;
 }) {
@@ -343,6 +347,13 @@ export function Notifications({
         aria-live="polite"
         aria-relevant="additions"
       >
+        <GroundNotifications
+          enabled={enabled && groupsLoaded}
+          groups={groups}
+          scope={scope}
+          play={sound.play}
+          view={viewGround}
+        />
         {saved && (
           <div className="region-confirmation" role="status">
             <strong>{saved.title}</strong>

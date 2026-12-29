@@ -790,6 +790,9 @@ def test_schema_ten_upgrade_preserves_recording_tables_and_catalogs_import(attri
         db.execute("DROP TABLE boxmot_attributes.materialization_recordings")
         db.execute("DROP TABLE boxmot_attributes.materializations")
         db.execute("ALTER TABLE boxmot_attributes.camera_registry DROP COLUMN detector")
+        # These tables did not exist in the simulated historical schema.
+        for table in ("ground_incident_states", "ground_incidents", "ground_incident_zones"):
+            db.execute(f"DROP TABLE boxmot_attributes.{table}")
         db.execute("COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:10'")
         with pytest.raises(ConfigurationError, match="schema version"):
             ensure_schema(db)

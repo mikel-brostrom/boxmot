@@ -21,8 +21,8 @@ def _on_segment(a: Point, b: Point, point: Point) -> bool:
     )
 
 
-def validate_polygon(value: Any) -> list[list[float]]:
-    """Require 3–32 distinct normalized vertices forming a simple polygon."""
+def validate_polygon(value: Any, *, coordinate_limit: float | None = None) -> list[list[float]]:
+    """Require a simple polygon within normalized or explicitly bounded coordinates."""
     if not isinstance(value, (list, tuple)) or not 3 <= len(value) <= 32:
         raise ValueError("A zone requires 3 to 32 polygon vertices.")
     points = []
@@ -30,9 +30,11 @@ def validate_polygon(value: Any) -> list[list[float]]:
         if (
             not isinstance(pair, (list, tuple))
             or len(pair) != 2
-            or any(type(v) not in (float, int) or not 0 <= v <= 1 or not math.isfinite(v) for v in pair)
+            or any(type(v) not in (float, int) or not math.isfinite(v)
+                   or not (-coordinate_limit <= v <= coordinate_limit if coordinate_limit is not None else 0 <= v <= 1)
+                   for v in pair)
         ):
-            raise ValueError("Zone vertices must be finite normalized [x,y] pairs between zero and one.")
+            raise ValueError("Zone vertices must be finite [x,y] pairs within the coordinate bounds.")
         points.append((float(pair[0]), float(pair[1])))
     if len(set(points)) != len(points):
         raise ValueError("Zone polygon vertices must be distinct; do not repeat the first vertex.")
@@ -67,8 +69,8 @@ def contains(polygon: list[list[float]], point: Point) -> bool:
     return inside
 
 
-def validate_line(value: Any) -> list[list[float]]:
-    """Require two distinct normalized endpoints for a finite counting line."""
+def validate_line(value: Any, *, coordinate_limit: float | None = None) -> list[list[float]]:
+    """Require two distinct endpoints within normalized or explicit coordinate bounds."""
     if not isinstance(value, (list, tuple)) or len(value) != 2:
         raise ValueError("A counting line requires exactly two endpoints.")
     points = []
@@ -76,19 +78,21 @@ def validate_line(value: Any) -> list[list[float]]:
         if (
             not isinstance(pair, (list, tuple))
             or len(pair) != 2
-            or any(type(v) not in (float, int) or not 0 <= v <= 1 or not math.isfinite(v) for v in pair)
+            or any(type(v) not in (float, int) or not math.isfinite(v)
+                   or not (-coordinate_limit <= v <= coordinate_limit if coordinate_limit is not None else 0 <= v <= 1)
+                   for v in pair)
         ):
-            raise ValueError("Line endpoints must be finite normalized [x,y] pairs between zero and one.")
+            raise ValueError("Line endpoints must be finite [x,y] pairs within the coordinate bounds.")
         points.append([float(pair[0]), float(pair[1])])
     if math.dist(*points) <= 1e-8:
         raise ValueError("Line endpoints must be distinct.")
     return points
 
 
-def line_side(line: list[list[float]], point: Point) -> int:
-    """Return A (-1), B (+1), or zero in the normalized 0.005 deadband."""
+def line_side(line: list[list[float]], point: Point, *, deadband: float = LINE_DEADBAND) -> int:
+    """Return A (-1), B (+1), or zero within the chosen coordinate-space deadband."""
     distance = _cross(line[0], line[1], point) / math.dist(*line)
-    boundary = LINE_DEADBAND + 1e-10
+    boundary = deadband + 1e-10
     return 1 if distance > boundary else -1 if distance < -boundary else 0
 
 
@@ -100,9 +104,11 @@ def within_line_extent(line: list[list[float]], point: Point) -> bool:
     return -1e-10 <= projection <= 1 + 1e-10
 
 
-def crossing_direction(line: list[list[float]], previous: Point, current: Point) -> str | None:
+def crossing_direction(
+    line: list[list[float]], previous: Point, current: Point, *, deadband: float = LINE_DEADBAND
+) -> str | None:
     """Detect opposite stable sides whose trajectory intersects the finite line."""
-    before, after = line_side(line, previous), line_side(line, current)
+    before, after = line_side(line, previous, deadband=deadband), line_side(line, current, deadband=deadband)
     if not before or not after or before == after:
         return None
     a, b = line

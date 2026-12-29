@@ -27,7 +27,7 @@ def zone_identity(value: Any) -> str:
     return value
 
 
-def zone_spec(body: Any) -> dict[str, Any]:
+def zone_spec(body: Any, *, coordinate_limit: float | None = None) -> dict[str, Any]:
     """Validate complete rule inputs, leaving optimistic revisions to storage."""
     if not isinstance(body, dict) or set(body) - {
         "id",
@@ -97,7 +97,9 @@ def zone_spec(body: Any) -> dict[str, Any]:
         "id": zone_id,
         "type": kind,
         "name": name.strip(),
-        "polygon": (validate_line if kind == "line_crossing" else validate_polygon)(body.get("polygon")),
+        "polygon": (validate_line if kind == "line_crossing" else validate_polygon)(
+            body.get("polygon"), coordinate_limit=coordinate_limit
+        ),
         "dwell_seconds": float(duration),
         "class_ids": sorted(classes),
         "enabled": enabled,

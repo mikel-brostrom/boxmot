@@ -152,7 +152,7 @@ use **Expand map** for a larger view and **Collapse map** to restore the layout.
 The map uses the same IDs and colors as the video overlays, with coordinates
 in metres. Select a marker or camera bounding box to highlight the same global
 identity in both views. Selecting a marker also shows which cameras currently
-observe it. Enable **Trajectories** in the map header to show up to ten seconds
+observe it. Enable **Trajectories** below the map to show up to ten seconds
 of live movement in each global identity’s color. The toggle is remembered in
 your browser. Trails use only live observations received while the map is open,
 with at most 50 points per identity; no recordings or ground-truth data are needed.
@@ -163,6 +163,26 @@ aerial image. A valid active calibration and fresh association data are
 required; stale positions are removed. Disable **Show map** to focus on the
 feeds. The map pauses while reviewing sampled camera history, so live positions
 are never displayed beside historical video.
+Videos and the map keep **Rules**, **Trajectories** and **Edit rules** together
+below the image. From the map, choose **Edit rules** to draw a region or line in
+metres, or select the group in **Rules** and choose **Edit rules on map**.
+Ground rules support region counting, directional line crossing, occupancy/queue,
+dwell, entry and exit. They currently support people (class 0) and count a confirmed
+global identity once, even when both cameras observe it. Position comes from the
+shared ground tracker, based on projected foot positions; camera rules continue
+to use bounding-box centroids.
+
+Ground rules and their evaluation state are saved in PostgreSQL (schema 14).
+The association worker evaluates every accepted source observation, including
+frames processed in the same batch, without requiring an open dashboard.
+Tracking gaps interrupt visits instead of adding unobserved dwell time.
+Each rule belongs to a camera group and calibration epoch; recalibration suspends
+old geometry until it is redrawn and saved. **Rules** toggles visibility only.
+Group events appear in **Alerts**, with review status and retained ground-position,
+rule and camera-track evidence. These events do not include an image snapshot.
+Retention is bounded to 5,000 events, 16 MiB and 30 days per group. Sound follows
+the rule setting and the browser's **Enable alert sound** control.
+
 The object list and inspector use the same shared ID. Repeated evidence of a
 local tracker switching people can start a new identity interval while preserving
 the earlier person's history; uncertain changes remain unresolved.

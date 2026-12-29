@@ -69,7 +69,10 @@ export class IncidentDeliveries {
     }
   }
 
-  receive(cameraId: string, events: IncidentEvent[]): IncidentEvent[] {
+  receive<T extends { id: string; acknowledged_at: string | null }>(
+    cameraId: string,
+    events: T[],
+  ): T[] {
     const previous = this.cameras.get(cameraId);
     const fresh = previous
       ? events.filter(

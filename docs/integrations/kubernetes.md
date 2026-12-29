@@ -194,7 +194,7 @@ environment until restarted; increment `secretRevision` in `environment.yaml`
 and run the Helm upgrade again. This is credential injection, not a database
 password-rotation procedure.
 
-An existing schema version 1–12 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
+An existing schema version 1–13 database needs the [explicit upgrade](#upgrade-the-schema-and-install)
 before camera clients start. A new database initializes automatically. The
 PostgreSQL role must be able to create the `boxmot_attributes` schema and
 read/write its tables and sequences.
@@ -509,7 +509,8 @@ and credentials are not in the chart.
 
 ## Upgrade the schema and install
 
-Schema version 13 adds time-bounded cross-camera identity assignments so a local
+Schema version 14 adds persistent group ground-plane rules, evaluator state and
+ground alert evidence. Version 13 added time-bounded cross-camera identity assignments so a local
 tracker ID can be reassigned without rewriting its earlier person history.
 Version 12 added independent detector selections for registered live cameras;
 existing cameras retain deployment defaults. Version 11 added the materialization
@@ -522,7 +523,7 @@ existing cameras. Version 7 introduced camera zones, dwell rules, incident
 snapshots and acknowledgement records; version 6 introduced camera registration,
 controller ownership and independent group modes. The additive
 upgrade preserves runs, outcomes, sampled frames/crops, calibration and registry records.
-New databases initialize automatically; existing version 1–12 databases
+New databases initialize automatically; existing version 1–13 databases
 need an explicit additive upgrade before updated clients start, even when
 incidents, registration and association are disabled. Existing groups retain overlapping mode
 and their saved calibration. Helm never runs
@@ -563,10 +564,10 @@ helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   --set dashboard.enabled=false \
   --set recordings.enabled=false --set materializations.enabled=false \
   --set association.enabled=false \
-  --set migration.enabled=true --set-string migration.id=v13-001
+  --set migration.enabled=true --set-string migration.id=v14-001
 kubectl -n boxmot-helm wait --for=condition=complete \
-  job/boxmot-db-upgrade-v13-001 --timeout=900s
-kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v13-001 > schema-upgrade.log
+  job/boxmot-db-upgrade-v14-001 --timeout=900s
+kubectl -n boxmot-helm logs job/boxmot-db-upgrade-v14-001 > schema-upgrade.log
 helm upgrade boxmot platform/deploy/helm/boxmot --namespace boxmot-helm \
   -f environment.yaml -f release-images.yaml \
   --set migration.enabled=false --wait --timeout 30m
@@ -995,7 +996,7 @@ number waiting, while dwell alerts on an individual staying too long. Use the
 detector's vehicle class IDs for a loading or parking region. These rules
 measure observed presence in the drawn area.
 
-Upgrade existing databases to [schema version 13](#upgrade-the-schema-and-install)
+Upgrade existing databases to [schema version 14](#upgrade-the-schema-and-install)
 first. Layer the incident example onto your existing camera and image settings:
 
 ```bash
@@ -1381,7 +1382,7 @@ before importing. When using `persistence.existingClaim`, provision or expand
 that claim separately. Keep the appropriate access mode from the recordings
 overlay for your cluster.
 
-Existing installations must upgrade to database schema 13 with the documented
+Existing installations must upgrade to database schema 14 with the documented
 `stream-db upgrade` procedure before starting the new application version.
 Network-camera records, rules and evidence are retained by the upgrade.
 
@@ -1577,7 +1578,7 @@ metadata. Update a live camera through its usual revision-checked API:
 ```
 
 Send `"detector": null` to restore deployment defaults. Installations upgrading from
-an earlier version must run the explicit [schema 13 upgrade](#upgrade-the-schema-and-install)
+an earlier version must run the explicit [schema 14 upgrade](#upgrade-the-schema-and-install)
 with application clients stopped before starting the new version.
 
 Registry mode needs a release/fullname of at most 24 characters so all generated
@@ -1681,7 +1682,7 @@ tracking continues independently. The optional association service below consume
 active versions. Calibration does not synchronize camera clocks or estimate lens
 parameters from a ChArUco board.
 
-Upgrade existing databases to schema version 13 using the procedure above, and
+Upgrade existing databases to schema version 14 using the procedure above, and
 build an image containing the calibration UI and backend:
 
 ```bash

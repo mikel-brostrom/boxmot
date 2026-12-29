@@ -388,11 +388,18 @@ class MonitorGateway:
         if self._incidents is None:
             raise KeyError("Incidents are not enabled.")
         self._refresh_registry()
+        if parsed.path.startswith("/api/incidents/ground-"):
+            from boxmot_platform.engine.incidents.ground_api import ground_incident_request
+
+            return ground_incident_request(self._incidents, list(self.cameras), method, path, payload)
         if method == "GET" and parsed.path == "/api/incidents/summary":
             if parsed.query:
                 raise ValueError("Incident summaries do not accept query parameters.")
             counts = self._incidents.needs_review_counts(list(self.cameras))
-            return {"needs_review": sum(counts.values()), "cameras": counts}
+            from boxmot_platform.engine.incidents.ground_store import GroundIncidentStore
+
+            groups = GroundIncidentStore(self._incidents).needs_review_counts(list(self.cameras))
+            return {"needs_review": sum(counts.values()) + sum(groups.values()), "cameras": counts, "groups": groups}
         params = parse_qs(parsed.query, max_num_fields=4, keep_blank_values=True)
         if any(len(values) != 1 for values in params.values()):
             raise ValueError("Repeated incident query parameters are not supported.")

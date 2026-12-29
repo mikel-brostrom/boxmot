@@ -3,6 +3,10 @@ import { apiFetch } from "./auth.ts";
 import type { Camera, Frame } from "./domain";
 import { timeLabel } from "./domain";
 import { Analytics } from "./Analytics";
+import { GroundAlerts } from "./GroundAlerts";
+import type { GroundIncidentFocus } from "./groundIncidents";
+import type { CameraGroup } from "./groups";
+import { groupScope } from "./groups";
 import { IncidentOverlay, RuleGeometry } from "./IncidentOverlay";
 import { useIncidentClock } from "./incidentClock";
 import {
@@ -39,6 +43,10 @@ export type AnalyticsFocus = { cameraId: string; requestId: number };
 type WorkspaceMode = "analytics" | "incidents";
 type RegionNotice = { title: string; detail: string };
 type IncidentActions = {
+  groups?: CameraGroup[];
+  focusGroundIncident?: GroundIncidentFocus;
+  openGroundRules?: (groupId: string) => void;
+  groupNeedsReview?: Record<string, number>;
   focusIncident?: IncidentFocus;
   focusAnalytics?: AnalyticsFocus;
   configureAnalytics?: (cameraId: string) => void;
@@ -1366,6 +1374,10 @@ function ActivityWorkspace({
   onEnableSound,
   onReviewed,
   needsReview,
+  groups = [],
+  focusGroundIncident,
+  openGroundRules,
+  groupNeedsReview,
 }: IncidentActions & { cameras: Camera[]; mode: WorkspaceMode }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [statusRetry, setStatusRetry] = useState(0);
@@ -1377,6 +1389,11 @@ function ActivityWorkspace({
   const [error, setError] = useState("");
   const handledFocus = useRef<number | null>(null);
   const selectedCamera = cameras.find((camera) => camera.id === cameraId);
+  const groundGroups = groups.filter((group) => group.mode === "overlapping");
+  const selectedGroup = groundGroups.find(
+    (group) => groupScope(group.id) === cameraId,
+  );
+  const handledGroundFocus = useRef<number | null>(null);
   const focus = mode === "analytics" ? focusAnalytics : focusIncident;
   useEffect(() => {
     if (
@@ -1388,9 +1405,20 @@ function ActivityWorkspace({
       setCameraId(focus.cameraId);
       return;
     }
-    if (!cameras.some((camera) => camera.id === cameraId))
+    if (!cameras.some((camera) => camera.id === cameraId) && !selectedGroup)
       setCameraId(preferredCameraId);
-  }, [cameras, cameraId, focus?.cameraId, focus?.requestId]);
+  }, [cameras, cameraId, selectedGroup, focus?.cameraId, focus?.requestId]);
+  useEffect(() => {
+    if (
+      mode === "incidents" &&
+      focusGroundIncident &&
+      handledGroundFocus.current !== focusGroundIncident.requestId &&
+      groundGroups.some((group) => group.id === focusGroundIncident.groupId)
+    ) {
+      handledGroundFocus.current = focusGroundIncident.requestId;
+      setCameraId(groupScope(focusGroundIncident.groupId));
+    }
+  }, [mode, groups, focusGroundIncident]);
   useEffect(() => {
     const controller = new AbortController();
     setError("");
@@ -1441,13 +1469,13 @@ function ActivityWorkspace({
             aria-label="Selected camera"
           >
             <span className="eyebrow">
-              {mode === "analytics" ? "CAMERA" : "REVIEW BY CAMERA"}
+              {mode === "analytics" ? "RULES FOR" : "REVIEW BY SOURCE"}
             </span>
             <label>
-              Camera
+              {groundGroups.length ? "Camera or group" : "Camera"}
               <select
                 value={cameraId}
-                disabled={!cameras.length}
+                disabled={!cameras.length && !groundGroups.length}
                 onChange={(event) => setCameraId(event.target.value)}
               >
                 {cameras.map((camera) => (
@@ -1455,6 +1483,15 @@ function ActivityWorkspace({
                     {camera.name || camera.id} · {camera.status}
                     {mode === "incidents" && (needsReview?.[camera.id] ?? 0) > 0
                       ? ` · ${needsReview![camera.id]} need review`
+                      : ""}
+                  </option>
+                ))}
+                {groundGroups.map((group) => (
+                  <option key={group.id} value={groupScope(group.id)}>
+                    {group.name} · Ground plane
+                    {mode === "incidents" &&
+                    (groupNeedsReview?.[group.id] ?? 0) > 0
+                      ? ` · ${groupNeedsReview![group.id]} need review`
                       : ""}
                   </option>
                 ))}
@@ -1479,7 +1516,41 @@ function ActivityWorkspace({
               </button>
             )}
           </section>
-          {!cameras.length && (
+          {selectedGroup &&
+            (mode === "incidents" ? (
+              <GroundAlerts
+                key={selectedGroup.id}
+                group={selectedGroup}
+                focus={focusGroundIncident}
+                onReviewed={onReviewed}
+                editRules={
+                  openGroundRules
+                    ? () => openGroundRules(selectedGroup.id)
+                    : undefined
+                }
+              />
+            ) : (
+              <section className="cal-panel" aria-label="Ground-plane rules">
+                <h2>{selectedGroup.name} · Ground-plane rules</h2>
+                <p>
+                  Draw regions and crossing lines on the shared map. Rules count
+                  each confirmed global track once across the group.
+                </p>
+                <p>
+                  Rules use metres and the active calibration. Recalibration
+                  requires redrawing their boundaries.
+                </p>
+                {openGroundRules && (
+                  <button
+                    className="button primary"
+                    onClick={() => openGroundRules(selectedGroup.id)}
+                  >
+                    Edit rules on map
+                  </button>
+                )}
+              </section>
+            ))}
+          {!cameras.length && !groundGroups.length && (
             <section className="cal-panel">
               <h2>No cameras registered</h2>
               <p>Add a camera in Cameras to create rules and review alerts.</p>

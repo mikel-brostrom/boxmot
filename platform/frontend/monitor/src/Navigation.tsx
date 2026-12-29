@@ -32,7 +32,7 @@ export const pages = {
     path: "analysis",
     label: "Rules",
     description:
-      "Set up counting and alerts for each camera, or reuse an existing rule.",
+      "Set up counting and alerts for cameras or their shared ground plane.",
   },
   calibration: {
     path: "calibration",
@@ -71,7 +71,7 @@ export function Navigation({
     ? "The number of alerts needing review is unavailable. Retrying."
     : alertCount === null
       ? ""
-      : `${alertCount} alerts need review across all cameras.`;
+      : `${alertCount} alerts need review across cameras and groups.`;
   useEffect(() => {
     if (workspace === "calibration") setAdvancedOpen(true);
   }, [workspace]);

@@ -13,6 +13,7 @@ import json
 import math
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -109,6 +110,8 @@ class AssociationEngine:
         state: dict[str, Any],
         observations: list[dict[str, Any]],
         calibration: dict[str, Any],
+        *,
+        observer: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, int]]:
         """Return a new state, assignment updates and per-call diagnostic counts.
 
@@ -293,6 +296,8 @@ class AssociationEngine:
                     assignments[_key(local_key, local["confirmed_timestamp_s"])] = self._assignment(result, local)
                     published_locals.setdefault((local["camera_id"], local["global_id"]), {})[local_key] = local
             metrics["frames"] += 1
+            if observer is not None:
+                observer(result, frame)
         self._prune(result, metrics)
         metrics["active_locals"] = len(result["locals"])
         metrics["pending_locals"] = sum(local["global_id"] is None for local in result["locals"].values())

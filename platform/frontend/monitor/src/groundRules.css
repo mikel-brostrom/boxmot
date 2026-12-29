@@ -1,0 +1,145 @@
+.ground-rules-editor {
+  margin: 14px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f9fbfa;
+  font-size: 0.8rem;
+}
+.ground-rules-editor header,
+.ground-rule-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.ground-rules-editor header {
+  justify-content: space-between;
+}
+.ground-rules-editor h3 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.ground-rules-editor form {
+  display: grid;
+  gap: 12px;
+}
+.ground-rules-editor form > label {
+  min-width: 0;
+}
+.ground-rules-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  display: grid;
+  gap: 12px;
+}
+.ground-rules-list li {
+  padding: 12px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.ground-rules-list li > strong,
+.ground-rules-list li > span,
+.ground-rules-list li > small {
+  display: block;
+  margin-bottom: 5px;
+}
+.ground-rules-list li > span,
+.ground-rules-list li > small,
+.ground-rules-list p {
+  color: var(--muted);
+}
+.ground-rule-coordinates {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.ground-rule-coordinates legend {
+  font-weight: 600;
+}
+.ground-rule-coordinate {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+.ground-rule-coordinate label {
+  min-width: 0;
+}
+.ground-rule-coordinate input {
+  width: 100%;
+}
+.ground-rules-editor .ground-rule-checkbox {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+.ground-rules-editor .ground-rule-checkbox input[type="checkbox"] {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.ground-rule {
+  pointer-events: none;
+  color: #38745b;
+}
+.ground-rule polygon,
+.ground-rule polyline {
+  fill: #38745b14;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.ground-rule polyline {
+  fill: none;
+}
+.ground-rule text {
+  font-size: 13px;
+  font-weight: 600;
+  fill: currentColor;
+  stroke: #f7faf8;
+  stroke-width: 4px;
+  paint-order: stroke;
+  stroke-linejoin: round;
+}
+.ground-rule-draft {
+  color: var(--accent);
+}
+.ground-rule-draft polygon,
+.ground-rule-draft polyline {
+  stroke-dasharray: 6 4;
+}
+.ground-rule-draft circle {
+  fill: currentColor;
+}
+.ground-view-map.ground-view-drawing {
+  cursor: crosshair;
+}
+.ground-view-drawing .ground-track {
+  pointer-events: none;
+}
+.ground-view .camera-overlay-controls {
+  padding-bottom: 9px;
+}
+@container (max-width: 600px) {
+  .ground-rule text {
+    font-size: 26px;
+    stroke-width: 6px;
+  }
+  .ground-rule-draft circle {
+    r: 10px;
+  }
+  .ground-rules-editor {
+    margin: 10px;
+    padding: 10px;
+  }
+}

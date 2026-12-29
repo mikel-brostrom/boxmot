@@ -14,6 +14,7 @@ from boxmot_platform.association.limits import (
 )
 from boxmot_platform.attributes.database import connect, ensure_schema, prune_association
 from boxmot_platform.attributes.streams import CameraLease
+from boxmot_platform.engine.incidents.ground_store import GroundIncidentBatch, prune_ground_incidents
 
 _LOCK_NAMESPACE = 1095979855
 _MAX_STATE_BYTES = 8388608
@@ -279,6 +280,10 @@ class AssociationWorker:
             self._heartbeat(status, metrics)
             if time.monotonic() - self.last_prune > 5:
                 metrics["retention_deleted"] = prune_association(self.db)
+                for row in self.db.execute(
+                    "SELECT DISTINCT group_id FROM boxmot_attributes.ground_incidents LIMIT 128"
+                ):
+                    metrics["retention_deleted"] += prune_ground_incidents(self.db, row["group_id"])
                 self.last_prune = time.monotonic()
         return {"status": status, **metrics}
 
@@ -369,11 +374,21 @@ class AssociationWorker:
                         group["epoch"],
                     ),
                 ).fetchall()
-            state, assignments, metrics = self.engine.process(state, [row["payload"] for row in rows], calibration)
+            ground = GroundIncidentBatch(self.db, group)
+            if ground.active:
+                state, assignments, metrics = self.engine.process(
+                    state, [row["payload"] for row in rows], calibration, observer=ground.observe,
+                )
+            else:
+                state, assignments, metrics = self.engine.process(state, [row["payload"] for row in rows], calibration)
             if len(json.dumps(state, allow_nan=False).encode()) > _MAX_STATE_BYTES:
-                # Do not commit partial matches from an over-capacity scene.
+                # Buffered ground events and partial matches must both be
+                # discarded when the association capacity fence rejects a batch.
                 state, assignments = {}, []
                 metrics = {**metrics, "state_capacity_reset": 1}
+                self.db.execute("DELETE FROM boxmot_attributes.ground_incident_states WHERE group_id=%s", (group_id,))
+            else:
+                ground.finish()
             self._assignments(assignments, group["epoch"])
             self.db.execute(
                 """INSERT INTO boxmot_attributes.association_states

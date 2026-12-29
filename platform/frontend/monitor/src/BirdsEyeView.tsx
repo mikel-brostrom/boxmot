@@ -3,6 +3,18 @@ import { apiFetch } from "./auth.ts";
 import type { Camera } from "./domain";
 import type { CameraGroup } from "./groups";
 import {
+  GroundRuleOverlay,
+  GroundRulesEditor,
+  useGroundRules,
+} from "./GroundRules.tsx";
+import {
+  groundRuleInScope,
+  groundRuleMetric,
+  groundRuleMetricLabel,
+  groundRulePoint,
+} from "./groundRules.ts";
+import type { GroundRuleScope } from "./groundRules";
+import {
   advanceGroundTrajectories,
   groundTrajectoryPoints,
 } from "./groundTrajectories.ts";
@@ -37,6 +49,9 @@ export function BirdsEyeView({
   onExpandedChange,
   selection,
   onSelect,
+  onOpenAlerts,
+  rulesEditorRequest,
+  rulesEnabled = false,
 }: {
   group: CameraGroup;
   cameras: Camera[];
@@ -45,6 +60,9 @@ export function BirdsEyeView({
   onExpandedChange: (expanded: boolean) => void;
   selection: GlobalTrackSelection | null;
   onSelect: (selection: GlobalTrackSelection | null) => void;
+  onOpenAlerts?: () => void;
+  rulesEditorRequest?: number;
+  rulesEnabled?: boolean;
 }) {
   const scope = JSON.stringify([
     group.id,
@@ -58,6 +76,10 @@ export function BirdsEyeView({
   const [failed, setFailed] = useState(false);
   const [now, setNow] = useState(0);
   const [hidden, setHidden] = useState(document.hidden);
+  const [knownRuleScope, setKnownRuleScope] = useState<GroundRuleScope | null>(
+    null,
+  );
+  const [showRules, setShowRules] = useState(true);
   const [showTrajectories, setShowTrajectories] = useState(() => {
     try {
       return localStorage.getItem(trajectoriesStorageKey) === "true";
@@ -194,6 +216,52 @@ export function BirdsEyeView({
   const cameraName = (id: string) =>
     cameras.find((camera) => camera.id === id)?.name || id;
   const ready = view?.status === "ready" && !stale && !failed && !hidden;
+  const ruleScope: GroundRuleScope | null = !enabled
+    ? null
+    : view?.calibration_version && view.calibration_epoch != null
+      ? {
+          group_id: group.id,
+          calibration_version: view.calibration_version,
+          calibration_epoch: view.calibration_epoch,
+        }
+      : knownRuleScope?.group_id === group.id &&
+          knownRuleScope.calibration_version === group.active_version
+        ? knownRuleScope
+        : null;
+  useEffect(() => {
+    if (view?.calibration_version && view.calibration_epoch != null)
+      setKnownRuleScope({
+        group_id: group.id,
+        calibration_version: view.calibration_version,
+        calibration_epoch: view.calibration_epoch,
+      });
+  }, [group.id, view?.calibration_version, view?.calibration_epoch]);
+  const rules = useGroundRules(group.id, ruleScope, enabled && rulesEnabled);
+  const activeRules = rules.zones.filter(
+    (rule) => rule.enabled && groundRuleInScope(rule, ruleScope),
+  );
+  const ruleAnalytics =
+    ready &&
+    !rules.loadError &&
+    rules.analytics &&
+    rules.analytics.status === "ready" &&
+    view &&
+    rules.analytics.observed_at != null &&
+    view.generated_at - rules.analytics.observed_at < 2
+      ? rules.analytics
+      : null;
+  const ruleCapacityLimited =
+    rules.analytics?.status === "capacity_limited" &&
+    groundRuleInScope(rules.analytics, ruleScope);
+  useEffect(() => {
+    if (rulesEditorRequest && ruleScope && rulesEnabled) rules.setOpen(true);
+  }, [
+    rulesEditorRequest,
+    rulesEnabled,
+    group.id,
+    ruleScope?.calibration_version,
+    ruleScope?.calibration_epoch,
+  ]);
   const needsCalibration = !enabled || view?.status === "uncalibrated";
   const status =
     group.mode === "independent"
@@ -219,26 +287,6 @@ export function BirdsEyeView({
           <p>{group.camera_ids.length} cameras · shared ground plane</p>
         </div>
         <div className="ground-view-controls">
-          <label
-            className="ground-trajectories-toggle"
-            title="Show the last 10 seconds of observed movement"
-          >
-            <input
-              type="checkbox"
-              aria-label="Show trajectories in bird’s-eye view"
-              checked={showTrajectories}
-              onChange={(event) => {
-                const checked = event.target.checked;
-                setShowTrajectories(checked);
-                try {
-                  localStorage.setItem(trajectoriesStorageKey, String(checked));
-                } catch {
-                  // The toggle still works when browser storage is unavailable.
-                }
-              }}
-            />
-            Trajectories
-          </label>
           <button
             type="button"
             className="button"
@@ -267,11 +315,31 @@ export function BirdsEyeView({
           )}
         </div>
       ) : bounds && project && grid ? (
-        <div className="ground-view-map">
+        <div
+          className={`ground-view-map${rulesEnabled && rules.open && rules.draft ? " ground-view-drawing" : ""}`}
+        >
           <svg
             viewBox="0 0 960 560"
             role="group"
             aria-label="Bird’s-eye ground map"
+            onClick={(event) => {
+              if (!rulesEnabled || !rules.open || !rules.draft || rules.busy)
+                return;
+              const transform = event.currentTarget.getScreenCTM();
+              if (!transform) return;
+              const point = new DOMPoint(
+                event.clientX,
+                event.clientY,
+              ).matrixTransform(transform.inverse());
+              if (
+                point.x < 22 ||
+                point.x > 938 ||
+                point.y < 22 ||
+                point.y > 522
+              )
+                return;
+              rules.addPoint(groundRulePoint([point.x, point.y], bounds));
+            }}
           >
             <title>
               Ground-plane positions in metres, with Y increasing upward
@@ -341,6 +409,30 @@ export function BirdsEyeView({
                   </title>
                 </polygon>
               ))}
+              {rulesEnabled &&
+                showRules &&
+                activeRules.map((rule) => (
+                  <GroundRuleOverlay
+                    key={rule.id}
+                    rule={rule}
+                    project={project}
+                    label={groundRuleMetricLabel(
+                      rule,
+                      groundRuleMetric(rule, ruleAnalytics, ruleScope),
+                    )}
+                  />
+                ))}
+              {rulesEnabled && rules.open && rules.draft && (
+                <GroundRuleOverlay
+                  draft
+                  rule={{
+                    name: rules.draft.name,
+                    type: rules.draft.type,
+                    polygon: rules.draft.points,
+                  }}
+                  project={project}
+                />
+              )}
               {showTrajectories &&
                 view &&
                 tracks.map((track) => {
@@ -446,6 +538,72 @@ export function BirdsEyeView({
         <div className="ground-view-empty">
           <p>{status}</p>
         </div>
+      )}
+      <div className="camera-overlay-controls">
+        {rulesEnabled && (
+          <label title="Show this group’s enabled ground-plane regions and crossing lines.">
+            <input
+              type="checkbox"
+              aria-label="Show rules in bird’s-eye view"
+              checked={showRules}
+              onChange={(event) => setShowRules(event.target.checked)}
+            />
+            Rules
+          </label>
+        )}
+        <label
+          className="ground-trajectories-toggle"
+          title="Show the last 10 seconds of observed movement"
+        >
+          <input
+            type="checkbox"
+            aria-label="Show trajectories in bird’s-eye view"
+            checked={showTrajectories}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setShowTrajectories(checked);
+              try {
+                localStorage.setItem(trajectoriesStorageKey, String(checked));
+              } catch {
+                /* The toggle still works without browser storage. */
+              }
+            }}
+          />
+          Trajectories
+        </label>
+        {rulesEnabled && (
+          <button
+            type="button"
+            className="camera-rules-edit"
+            aria-expanded={rules.open}
+            disabled={!enabled}
+            onClick={() => rules.setOpen(!rules.open)}
+          >
+            {rules.open ? "Close rules" : "Edit rules"}
+          </button>
+        )}
+      </div>
+      {rulesEnabled && showRules && !needsCalibration && (
+        <div className="camera-rule-status" role="status">
+          {rules.loadError
+            ? "Rules unavailable"
+            : ruleCapacityLimited
+              ? "Rules paused · capacity reached"
+              : !rules.loaded
+                ? "Loading rules…"
+                : `${activeRules.length} enabled ${activeRules.length === 1 ? "rule" : "rules"}`}
+          {rules.zones.some((rule) => !groundRuleInScope(rule, ruleScope)) && (
+            <span>Calibration changed · review saved rules</span>
+          )}
+        </div>
+      )}
+      {rulesEnabled && rules.open && (
+        <GroundRulesEditor
+          rules={{ ...rules, analytics: ruleAnalytics }}
+          scope={ruleScope}
+          live={ready}
+          onOpenAlerts={onOpenAlerts}
+        />
       )}
       <div className="ground-view-status">
         <span role="status">

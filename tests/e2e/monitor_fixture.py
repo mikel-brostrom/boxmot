@@ -21,7 +21,7 @@ from boxmot_platform.attributes.database import connect, ensure_schema
 from boxmot_platform.attributes.evidence import retain_crops
 from boxmot_platform.calibration.geometry import calibrate_camera
 from boxmot_platform.engine.config.cameras import RegistryConfig
-from boxmot_platform.engine.config.monitor import CalibrationConfig, PreviewConfig
+from boxmot_platform.engine.config.monitor import CalibrationConfig, IncidentMonitorConfig, PreviewConfig
 from boxmot_platform.engine.monitoring.server import MonitorGateway, create_server
 from boxmot_platform.engine.streaming.health import HealthServer, StreamHealth
 from boxmot_platform.engine.streaming.preview import PreviewArchive
@@ -95,6 +95,37 @@ def seed_association(db: Any, cameras: tuple[str, ...], started: float) -> None:
         )
 
 
+def seed_ground_incident(db: Any, started: float) -> None:
+    """Retain synthetic metric evidence; evaluator behavior has separate unit tests."""
+    group_id = "fixture-cal-association"
+    epoch = db.execute(
+        "SELECT max(id) AS epoch FROM boxmot_attributes.calibration_history WHERE group_id=%s", (group_id,),
+    ).fetchone()["epoch"]
+    zone = {
+        "id": "f" * 32, "group_id": group_id, "name": "Synthetic shared floor", "type": "dwell",
+        "calibration_version": "fixture-association-version", "calibration_epoch": epoch,
+        "coordinate_space": "ground_m", "polygon": [[1, 1], [4, 1], [4, 3], [1, 3]],
+        "class_ids": [0], "dwell_seconds": 3, "enabled": True, "notification_sound": False, "revision": 1,
+    }
+    event = {
+        "id": "a" * 32, "group_id": group_id, "calibration_version": zone["calibration_version"],
+        "calibration_epoch": epoch, "coordinate_space": "ground_m", "evidence_kind": "ground", "type": "dwell",
+        "zone_id": zone["id"], "zone_revision": 1, "zone": zone, "global_id": "fixture-global-person-1",
+        "class_id": 0, "support_point": [2, 2], "camera_ids": ["north-gate", "loading-bay"],
+        "members": [{"camera_id": camera, "session_id": f"fixture-{camera}", "generation": 1, "track_id": 42}
+                    for camera in ("north-gate", "loading-bay")],
+        "captured_at_unix_s": started + 3, "started_at_unix_s": started, "timestamp_s": started + 3,
+        "dwell_seconds": 3, "visit_dwell_seconds": 7, "visit_last_seen_at_unix_s": started + 7,
+        "visit_status": "ended",
+    }
+    payload = json.dumps(event)
+    db.execute(
+        "INSERT INTO boxmot_attributes.ground_incidents(group_id,id,payload,size) "
+        "VALUES(%s,%s,%s::jsonb,octet_length(%s::jsonb::text))",
+        (group_id, event["id"], payload, payload),
+    )
+
+
 def serve_registry_fixture(db: Any, database_env: str, port: int, stop: threading.Event) -> None:
     """Serve real registry APIs without a Kubernetes worker for registration contracts."""
     scope = "fixture-registration"
@@ -132,6 +163,7 @@ def main() -> None:
     if not os.environ.get(database_env):
         raise RuntimeError("Set BOXMOT_TEST_POSTGRES_URL to an isolated browser-test PostgreSQL database.")
     cameras = ("north-gate", "loading-bay", "west-lane")
+    incidents_enabled = os.environ.get("BOXMOT_MONITOR_TEST_INCIDENTS", "1") != "0"
     with ExitStack() as resources:
         db = resources.enter_context(connect(database_env))
         ensure_schema(db)
@@ -255,6 +287,8 @@ def main() -> None:
         sample(10)
         sample(20)
         seed_association(db, (*cameras, "east-door"), started)
+        if incidents_enabled:
+            seed_ground_incident(db, started)
         with db.transaction():
             for group_id, name, members in (
                 ("fixture-cal-north", "North entrance", ["north-gate"]),
@@ -267,7 +301,12 @@ def main() -> None:
         # Shut down both the archive writer and worker HTTP server. The gateway
         # must still serve west-lane's history directly from PostgreSQL.
         camera_resources[2].close()
-        gateway = MonitorGateway(endpoints, database_url_env=database_env, calibration=CalibrationConfig(enabled=True))
+        gateway = MonitorGateway(
+            endpoints,
+            database_url_env=database_env,
+            calibration=CalibrationConfig(enabled=True),
+            incidents=IncidentMonitorConfig(enabled=incidents_enabled),
+        )
         resources.callback(gateway.close)
         server = create_server(
             gateway, "127.0.0.1", args.port, Path("platform/boxmot_platform/engine/monitoring/static"),

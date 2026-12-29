@@ -710,6 +710,8 @@ def test_schema_twelve_upgrade_preserves_existing_identity_and_requires_explicit
     _, original = _saved_assignment(setup)
     db = setup["db"]
     with db.transaction(force_rollback=True):
+        db.execute("DROP TABLE boxmot_attributes.ground_incidents,boxmot_attributes.ground_incident_states,"
+                   "boxmot_attributes.ground_incident_zones")
         db.execute("DROP INDEX boxmot_attributes.association_assignment_open")
         db.execute("ALTER TABLE boxmot_attributes.association_assignments DROP CONSTRAINT association_assignments_pkey")
         db.execute("ALTER TABLE boxmot_attributes.association_assignments DROP COLUMN ended_timestamp_s")

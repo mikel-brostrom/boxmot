@@ -54,6 +54,7 @@ import type {
   RegionConfirmation,
   AlertSummary,
 } from "./Notifications";
+import type { GroundIncidentFocus } from "./groundIncidents";
 import { CameraFeed } from "./CameraFeed";
 import { LiveGroupView, LiveViewControls } from "./LiveGroupView";
 import { recordingTime } from "./recordingPlayback";
@@ -796,6 +797,23 @@ function App() {
   const [retry, setRetry] = useState(0);
   const [focusAnalytics, setFocusAnalytics] = useState<AnalyticsFocus>();
   const [focusIncident, setFocusIncident] = useState<IncidentFocus>();
+  const [focusGroundIncident, setFocusGroundIncident] =
+    useState<GroundIncidentFocus>();
+  const [groundRulesRequest, setGroundRulesRequest] = useState<{
+    groupId: string;
+    requestId: number;
+  }>();
+  const viewGroundAlerts = (groupId: string, eventId?: string) => {
+    setFocusIncident(undefined);
+    setFocusGroundIncident({ groupId, eventId, requestId: Date.now() });
+    setWorkspace("incidents");
+  };
+  const openGroundRules = (groupId: string) => {
+    setScope(groupScope(groupId));
+    setLiveLayout((previous) => ({ ...previous, showMap: true }));
+    setGroundRulesRequest({ groupId, requestId: Date.now() });
+    setWorkspace("monitor");
+  };
   const [recordingFocus, setRecordingFocus] = useState<{
     cameraId: string;
     requestId: number;
@@ -884,6 +902,10 @@ function App() {
         groupsError={groupsError}
         retryGroups={() => setRetry((value) => value + 1)}
         focusIncident={focusIncident}
+        focusGroundIncident={focusGroundIncident}
+        groundRulesRequest={groundRulesRequest}
+        openGroundRules={openGroundRules}
+        viewGroundAlerts={viewGroundAlerts}
         focusAnalytics={focusAnalytics}
         recordingFocus={recordingFocus}
         playRecording={(cameraId) => {
@@ -916,7 +938,9 @@ function App() {
         sound={sound}
         confirmation={confirmation}
         onStatus={setNotificationStatus}
+        viewGround={viewGroundAlerts}
         view={(event) => {
+          setFocusGroundIncident(undefined);
           setFocusIncident(
             event
               ? {
@@ -949,6 +973,10 @@ function ObservationWorkspace({
   groupsError,
   retryGroups,
   focusIncident,
+  focusGroundIncident,
+  groundRulesRequest,
+  openGroundRules,
+  viewGroundAlerts,
   focusAnalytics,
   recordingFocus,
   playRecording,
@@ -976,6 +1004,10 @@ function ObservationWorkspace({
   groupsError: boolean;
   retryGroups: () => void;
   focusIncident?: IncidentFocus;
+  focusGroundIncident?: GroundIncidentFocus;
+  groundRulesRequest?: { groupId: string; requestId: number };
+  openGroundRules: (groupId: string) => void;
+  viewGroundAlerts: (groupId: string, eventId?: string) => void;
   focusAnalytics?: AnalyticsFocus;
   recordingFocus?: { cameraId: string; requestId: number };
   playRecording: (cameraId: string) => void;
@@ -1589,6 +1621,8 @@ function ObservationWorkspace({
         )}
         {workspace === "analytics" ? (
           <AnalyticsWorkspace
+            groups={groups}
+            openGroundRules={openGroundRules}
             cameras={cameras}
             focusAnalytics={focusAnalytics}
             onRegionSaved={onRegionSaved}
@@ -1596,6 +1630,10 @@ function ObservationWorkspace({
           />
         ) : workspace === "incidents" ? (
           <Incidents
+            groups={groups}
+            focusGroundIncident={focusGroundIncident}
+            groupNeedsReview={alertSummary?.groups}
+            openGroundRules={openGroundRules}
             cameras={cameras}
             needsReview={alertSummary?.cameras}
             onReviewed={onAlertReviewed}
@@ -2022,8 +2060,19 @@ function ObservationWorkspace({
                           </section>
                         ) : (
                           <LiveGroupView
+                            rulesEnabled={notificationStatus.enabled}
                             group={group}
                             groups={groups}
+                            onOpenAlerts={
+                              group
+                                ? () => viewGroundAlerts(group.id)
+                                : undefined
+                            }
+                            rulesEditorRequest={
+                              groundRulesRequest?.groupId === group?.id
+                                ? groundRulesRequest?.requestId
+                                : undefined
+                            }
                             cameras={scopedCameras}
                             loading={!groupsLoaded && !groupsError}
                             unavailable={groupsError}

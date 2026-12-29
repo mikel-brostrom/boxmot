@@ -16,6 +16,9 @@ async function groundFixture(
   linkedFeeds = false,
   feedEpoch: number | null = null,
 ) {
+  await page.route("**/api/incidents/status", (route) =>
+    route.fulfill({ json: { enabled: false } }),
+  );
   const state = {
     status: "ready" as GroundStatus,
     epoch: 1,
@@ -192,6 +195,7 @@ const trackMarker = (page: Page) =>
 const groundStatus = (page: Page) =>
   page
     .getByRole("region", { name: "Loading area bird’s-eye view", exact: true })
+    .locator(".ground-view-status")
     .getByRole("status");
 const showGroundView = (page: Page) =>
   page.getByRole("checkbox", { name: "Show map", exact: true }).check();
@@ -202,6 +206,26 @@ const trajectoriesToggle = (page: Page) =>
   });
 const groundTrajectory = (page: Page) =>
   groundMap(page).locator(".ground-trajectory");
+
+async function expectMatchingTrajectoryControls(page: Page) {
+  const cameraToggleSize = await page
+    .getByRole("checkbox", {
+      name: "Show trajectories for loading-bay",
+      exact: true,
+    })
+    .evaluate((element) => ({
+      width: getComputedStyle(element).width,
+      height: getComputedStyle(element).height,
+    }));
+  await expect(trajectoriesToggle(page)).toHaveCSS(
+    "width",
+    cameraToggleSize.width,
+  );
+  await expect(trajectoriesToggle(page)).toHaveCSS(
+    "height",
+    cameraToggleSize.height,
+  );
+}
 
 /** Publish a new observation without turning repeated polls into motion. */
 function moveGroundTrack(
@@ -231,6 +255,45 @@ test("the all-camera bird’s-eye view lists groups and opens only the selected 
   await picker.selectOption("all");
   await expect(groups).toBeVisible();
   await expect(groundMap(page)).toHaveCount(0);
+  expect(state.errors).toEqual([]);
+});
+
+test("a deployment without incidents keeps ground-rule controls and polling hidden", async ({
+  page,
+}) => {
+  const ruleRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      [
+        "/api/incidents/ground-zones",
+        "/api/incidents/ground-analytics",
+      ].includes(path)
+    )
+      ruleRequests.push(path);
+  });
+  const { state, picker } = await groundFixture(page);
+  await picker.selectOption(`group:${loadingGroup}`);
+  await showGroundView(page);
+  await expect(trackMarker(page)).toBeVisible();
+  const before = state.requests.length;
+  await expect.poll(() => state.requests.length).toBeGreaterThan(before + 5);
+  const panel = page.getByRole("region", {
+    name: "Loading area bird’s-eye view",
+    exact: true,
+  });
+  await expect(
+    panel.getByRole("checkbox", {
+      name: "Show rules in bird’s-eye view",
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await expect(
+    panel.getByRole("button", { name: "Edit rules", exact: true }),
+  ).toHaveCount(0);
+  await expect(panel.locator(".camera-rule-status")).toHaveCount(0);
+  await expect(trajectoriesToggle(page)).toBeVisible();
+  expect(ruleRequests).toEqual([]);
   expect(state.errors).toEqual([]);
 });
 
@@ -529,8 +592,7 @@ test("the group map and view controls fit a mobile viewport", async ({
   await expect.poll(() => state.requests.length).toBeGreaterThan(before);
   moveGroundTrack(state, [8, 4]);
   await expect(groundTrajectory(page)).toHaveCount(1);
-  await expect(trajectoriesToggle(page)).toHaveCSS("width", "16px");
-  await expect(trajectoriesToggle(page)).toHaveCSS("height", "16px");
+  await expectMatchingTrajectoryControls(page);
   await expect(page.locator(".ground-trajectories-toggle")).toHaveCSS(
     "flex-direction",
     "row",
@@ -635,8 +697,7 @@ test("BEV trajectories are optional, share track colors and preserve marker sele
   await showGroundView(page);
   await expect(trackMarker(page)).toBeVisible();
   await expect(trajectoriesToggle(page)).not.toBeChecked();
-  await expect(trajectoriesToggle(page)).toHaveCSS("width", "16px");
-  await expect(trajectoriesToggle(page)).toHaveCSS("height", "16px");
+  await expectMatchingTrajectoryControls(page);
   await expect(page.locator(".ground-trajectories-toggle")).toHaveCSS(
     "flex-direction",
     "row",

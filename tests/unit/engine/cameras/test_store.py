@@ -674,6 +674,9 @@ def test_schema_eleven_upgrade_preserves_cameras_and_limits_detectors_to_network
     ensure_schema(db)
     with db.transaction(force_rollback=True):
         db.execute("ALTER TABLE boxmot_attributes.camera_registry DROP COLUMN detector")
+        # These tables did not exist in the simulated historical schema.
+        for table in ("ground_incident_states", "ground_incidents", "ground_incident_zones"):
+            db.execute(f"DROP TABLE boxmot_attributes.{table}")
         db.execute("COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:11'")
         for identity, source_type, source_secret, recording_id in (
             ("detector-live", "network", '{"name":"camera-streams","key":"SOURCE"}', None),

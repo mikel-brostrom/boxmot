@@ -245,6 +245,9 @@ def test_upgrade_version_nine_preserves_registered_recordings_and_existing_resul
         db.execute("DROP TABLE boxmot_attributes.recording_runs")
         db.execute("ALTER TABLE boxmot_attributes.camera_registry DROP COLUMN processing_generation")
         db.execute("ALTER TABLE boxmot_attributes.camera_registry DROP COLUMN detector")
+        # These tables did not exist in the simulated historical schema.
+        for table in ("ground_incident_states", "ground_incidents", "ground_incident_zones"):
+            db.execute(f"DROP TABLE boxmot_attributes.{table}")
         db.execute("COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:9'")
         # A schema-9 installation has recording cameras and sampled evidence.
         db.execute(

@@ -70,7 +70,10 @@ class Store:
 
 
 @pytest.fixture
-def gateway():
+def gateway(monkeypatch):
+    from boxmot_platform.engine.incidents.ground_store import GroundIncidentStore
+
+    monkeypatch.setattr(GroundIncidentStore, "needs_review_counts", lambda _self, _cameras: {})
     store = Store()
     instance = MonitorGateway(
         {"north": "http://north:8080"}, reader=Reader(),
@@ -114,7 +117,7 @@ def test_summary_counts_configured_cameras_without_loading_events(api):
     """The summary returns the durable total independently of the inbox limit."""
     request, store = api
     assert request("GET", "/api/incidents/summary") == (
-        200, {"needs_review": 105, "cameras": {"north": 105}},
+        200, {"needs_review": 105, "cameras": {"north": 105}, "groups": {}},
     )
     assert store.calls == [("needs_review_counts", ["north"], None)]
 
@@ -128,12 +131,14 @@ def test_summary_refreshes_camera_scope_and_keeps_zero_counts(gateway, monkeypat
 
     monkeypatch.setattr(instance, "_refresh_registry", refresh)
     assert instance.incident_request("GET", "/api/incidents/summary") == {
-        "needs_review": 0, "cameras": {"south": 0},
+        "needs_review": 0, "cameras": {"south": 0}, "groups": {},
     }
     assert store.calls == [("needs_review_counts", ["south"], None)]
     monkeypatch.setattr(instance, "_refresh_registry", lambda: None)
     instance.cameras = {}
-    assert instance.incident_request("GET", "/api/incidents/summary") == {"needs_review": 0, "cameras": {}}
+    assert instance.incident_request("GET", "/api/incidents/summary") == {
+        "needs_review": 0, "cameras": {}, "groups": {},
+    }
     assert store.calls[-1] == ("needs_review_counts", [], None)
 
 

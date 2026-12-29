@@ -411,7 +411,37 @@ CREATE UNIQUE INDEX IF NOT EXISTS association_assignment_open
     WHERE ended_timestamp_s IS NULL;
 COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:13';
 """
-SCHEMA_VERSION = "boxmot_attributes:13"
+_GROUND_INCIDENTS_UPGRADE_SQL = """
+CREATE TABLE boxmot_attributes.ground_incident_zones (
+    group_id TEXT NOT NULL REFERENCES boxmot_attributes.calibration_groups(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT nextval('boxmot_attributes.incident_zone_revision'),
+    spec JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (group_id,id)
+);
+CREATE TABLE boxmot_attributes.ground_incident_states (
+    group_id TEXT PRIMARY KEY REFERENCES boxmot_attributes.calibration_groups(id) ON DELETE CASCADE,
+    state JSONB NOT NULL,
+    analytics JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE boxmot_attributes.ground_incidents (
+    group_id TEXT NOT NULL REFERENCES boxmot_attributes.calibration_groups(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    size BIGINT NOT NULL CHECK(size >= 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    acknowledged_at TIMESTAMPTZ,
+    PRIMARY KEY(group_id,id)
+);
+CREATE INDEX ground_incidents_group_time ON boxmot_attributes.ground_incidents(group_id,created_at DESC,id);
+CREATE INDEX ground_incidents_open ON boxmot_attributes.ground_incidents(group_id,created_at DESC,id)
+    WHERE acknowledged_at IS NULL;
+COMMENT ON SCHEMA boxmot_attributes IS 'boxmot_attributes:14';
+"""
+SCHEMA_VERSION = "boxmot_attributes:14"
 
 
 def lock_incidents(db: Any, camera_id: str) -> None:
@@ -557,6 +587,7 @@ def ensure_schema(connection: Any, *, upgrade: bool = False) -> None:
             connection.execute(_MATERIALIZATIONS_UPGRADE_SQL, prepare=False)
             connection.execute(_CAMERA_DETECTOR_UPGRADE_SQL, prepare=False)
             connection.execute(_ASSOCIATION_INTERVALS_UPGRADE_SQL, prepare=False)
+            connection.execute(_GROUND_INCIDENTS_UPGRADE_SQL, prepare=False)
         elif upgrade and row["version"] in {
             _SCHEMA_VERSION,
             "boxmot_attributes:2",
@@ -608,6 +639,9 @@ def ensure_schema(connection: Any, *, upgrade: bool = False) -> None:
             if row["version"] != "boxmot_attributes:12":
                 connection.execute(_CAMERA_DETECTOR_UPGRADE_SQL, prepare=False)
             connection.execute(_ASSOCIATION_INTERVALS_UPGRADE_SQL, prepare=False)
+            connection.execute(_GROUND_INCIDENTS_UPGRADE_SQL, prepare=False)
+        elif upgrade and row["version"] == "boxmot_attributes:13":
+            connection.execute(_GROUND_INCIDENTS_UPGRADE_SQL, prepare=False)
         elif row["version"] != SCHEMA_VERSION:
             raise ConfigurationError(
                 "Attribute PostgreSQL schema version is unsupported. "

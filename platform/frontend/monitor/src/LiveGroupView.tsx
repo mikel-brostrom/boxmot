@@ -71,7 +71,13 @@ export function LiveGroupView({
   onExpandedChange,
   selection,
   onSelect,
+  onOpenAlerts,
+  rulesEditorRequest,
+  rulesEnabled,
 }: {
+  onOpenAlerts?: () => void;
+  rulesEditorRequest?: number;
+  rulesEnabled: boolean;
   group?: CameraGroup;
   groups: CameraGroup[];
   cameras: Camera[];
@@ -103,6 +109,9 @@ export function LiveGroupView({
           onExpandedChange={onExpandedChange}
           selection={selection}
           onSelect={onSelect}
+          onOpenAlerts={onOpenAlerts}
+          rulesEditorRequest={rulesEditorRequest}
+          rulesEnabled={rulesEnabled}
         />
       ) : (
         <section
