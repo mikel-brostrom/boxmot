@@ -5,6 +5,49 @@ import { globalTrackColor, trackColor } from "./trackColors.ts";
 export const globalTrackLabel = (globalId: string): string =>
   `G${globalId.slice(0, 8)}`;
 
+/** Global selection is scoped to the calibration that confirmed the identity. */
+export type GlobalTrackSelection = {
+  groupId: string;
+  calibrationVersion: string;
+  calibrationEpoch: number;
+  globalId: string;
+};
+
+export function sameGlobalSelection(
+  first: GlobalTrackSelection | null,
+  second: GlobalTrackSelection | null,
+): boolean {
+  return Boolean(
+    first &&
+    second &&
+    first.groupId === second.groupId &&
+    first.calibrationVersion === second.calibrationVersion &&
+    first.calibrationEpoch === second.calibrationEpoch &&
+    first.globalId === second.globalId,
+  );
+}
+
+/** Only link selections for the confirmed identity actually drawn on this frame. */
+export function cameraGlobalSelection(
+  frame: Frame,
+  track: Track,
+  scope: string,
+  live = false,
+): GlobalTrackSelection | null {
+  if (
+    !cameraTrackPresentation(frame, track, scope, live).globalId ||
+    !track.association
+  )
+    return null;
+  const assignment = track.association;
+  return {
+    groupId: assignment.group_id,
+    calibrationVersion: assignment.calibration_version,
+    calibrationEpoch: assignment.calibration_epoch,
+    globalId: assignment.global_id,
+  };
+}
+
 /** Live identity persists with its local track; historical evidence stays time-bounded. */
 export function cameraTrackPresentation(
   frame: Frame,

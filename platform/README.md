@@ -143,13 +143,21 @@ projection helper translates world motion and covariance into target-camera pixe
 without injecting state into those local trackers. Ambiguous matches remain unresolved.
 Confirmed links in **Live view** share a global `G…` label and color across
 cameras; `L…` labels identify camera-local tracks without a confirmed link.
-Choose a camera group in **Live view**, then **Bird’s-eye view** to see its
-calibrated ground coverage and one position per confirmed global identity.
+Choose a camera group in **Live view**, then enable **Show map** to see its
+calibrated ground coverage alongside the camera feeds, with one position per
+confirmed global identity. **Cameras per row** offers Auto or one to four
+cameras, adapting to the available screen width. Both layout choices are
+remembered in your browser. The map appears below the feeds on smaller screens;
+use **Expand map** for a larger view and **Collapse map** to restore the layout.
 The map uses the same IDs and colors as the video overlays, with coordinates
-in metres. Select a marker to see which cameras currently observe it. These
+in metres. Select a marker or camera bounding box to highlight the same global
+identity in both views. Selecting a marker also shows which cameras currently
+observe it. These
 are ground-plane estimates from the existing global tracker, not a stitched
 aerial image. A valid active calibration and fresh association data are
-required; stale positions are removed. Switch back with **Camera feeds**.
+required; stale positions are removed. Disable **Show map** to focus on the
+feeds. The map pauses while reviewing sampled camera history, so live positions
+are never displayed beside historical video.
 The object list and inspector use the same shared ID. Repeated evidence of a
 local tracker switching people can start a new identity interval while preserving
 the earlier person's history; uncertain changes remain unresolved.

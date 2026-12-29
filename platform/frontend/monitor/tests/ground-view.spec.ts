@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { Frame } from "../src/domain";
 import { globalTrackColor } from "../src/trackColors";
 
 const loadingGroup = "fixture-cal-loading";
@@ -10,10 +11,15 @@ const groundPath = "**/api/association/groups/*/ground-view";
 type GroundStatus = "ready" | "stale" | "unavailable" | "uncalibrated";
 
 /** Isolate map responses while retaining the real monitor camera fixture. */
-async function groundFixture(page: Page) {
+async function groundFixture(
+  page: Page,
+  linkedFeeds = false,
+  feedEpoch: number | null = null,
+) {
   const state = {
     status: "ready" as GroundStatus,
     epoch: 1,
+    feedEpoch,
     fail: false,
     requests: [] as string[],
     writes: [] as string[],
@@ -109,6 +115,60 @@ async function groundFixture(page: Page) {
       return route.fulfill({ status: 503, json: { error: "Unavailable" } });
     return route.fulfill({ json: snapshot(groupId) });
   });
+  if (linkedFeeds) {
+    const associate = (frame: Frame | null) => {
+      if (!frame || !["loading-bay", "west-lane"].includes(frame.camera_id))
+        return frame;
+      return {
+        ...frame,
+        tracks: frame.tracks.map((track) => ({
+          ...track,
+          association: {
+            camera_id: frame.camera_id,
+            session_id: frame.session_id,
+            generation: frame.generation,
+            track_id: track.track_id,
+            global_id: globalId,
+            group_id: loadingGroup,
+            calibration_version: "loading-calibration-1",
+            calibration_epoch: state.feedEpoch ?? state.epoch,
+            first_seen: frame.captured_at_unix_s - 10,
+            last_seen: frame.captured_at_unix_s,
+            confirmed_at: frame.captured_at_unix_s - 5,
+            first_timestamp_s: 0,
+            last_timestamp_s: frame.timestamp_s,
+            confirmed_timestamp_s: 0,
+            live_identity_confirmed: true,
+          },
+        })),
+      };
+    };
+    await page.route("**/api/cameras/*/frame*", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({
+        response,
+        json: { ...json, frame: associate(json.frame) },
+      });
+    });
+    await page.route("**/api/cameras/*/live*", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      const body = await response.body();
+      const size = body.readUInt32BE();
+      const metadata = Buffer.from(
+        JSON.stringify(
+          associate(JSON.parse(body.subarray(4, 4 + size).toString())),
+        ),
+      );
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(metadata.length);
+      await route.fulfill({
+        response,
+        body: Buffer.concat([header, metadata, body.subarray(4 + size)]),
+      });
+    });
+  }
   await page.goto("/#live");
   const picker = page.getByRole("combobox", {
     name: "Camera group",
@@ -132,7 +192,7 @@ const groundStatus = (page: Page) =>
     .getByRole("region", { name: "Loading area bird’s-eye view", exact: true })
     .getByRole("status");
 const showGroundView = (page: Page) =>
-  page.getByRole("button", { name: "Bird’s-eye view", exact: true }).click();
+  page.getByRole("checkbox", { name: "Show map", exact: true }).check();
 
 test("the all-camera bird’s-eye view lists groups and opens only the selected map", async ({
   page,
@@ -156,16 +216,16 @@ test("the all-camera bird’s-eye view lists groups and opens only the selected 
   expect(state.errors).toEqual([]);
 });
 
-test("a camera group has one ground marker per global identity, using the camera overlay color", async ({
+test("the group map shares identity, color and selection with both camera feeds", async ({
   page,
 }) => {
-  const { state, picker } = await groundFixture(page);
+  const { state, picker } = await groundFixture(page, true);
   await picker.selectOption(`group:${loadingGroup}`);
   await expect(page.locator(".camera-card")).toHaveCount(2);
   expect(state.requests).toEqual([]);
   await showGroundView(page);
   await expect(groundMap(page)).toBeVisible();
-  await expect(page.locator(".camera-card")).toHaveCount(0);
+  await expect(page.locator(".camera-card")).toHaveCount(2);
   await expect(trackMarker(page)).toHaveCount(1);
   await expect(groundMap(page).getByRole("button")).toHaveCount(1);
   await expect(trackMarker(page).locator(".ground-track-dot")).toHaveAttribute(
@@ -178,23 +238,126 @@ test("a camera group has one ground marker per global identity, using the camera
   await expect(
     page.getByText("west-lane", { exact: true }).first(),
   ).toBeVisible();
-  await trackMarker(page).click();
+  await test.step("Select a map marker", () => trackMarker(page).click());
+  const feeds = ["loading-bay", "west-lane"].map((camera) =>
+    page
+      .getByRole("region", { name: camera, exact: true })
+      .getByRole("button", {
+        name: "Select Person track 42",
+        exact: true,
+      }),
+  );
+  const markerColor = await trackMarker(page)
+    .locator(".ground-track-dot")
+    .evaluate((element) => getComputedStyle(element).fill);
+  for (const feed of feeds) {
+    await expect(feed).toHaveAttribute("data-global-id", globalId);
+    await expect(feed).toHaveAttribute("aria-pressed", "true");
+    await expect(feed.locator("polygon")).toHaveCSS("stroke", markerColor);
+  }
   await expect(page.getByLabel("Selected global track")).toContainText(
     "Seen by loading-bay, west-lane",
   );
   await expect(
-    page.getByRole("button", { name: "Bird’s-eye view", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+    page.getByRole("checkbox", { name: "Show map", exact: true }),
+  ).toBeChecked();
+  await test.step("Clear the map selection", () => trackMarker(page).click());
+  await expect(trackMarker(page)).toHaveAttribute("aria-pressed", "false");
+  await test.step("Select the camera observation", () =>
+    feeds[0].locator("polygon").click());
+  await expect(trackMarker(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(feeds[1]).toHaveAttribute("aria-pressed", "true");
   await page.screenshot({
     path: "/tmp/boxmot-birds-eye-desktop.png",
     fullPage: true,
   });
-  await page.getByRole("button", { name: "Camera feeds", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Show map", exact: true }).uncheck();
   await expect(groundMap(page)).toHaveCount(0);
   await expect(page.locator(".camera-card")).toHaveCount(2);
   expect(state.requests.every((groupId) => groupId === loadingGroup)).toBe(
     true,
   );
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("camera columns and Show map are remembered without changing camera membership", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 2200, height: 1100 });
+  const { state, picker } = await groundFixture(page);
+  const columns = page.getByRole("combobox", {
+    name: "Cameras per row",
+    exact: true,
+  });
+  const showMap = page.getByRole("checkbox", { name: "Show map", exact: true });
+  await expect(columns).toHaveValue("auto");
+  await expect(showMap).not.toBeChecked();
+  await expect(page.locator(".camera-card")).toHaveCount(4);
+  for (const count of [1, 2, 3, 4]) {
+    await columns.selectOption(String(count));
+    await expect
+      .poll(() =>
+        page
+          .locator(".camera-grid")
+          .evaluate(
+            (grid) =>
+              getComputedStyle(grid).gridTemplateColumns.split(" ").length,
+          ),
+      )
+      .toBe(count);
+    await expect(page.locator(".camera-card")).toHaveCount(4);
+  }
+  await columns.selectOption("3");
+  await picker.selectOption(`group:${loadingGroup}`);
+  await showGroundView(page);
+  await expect(trackMarker(page)).toBeVisible();
+  await page.reload();
+  await expect(columns).toHaveValue("3");
+  await expect(showMap).toBeChecked();
+  await picker.selectOption(`group:${loadingGroup}`);
+  await expect(trackMarker(page)).toBeVisible();
+  await showMap.uncheck();
+  await columns.selectOption("auto");
+  await page.reload();
+  await expect(columns).toHaveValue("auto");
+  await expect(showMap).not.toBeChecked();
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("expanding the map keeps the feeds mounted and restores the combined layout", async ({
+  page,
+}) => {
+  const { state, picker } = await groundFixture(page);
+  await picker.selectOption(`group:${loadingGroup}`);
+  await showGroundView(page);
+  await expect(trackMarker(page)).toBeVisible();
+  const mapPanel = page.locator(".live-camera-map");
+  const feeds = page.locator(".live-camera-feeds");
+  const original = await mapPanel.boundingBox();
+  const originalFeeds = await feeds.boundingBox();
+  expect(original!.x).toBeGreaterThan(originalFeeds!.x);
+  expect(original!.y).toBeCloseTo(originalFeeds!.y, 0);
+  await page
+    .locator(".camera-card")
+    .first()
+    .evaluate((element) =>
+      element.setAttribute("data-mounted-fixture", "kept"),
+    );
+  await page.getByRole("button", { name: "Expand map", exact: true }).click();
+  await expect(page.locator('[data-mounted-fixture="kept"]')).toHaveCount(1);
+  await expect(page.locator(".camera-card")).toHaveCount(2);
+  await expect
+    .poll(async () => (await mapPanel.boundingBox())!.width)
+    .toBeGreaterThan(original!.width);
+  await page.getByRole("button", { name: "Collapse map", exact: true }).click();
+  await expect
+    .poll(async () =>
+      Math.abs((await mapPanel.boundingBox())!.width - original!.width),
+    )
+    .toBeLessThan(2);
+  await expect(page.locator('[data-mounted-fixture="kept"]')).toHaveCount(1);
   expect(state.writes).toEqual([]);
   expect(state.errors).toEqual([]);
 });
@@ -262,8 +425,8 @@ test("a delayed response from the previous group cannot restore its global track
     release();
     await expect(trackMarker(page)).toHaveCount(0);
     await expect(
-      page.getByRole("button", { name: "Bird’s-eye view", exact: true }),
-    ).toHaveAttribute("aria-pressed", "true");
+      page.getByRole("checkbox", { name: "Show map", exact: true }),
+    ).toBeChecked();
     expect(state.errors).toEqual([]);
   } finally {
     release();
@@ -336,22 +499,99 @@ test("the group map and view controls fit a mobile viewport", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   const { state, picker } = await groundFixture(page);
   await picker.selectOption(`group:${loadingGroup}`);
+  await page
+    .getByRole("combobox", { name: "Cameras per row", exact: true })
+    .selectOption("4");
   await showGroundView(page);
   await expect(groundMap(page)).toBeVisible();
   await expect(trackMarker(page)).toBeVisible();
+  await expect(page.locator(".camera-card")).toHaveCount(2);
+  const feeds = await page.locator(".live-camera-feeds").boundingBox();
+  const map = await page.locator(".live-camera-map").boundingBox();
+  expect(map!.y).toBeGreaterThanOrEqual(feeds!.y + feeds!.height);
+  expect(
+    await page
+      .locator(".camera-grid")
+      .evaluate(
+        (grid) => getComputedStyle(grid).gridTemplateColumns.split(" ").length,
+      ),
+  ).toBe(1);
   expect(
     await trackMarker(page)
       .locator("text")
       .evaluate((element) => element.getBoundingClientRect().height),
   ).toBeGreaterThanOrEqual(10);
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
+  const overflow = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("body *"))
+      .map((element) => ({
+        tag: element.tagName,
+        className: element.getAttribute("class"),
+        right: element.getBoundingClientRect().right,
+      }))
+      .filter((element) => element.right > window.innerWidth + 1),
+  );
   await page.screenshot({
     path: "/tmp/boxmot-birds-eye-mobile.png",
     fullPage: true,
   });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+    JSON.stringify(overflow),
+  ).toBe(true);
+  expect(state.errors).toEqual([]);
+});
+
+test("sampled camera history pauses the live map until returning to live", async ({
+  page,
+}) => {
+  const { state, picker } = await groundFixture(page);
+  await picker.selectOption(`group:${loadingGroup}`);
+  await showGroundView(page);
+  await expect(trackMarker(page)).toBeVisible();
+  const slider = page.getByRole("slider", {
+    name: "Playback time",
+    exact: true,
+  });
+  await expect(slider).toBeEnabled();
+  const latest = Number(await slider.getAttribute("max"));
+  await slider.fill(String(latest - 1));
+  await expect(groundMap(page)).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Live map paused", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".camera-card")).toHaveCount(2);
+  await page
+    .getByRole("button", { name: "Return to live", exact: true })
+    .click();
+  await expect(trackMarker(page)).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Live map paused", exact: true }),
+  ).toHaveCount(0);
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("a lagging map epoch cannot clear a newer camera selection", async ({
+  page,
+}) => {
+  const { state, picker } = await groundFixture(page, true, 2);
+  await picker.selectOption(`group:${loadingGroup}`);
+  await showGroundView(page);
+  await expect(trackMarker(page)).toBeVisible();
+  const feed = page
+    .getByRole("region", { name: "loading-bay", exact: true })
+    .getByRole("button", { name: "Select Person track 42", exact: true });
+  await expect(feed).toHaveAttribute("data-global-id", globalId);
+  await feed.locator("polygon").click();
+  await expect(feed).toHaveAttribute("aria-pressed", "true");
+  await expect(trackMarker(page)).toHaveAttribute("aria-pressed", "false");
+  const before = state.requests.length;
+  await expect.poll(() => state.requests.length).toBeGreaterThan(before + 1);
+  await expect(feed).toHaveAttribute("aria-pressed", "true");
+  state.epoch = 2;
+  await expect(trackMarker(page)).toHaveAttribute("aria-pressed", "true");
+  expect(state.writes).toEqual([]);
   expect(state.errors).toEqual([]);
 });

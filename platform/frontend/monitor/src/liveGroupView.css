@@ -1,29 +1,47 @@
 .live-view-controls {
-  display: inline-flex;
-  padding: 3px;
-  gap: 3px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: #edf2ef;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
   max-width: 100%;
-}
-.live-view-controls button {
-  padding: 9px 12px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
   font-size: 0.8rem;
-  cursor: pointer;
 }
-.live-view-controls button[aria-pressed="true"] {
-  background: #fff;
-  color: #173c2b;
-  box-shadow: 0 1px 3px #172a1f20;
+.live-view-controls .live-map-toggle,
+.live-view-controls .live-camera-columns {
+  display: inline-flex;
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: #354f40;
+  font-size: inherit;
+  white-space: nowrap;
+}
+.live-map-toggle {
+  cursor: pointer;
+  min-height: 36px;
+}
+.live-view-controls .live-map-toggle input {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: #315e46;
+}
+.live-view-controls .live-camera-columns select {
+  width: auto;
+  min-width: 70px;
+  min-height: 36px;
+  padding: 6px 26px 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background-color: #fff;
+  color: inherit;
+  font: inherit;
 }
 .live-ground-workspace {
-  margin: 0 32px 32px;
   min-width: 0;
 }
 .ground-group-picker {
@@ -75,9 +93,6 @@
   font-size: 0.8rem;
 }
 @media (max-width: 760px) {
-  .live-ground-workspace {
-    margin: 0 16px 16px;
-  }
   .ground-group-picker {
     padding: 16px;
   }

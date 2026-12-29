@@ -5,7 +5,7 @@ export const pages = {
   monitor: {
     path: "live",
     label: "Live view",
-    description: "Watch camera feeds or see a calibrated group from above.",
+    description: "Watch camera feeds alongside their shared ground view.",
   },
   recordings: {
     path: "recordings",

@@ -2,34 +2,57 @@ import { BirdsEyeView } from "./BirdsEyeView";
 import type { Camera } from "./domain";
 import type { CameraGroup } from "./groups";
 import { groupStatusLabel } from "./groups";
+import type { CamerasPerRow } from "./liveLayout";
+import type { GlobalTrackSelection } from "./trackIdentity.ts";
 import "./liveGroupView.css";
 
-/** Switch the live workspace without adding another top-level navigation item. */
+/** Keep camera and map layout choices together in the live workspace. */
 export function LiveViewControls({
-  value,
-  onChange,
+  showMap,
+  onShowMapChange,
+  camerasPerRow,
+  onCamerasPerRowChange,
 }: {
-  value: "cameras" | "ground";
-  onChange: (value: "cameras" | "ground") => void;
+  showMap: boolean;
+  onShowMapChange: (value: boolean) => void;
+  camerasPerRow: CamerasPerRow;
+  onCamerasPerRowChange: (value: CamerasPerRow) => void;
 }) {
   return (
     <div
       className="live-view-controls"
       role="group"
-      aria-label="Live view mode"
+      aria-label="Live view layout"
     >
-      <button
-        aria-pressed={value === "cameras"}
-        onClick={() => onChange("cameras")}
-      >
-        Camera feeds
-      </button>
-      <button
-        aria-pressed={value === "ground"}
-        onClick={() => onChange("ground")}
-      >
-        Bird’s-eye view
-      </button>
+      <label className="live-map-toggle">
+        <input
+          type="checkbox"
+          checked={showMap}
+          onChange={(event) => onShowMapChange(event.target.checked)}
+        />
+        Show map
+      </label>
+      <label className="live-camera-columns">
+        <span>Cameras per row</span>
+        <select
+          title="Adapts to the available screen width"
+          value={camerasPerRow}
+          onChange={(event) =>
+            onCamerasPerRowChange(
+              event.target.value === "auto"
+                ? "auto"
+                : (Number(event.target.value) as CamerasPerRow),
+            )
+          }
+        >
+          <option value="auto">Auto</option>
+          {[1, 2, 3, 4].map((count) => (
+            <option key={count} value={count}>
+              {count}
+            </option>
+          ))}
+        </select>
+      </label>
     </div>
   );
 }
@@ -44,7 +67,10 @@ export function LiveGroupView({
   selectGroup,
   onCalibrate,
   onManageGroups,
-  onShowCameras,
+  expanded,
+  onExpandedChange,
+  selection,
+  onSelect,
 }: {
   group?: CameraGroup;
   groups: CameraGroup[];
@@ -54,11 +80,14 @@ export function LiveGroupView({
   selectGroup: (id: string) => void;
   onCalibrate: () => void;
   onManageGroups: () => void;
-  onShowCameras: () => void;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+  selection: GlobalTrackSelection | null;
+  onSelect: (selection: GlobalTrackSelection | null) => void;
 }) {
   const overlapping = groups.filter((item) => item.mode === "overlapping");
   return (
-    <main className="live-ground-workspace">
+    <div className="live-ground-workspace">
       {group ? (
         <BirdsEyeView
           key={JSON.stringify([
@@ -70,7 +99,10 @@ export function LiveGroupView({
           group={group}
           cameras={cameras}
           onCalibrate={onCalibrate}
-          onShowCameras={onShowCameras}
+          expanded={expanded}
+          onExpandedChange={onExpandedChange}
+          selection={selection}
+          onSelect={onSelect}
         />
       ) : (
         <section
@@ -115,6 +147,6 @@ export function LiveGroupView({
           )}
         </section>
       )}
-    </main>
+    </div>
   );
 }

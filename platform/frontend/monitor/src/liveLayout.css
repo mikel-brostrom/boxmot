@@ -1,0 +1,64 @@
+.work-area.live-work-area {
+  grid-template-columns: minmax(0, 1fr);
+}
+.live-camera-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.live-camera-layout.with-map {
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 32%);
+}
+.live-camera-feeds {
+  min-width: 0;
+  container-type: inline-size;
+}
+.live-camera-map {
+  min-width: 0;
+}
+.live-camera-feeds .camera-grid {
+  grid-template-columns: repeat(var(--camera-columns, 2), minmax(0, 1fr));
+}
+.live-camera-feeds .camera-grid[data-columns="auto"] {
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+}
+.live-camera-layout.map-expanded {
+  grid-template-columns: minmax(0, 1fr);
+}
+.live-camera-layout.map-expanded .live-camera-map {
+  grid-row: 1;
+}
+.live-work-area .inspector {
+  min-height: 0;
+}
+.live-work-area .timeline-top,
+.live-work-area .timeline-top > span:first-child {
+  flex-wrap: wrap;
+}
+@container (max-width: 1000px) {
+  .live-camera-feeds .camera-grid {
+    grid-template-columns: repeat(
+      min(var(--camera-columns, 2), 2),
+      minmax(0, 1fr)
+    );
+  }
+}
+@container (max-width: 580px) {
+  .live-camera-feeds .camera-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.live-camera-feeds .camera-grid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (max-width: 1100px) {
+  .live-camera-layout.with-map {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .group-toolbar .live-view-controls + .group-context {
+    flex-basis: 100%;
+  }
+}

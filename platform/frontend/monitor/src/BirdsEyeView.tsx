@@ -12,6 +12,7 @@ import {
 import type { GroundView } from "./groundView.ts";
 import { globalTrackColor } from "./trackColors.ts";
 import { globalTrackLabel } from "./trackIdentity.ts";
+import type { GlobalTrackSelection } from "./trackIdentity.ts";
 import "./groundView.css";
 
 const coverageColors = ["#367ab5", "#b67a37", "#8564a7", "#3f8d7e"];
@@ -21,12 +22,18 @@ export function BirdsEyeView({
   group,
   cameras,
   onCalibrate,
-  onShowCameras,
+  expanded,
+  onExpandedChange,
+  selection,
+  onSelect,
 }: {
   group: CameraGroup;
   cameras: Camera[];
   onCalibrate: () => void;
-  onShowCameras: () => void;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+  selection: GlobalTrackSelection | null;
+  onSelect: (selection: GlobalTrackSelection | null) => void;
 }) {
   const scope = JSON.stringify([
     group.id,
@@ -40,10 +47,6 @@ export function BirdsEyeView({
   const [failed, setFailed] = useState(false);
   const [now, setNow] = useState(0);
   const [hidden, setHidden] = useState(document.hidden);
-  const [selection, setSelection] = useState<{
-    epoch: string;
-    id: string;
-  } | null>(null);
   const clipId = useId();
 
   useEffect(() => {
@@ -51,7 +54,6 @@ export function BirdsEyeView({
     let request: AbortController | null = null;
     setSnapshot(null);
     setFailed(false);
-    setSelection(null);
     setHidden(document.hidden);
     if (!enabled) return;
     async function poll() {
@@ -120,11 +122,25 @@ export function BirdsEyeView({
   );
   const project = bounds ? groundProjection(bounds) : null;
   const grid = bounds ? groundGrid(bounds) : null;
-  const epoch = `${scope}:${view?.calibration_epoch}`;
-  const selected =
-    selection?.epoch === epoch
-      ? tracks.find((track) => track.global_id === selection.id)
-      : null;
+  const selectionInScope =
+    selection?.groupId === group.id &&
+    selection.calibrationVersion === view?.calibration_version &&
+    selection.calibrationEpoch === view?.calibration_epoch;
+  const selected = selectionInScope
+    ? tracks.find((track) => track.global_id === selection?.globalId)
+    : null;
+
+  useEffect(() => {
+    if (!selection || selection.groupId !== group.id) return;
+    // Map and camera polls arrive independently. An older map epoch must not
+    // revoke a newer camera selection; it simply cannot highlight it yet.
+    const newerMapEpoch =
+      view?.calibration_version === selection.calibrationVersion &&
+      view.calibration_epoch != null &&
+      view.calibration_epoch > selection.calibrationEpoch;
+    if (selection.calibrationVersion !== group.active_version || newerMapEpoch)
+      onSelect(null);
+  }, [view, group.id, group.active_version, selection, onSelect]);
   const cameraName = (id: string) =>
     cameras.find((camera) => camera.id === id)?.name || id;
   const ready = view?.status === "ready" && !stale && !failed && !hidden;
@@ -144,18 +160,21 @@ export function BirdsEyeView({
 
   return (
     <section
-      className="ground-view"
+      className={`ground-view ${expanded ? "ground-view-expanded" : "ground-view-compact"}`}
       aria-label={`${group.name} bird’s-eye view`}
     >
       <header className="ground-view-header">
         <div>
-          <h2>Ground view</h2>
-          <p>
-            Shared track positions across {group.camera_ids.length} cameras.
-          </p>
+          <h2>Bird’s-eye view</h2>
+          <p>{group.camera_ids.length} cameras · shared ground plane</p>
         </div>
-        <button type="button" className="button" onClick={onShowCameras}>
-          Show camera feeds
+        <button
+          type="button"
+          className="button"
+          aria-expanded={expanded}
+          onClick={() => onExpandedChange(!expanded)}
+        >
+          {expanded ? "Collapse map" : "Expand map"}
         </button>
       </header>
       {needsCalibration ? (
@@ -254,10 +273,23 @@ export function BirdsEyeView({
                 const [x, y] = project(track.position);
                 const color = globalTrackColor(track.global_id);
                 const isSelected = selected?.global_id === track.global_id;
-                const choose = () =>
-                  setSelection(
-                    isSelected ? null : { epoch, id: track.global_id },
+                const choose = () => {
+                  if (
+                    !view?.calibration_version ||
+                    view.calibration_epoch == null
+                  )
+                    return;
+                  onSelect(
+                    isSelected
+                      ? null
+                      : {
+                          groupId: group.id,
+                          calibrationVersion: view.calibration_version,
+                          calibrationEpoch: view.calibration_epoch,
+                          globalId: track.global_id,
+                        },
                   );
+                };
                 return (
                   <g
                     key={track.global_id}
@@ -275,6 +307,15 @@ export function BirdsEyeView({
                       }
                     }}
                   >
+                    <rect
+                      className="ground-track-target"
+                      x="-16"
+                      y="-16"
+                      width="106"
+                      height="32"
+                      fill="transparent"
+                      aria-hidden="true"
+                    />
                     <circle
                       className="ground-track-focus"
                       r="13"
@@ -352,7 +393,7 @@ export function BirdsEyeView({
           <button
             type="button"
             className="button"
-            onClick={() => setSelection(null)}
+            onClick={() => onSelect(null)}
           >
             Clear selection
           </button>

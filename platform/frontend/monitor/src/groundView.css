@@ -1,4 +1,5 @@
 .ground-view {
+  container-type: inline-size;
   min-width: 0;
   overflow: hidden;
   background: #fff;
@@ -54,6 +55,10 @@
 .ground-track {
   cursor: pointer;
   outline: none;
+}
+/* Clicking between the dot and its label selects the same marker. */
+.ground-track-target {
+  pointer-events: all;
 }
 .ground-track text {
   font-size: 11px;
@@ -155,7 +160,7 @@
 .ground-view-selection button {
   margin-left: auto;
 }
-@media (max-width: 600px) {
+@container (max-width: 600px) {
   .ground-view-header,
   .ground-view-status {
     padding: 14px;
@@ -163,7 +168,7 @@
   .ground-view-map svg {
     min-height: 220px;
   }
-  /* The world coordinate viewBox stays fixed; only annotations grow on phones. */
+  /* Keep annotations readable in a sidebar and on small screens. */
   .ground-grid text {
     font-size: 24px;
   }
@@ -171,6 +176,12 @@
     font-size: 30px;
     stroke-width: 6px;
     transform: translate(12px, 6px);
+  }
+  .ground-track-target {
+    x: -30px;
+    y: -32px;
+    width: 250px;
+    height: 64px;
   }
   .ground-track-dot {
     r: 17px;
@@ -190,4 +201,8 @@
   .ground-view-note {
     padding: 13px 14px;
   }
+}
+
+.ground-view-expanded .ground-view-map svg {
+  max-height: 70vh;
 }

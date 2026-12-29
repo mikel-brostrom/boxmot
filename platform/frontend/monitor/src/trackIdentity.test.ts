@@ -1,7 +1,11 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { AssociationAssignment, Frame, Track } from "./domain.ts";
-import { cameraTrackPresentation } from "./trackIdentity.ts";
+import {
+  cameraGlobalSelection,
+  cameraTrackPresentation,
+  sameGlobalSelection,
+} from "./trackIdentity.ts";
 import { globalTrackColor, trackColor } from "./trackColors.ts";
 
 const globalId = "72b39b31-9c55-5e86-80ea-6e078b30e3cd";
@@ -46,6 +50,60 @@ const track: Track = {
   attributes: null,
   association: assignment,
 };
+
+test("linked selection follows the confirmed global identity across local tracks", () => {
+  const first = cameraGlobalSelection(frame, track, "group:terrace");
+  const second = cameraGlobalSelection(
+    { ...frame, camera_id: "south", session_id: "south-session" },
+    {
+      ...track,
+      track_id: 82,
+      association: {
+        ...assignment,
+        camera_id: "south",
+        session_id: "south-session",
+        track_id: 82,
+      },
+    },
+    "group:terrace",
+  );
+  assert.ok(sameGlobalSelection(first, second));
+  assert.deepEqual(first, {
+    groupId: "terrace",
+    calibrationVersion: "calibration-1",
+    calibrationEpoch: 1,
+    globalId,
+  });
+});
+
+test("linked selection never crosses calibration, group or unconfirmed observation boundaries", () => {
+  const first = cameraGlobalSelection(frame, track, "all")!;
+  for (const replacement of [
+    { groupId: "another" },
+    { calibrationVersion: "new-calibration" },
+    { calibrationEpoch: 2 },
+    { globalId: "another-person" },
+  ])
+    assert.equal(
+      sameGlobalSelection(first, { ...first, ...replacement }),
+      false,
+    );
+  assert.equal(sameGlobalSelection(first, null), false);
+  assert.equal(sameGlobalSelection(null, null), false);
+  assert.equal(
+    cameraGlobalSelection(frame, { ...track, association: null }, "all"),
+    null,
+  );
+  assert.equal(cameraGlobalSelection(frame, track, "group:another"), null);
+  assert.equal(
+    cameraGlobalSelection({ ...frame, timestamp_s: 4.99 }, track, "all"),
+    null,
+  );
+  assert.equal(
+    cameraGlobalSelection({ ...frame, session_id: "restarted" }, track, "all"),
+    null,
+  );
+});
 
 test("confirmed global identities share labels and colors across different local IDs", () => {
   const first = cameraTrackPresentation(frame, track, "all");

@@ -187,7 +187,7 @@ test("the same global object keeps its label and color on both live cameras and 
     "terrace-0 · Local L7",
   );
   await expect(first).toHaveAttribute("aria-pressed", "true");
-  await expect(second).toHaveAttribute("aria-pressed", "false");
+  await expect(second).toHaveAttribute("aria-pressed", "true");
   await expect(
     card(page, "terrace-0").locator(".track-selection-guides"),
   ).toHaveCSS("color", color);
@@ -197,7 +197,7 @@ test("the same global object keeps its label and color on both live cameras and 
   await expect(first.locator("title")).toContainText("ground plane");
   await second.locator("polygon").click();
   await expect(second).toHaveAttribute("aria-pressed", "true");
-  await expect(first).toHaveAttribute("aria-pressed", "false");
+  await expect(first).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".object-title h2")).toHaveText("Person G72b39b31");
   await expect(page.locator(".object-title p")).toContainText(
     "terrace-1 · Local L82",
@@ -208,7 +208,7 @@ test("the same global object keeps its label and color on both live cameras and 
   const replacement = track(page, "terrace-1", 83);
   await expect(replacement.locator("text")).toHaveText("Person · G72b39b31");
   await expect(replacement.locator("polygon")).toHaveCSS("stroke", color);
-  await expect(replacement).toHaveAttribute("aria-pressed", "false");
+  await expect(replacement).toHaveAttribute("aria-pressed", "true");
   expect(state.errors).toEqual([]);
   expect(state.writes).toEqual([]);
 });
