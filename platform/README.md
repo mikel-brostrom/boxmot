@@ -152,7 +152,12 @@ use **Expand map** for a larger view and **Collapse map** to restore the layout.
 The map uses the same IDs and colors as the video overlays, with coordinates
 in metres. Select a marker or camera bounding box to highlight the same global
 identity in both views. Selecting a marker also shows which cameras currently
-observe it. These
+observe it. Enable **Trajectories** in the map header to show up to ten seconds
+of live movement in each global identity’s color. The toggle is remembered in
+your browser. Trails use only live observations received while the map is open,
+with at most 50 points per identity; no recordings or ground-truth data are needed.
+Trails restart after a tracking interruption, a group or calibration change, or
+when reopening the map. These
 are ground-plane estimates from the existing global tracker, not a stitched
 aerial image. A valid active calibration and fresh association data are
 required; stale positions are removed. Disable **Show map** to focus on the

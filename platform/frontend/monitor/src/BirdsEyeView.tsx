@@ -3,6 +3,11 @@ import { apiFetch } from "./auth.ts";
 import type { Camera } from "./domain";
 import type { CameraGroup } from "./groups";
 import {
+  advanceGroundTrajectories,
+  groundTrajectoryPoints,
+} from "./groundTrajectories.ts";
+import type { GroundTrajectoryHistory } from "./groundTrajectories.ts";
+import {
   freshGroundTracks,
   groundBounds,
   groundGrid,
@@ -16,7 +21,13 @@ import type { GlobalTrackSelection } from "./trackIdentity.ts";
 import "./groundView.css";
 
 const coverageColors = ["#367ab5", "#b67a37", "#8564a7", "#3f8d7e"];
-type Snapshot = { scope: string; view: GroundView; receivedAt: number };
+const trajectoriesStorageKey = "boxmot.ground-trajectories";
+type Snapshot = {
+  scope: string;
+  view: GroundView;
+  receivedAt: number;
+  trajectories: GroundTrajectoryHistory | null;
+};
 
 export function BirdsEyeView({
   group,
@@ -47,6 +58,13 @@ export function BirdsEyeView({
   const [failed, setFailed] = useState(false);
   const [now, setNow] = useState(0);
   const [hidden, setHidden] = useState(document.hidden);
+  const [showTrajectories, setShowTrajectories] = useState(() => {
+    try {
+      return localStorage.getItem(trajectoriesStorageKey) === "true";
+    } catch {
+      return false;
+    }
+  });
   const clipId = useId();
 
   useEffect(() => {
@@ -80,12 +98,37 @@ export function BirdsEyeView({
         if (active && !controller.signal.aborted && !document.hidden) {
           const receivedAt = performance.now();
           // Include transit time conservatively; a slow read cannot renew stale positions.
-          setSnapshot({ scope, view, receivedAt: requestStartedAt });
+          setSnapshot((previous) => {
+            // An interruption must not connect the old trail to a new visit.
+            const history =
+              previous?.scope === scope && previous.trajectories
+                ? advanceGroundTrajectories(
+                    previous.trajectories,
+                    previous.view,
+                    (receivedAt - previous.receivedAt) / 1000,
+                  )
+                : null;
+            return {
+              scope,
+              view,
+              receivedAt: requestStartedAt,
+              trajectories: advanceGroundTrajectories(
+                history,
+                view,
+                (receivedAt - requestStartedAt) / 1000,
+              ),
+            };
+          });
           setNow(receivedAt);
           setFailed(false);
         }
       } catch {
-        if (active && !document.hidden) setFailed(true);
+        if (active && !document.hidden) {
+          setFailed(true);
+          setSnapshot((previous) =>
+            previous ? { ...previous, trajectories: null } : null,
+          );
+        }
       } finally {
         window.clearTimeout(timeout);
         if (request === controller) request = null;
@@ -116,6 +159,13 @@ export function BirdsEyeView({
   const stale = Boolean(view && elapsed >= view.max_age_s);
   const tracks =
     view && !failed && !hidden ? freshGroundTracks(view, elapsed) : [];
+  const trajectories = useMemo(
+    () =>
+      current && !failed && !hidden
+        ? advanceGroundTrajectories(current.trajectories, current.view, elapsed)
+        : null,
+    [current, elapsed, failed, hidden],
+  );
   const bounds = useMemo(
     () => groundBounds(view?.cameras || []),
     [view?.cameras],
@@ -168,14 +218,36 @@ export function BirdsEyeView({
           <h2>Bird’s-eye view</h2>
           <p>{group.camera_ids.length} cameras · shared ground plane</p>
         </div>
-        <button
-          type="button"
-          className="button"
-          aria-expanded={expanded}
-          onClick={() => onExpandedChange(!expanded)}
-        >
-          {expanded ? "Collapse map" : "Expand map"}
-        </button>
+        <div className="ground-view-controls">
+          <label
+            className="ground-trajectories-toggle"
+            title="Show the last 10 seconds of observed movement"
+          >
+            <input
+              type="checkbox"
+              aria-label="Show trajectories in bird’s-eye view"
+              checked={showTrajectories}
+              onChange={(event) => {
+                const checked = event.target.checked;
+                setShowTrajectories(checked);
+                try {
+                  localStorage.setItem(trajectoriesStorageKey, String(checked));
+                } catch {
+                  // The toggle still works when browser storage is unavailable.
+                }
+              }}
+            />
+            Trajectories
+          </label>
+          <button
+            type="button"
+            className="button"
+            aria-expanded={expanded}
+            onClick={() => onExpandedChange(!expanded)}
+          >
+            {expanded ? "Collapse map" : "Expand map"}
+          </button>
+        </div>
       </header>
       {needsCalibration ? (
         <div className="ground-view-empty">
@@ -269,6 +341,32 @@ export function BirdsEyeView({
                   </title>
                 </polygon>
               ))}
+              {showTrajectories &&
+                view &&
+                tracks.map((track) => {
+                  const points = groundTrajectoryPoints(
+                    trajectories,
+                    view,
+                    track.global_id,
+                  );
+                  if (points.length < 2) return null;
+                  return (
+                    <polyline
+                      key={track.global_id}
+                      className="ground-trajectory"
+                      aria-label={`Trajectory for global track ${globalTrackLabel(track.global_id)}`}
+                      points={points
+                        .map((point) => project(point).join(","))
+                        .join(" ")}
+                      stroke={globalTrackColor(track.global_id)}
+                      opacity={
+                        selected && selected.global_id !== track.global_id
+                          ? 0.3
+                          : 0.75
+                      }
+                    />
+                  );
+                })}
               {tracks.map((track) => {
                 const [x, y] = project(track.position);
                 const color = globalTrackColor(track.global_id);
@@ -362,6 +460,9 @@ export function BirdsEyeView({
           </span>
         )}
         {grid && !needsCalibration && <span>Grid · {grid.step} m</span>}
+        {showTrajectories && !needsCalibration && (
+          <span>Trails · last 10 s</span>
+        )}
       </div>
       {view && !needsCalibration && (
         <ul className="ground-view-legend" aria-label="Camera coverage">

@@ -20,6 +20,8 @@ async function groundFixture(
     status: "ready" as GroundStatus,
     epoch: 1,
     feedEpoch,
+    position: [6, 3] as [number, number],
+    observedAt: null as number | null,
     fail: false,
     requests: [] as string[],
     writes: [] as string[],
@@ -100,8 +102,8 @@ async function groundFixture(
           ? [
               {
                 global_id: globalId,
-                position: [6, 3],
-                observed_at: now,
+                position: state.position,
+                observed_at: state.observedAt ?? now,
                 camera_ids: ["loading-bay", "west-lane"],
               },
             ]
@@ -193,6 +195,22 @@ const groundStatus = (page: Page) =>
     .getByRole("status");
 const showGroundView = (page: Page) =>
   page.getByRole("checkbox", { name: "Show map", exact: true }).check();
+const trajectoriesToggle = (page: Page) =>
+  page.getByRole("checkbox", {
+    name: "Show trajectories in bird’s-eye view",
+    exact: true,
+  });
+const groundTrajectory = (page: Page) =>
+  groundMap(page).locator(".ground-trajectory");
+
+/** Publish a new observation without turning repeated polls into motion. */
+function moveGroundTrack(
+  state: Awaited<ReturnType<typeof groundFixture>>["state"],
+  position: [number, number],
+) {
+  state.position = position;
+  state.observedAt = Date.now() / 1000;
+}
 
 test("the all-camera bird’s-eye view lists groups and opens only the selected map", async ({
   page,
@@ -498,6 +516,7 @@ test("the group map and view controls fit a mobile viewport", async ({
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const { state, picker } = await groundFixture(page);
+  moveGroundTrack(state, [6, 3]);
   await picker.selectOption(`group:${loadingGroup}`);
   await page
     .getByRole("combobox", { name: "Cameras per row", exact: true })
@@ -505,6 +524,17 @@ test("the group map and view controls fit a mobile viewport", async ({
   await showGroundView(page);
   await expect(groundMap(page)).toBeVisible();
   await expect(trackMarker(page)).toBeVisible();
+  await trajectoriesToggle(page).check();
+  const before = state.requests.length;
+  await expect.poll(() => state.requests.length).toBeGreaterThan(before);
+  moveGroundTrack(state, [8, 4]);
+  await expect(groundTrajectory(page)).toHaveCount(1);
+  await expect(trajectoriesToggle(page)).toHaveCSS("width", "16px");
+  await expect(trajectoriesToggle(page)).toHaveCSS("height", "16px");
+  await expect(page.locator(".ground-trajectories-toggle")).toHaveCSS(
+    "flex-direction",
+    "row",
+  );
   await expect(page.locator(".camera-card")).toHaveCount(2);
   const feeds = await page.locator(".live-camera-feeds").boundingBox();
   const map = await page.locator(".live-camera-map").boundingBox();
@@ -593,5 +623,162 @@ test("a lagging map epoch cannot clear a newer camera selection", async ({
   state.epoch = 2;
   await expect(trackMarker(page)).toHaveAttribute("aria-pressed", "true");
   expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("BEV trajectories are optional, share track colors and preserve marker selection", async ({
+  page,
+}) => {
+  const { state, picker } = await groundFixture(page, true);
+  moveGroundTrack(state, [6, 3]);
+  await picker.selectOption(`group:${loadingGroup}`);
+  await showGroundView(page);
+  await expect(trackMarker(page)).toBeVisible();
+  await expect(trajectoriesToggle(page)).not.toBeChecked();
+  await expect(trajectoriesToggle(page)).toHaveCSS("width", "16px");
+  await expect(trajectoriesToggle(page)).toHaveCSS("height", "16px");
+  await expect(page.locator(".ground-trajectories-toggle")).toHaveCSS(
+    "flex-direction",
+    "row",
+  );
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  await trajectoriesToggle(page).check();
+  const before = state.requests.length;
+  await expect.poll(() => state.requests.length).toBeGreaterThan(before);
+  moveGroundTrack(state, [7, 3.5]);
+  await expect(groundTrajectory(page)).toHaveCount(1);
+  await expect(groundTrajectory(page)).toHaveAttribute(
+    "aria-label",
+    `Trajectory for global track ${globalLabel}`,
+  );
+  await expect(groundTrajectory(page)).toHaveAttribute(
+    "stroke",
+    globalTrackColor(globalId),
+  );
+  await expect(groundTrajectory(page)).toHaveCSS("pointer-events", "none");
+  await page.screenshot({
+    path: "/tmp/boxmot-bev-trajectories-desktop.png",
+    fullPage: true,
+  });
+  await trackMarker(page).click();
+  await expect(trackMarker(page)).toHaveAttribute("aria-pressed", "true");
+  for (const camera of ["loading-bay", "west-lane"]) {
+    await expect(
+      page
+        .getByRole("region", { name: camera, exact: true })
+        .getByRole("button", { name: "Select Person track 42", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+  }
+  await trajectoriesToggle(page).uncheck();
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  await expect(trackMarker(page)).toBeVisible();
+  await trajectoriesToggle(page).check();
+  await expect
+    .poll(() =>
+      page.evaluate(() => localStorage.getItem("boxmot.ground-trajectories")),
+    )
+    .toBe("true");
+  await page.getByRole("checkbox", { name: "Show map", exact: true }).uncheck();
+  moveGroundTrack(state, [8, 4]);
+  await showGroundView(page);
+  await expect(trackMarker(page)).toBeVisible();
+  await expect(trajectoriesToggle(page)).toBeChecked();
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  moveGroundTrack(state, [8.5, 4]);
+  await expect(groundTrajectory(page)).toHaveCount(1);
+  moveGroundTrack(state, [9, 4]);
+  await page.reload();
+  await picker.selectOption(`group:${loadingGroup}`);
+  await expect(trackMarker(page)).toBeVisible();
+  await expect(trajectoriesToggle(page)).toBeChecked();
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  expect(state.writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("BEV trajectories deduplicate observations and reset with the calibration or camera group", async ({
+  page,
+}) => {
+  const { state, picker } = await groundFixture(page);
+  moveGroundTrack(state, [6, 3]);
+  await picker.selectOption(`group:${loadingGroup}`);
+  await showGroundView(page);
+  await expect(trackMarker(page)).toBeVisible();
+  await trajectoriesToggle(page).check();
+  const enabledAt = state.requests.length;
+  await expect.poll(() => state.requests.length).toBeGreaterThan(enabledAt);
+  moveGroundTrack(state, [7, 4]);
+  await expect(groundTrajectory(page)).toHaveCount(1);
+  const points = await groundTrajectory(page).getAttribute("points");
+  expect(points!.trim().split(/\s+/)).toHaveLength(2);
+  const before = state.requests.length;
+  await expect.poll(() => state.requests.length).toBeGreaterThan(before + 1);
+  await expect(groundTrajectory(page)).toHaveAttribute("points", points!);
+  state.epoch += 1;
+  moveGroundTrack(state, [8, 4]);
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  await expect(trackMarker(page)).toBeVisible();
+  moveGroundTrack(state, [9, 4]);
+  await expect(groundTrajectory(page)).toHaveCount(1);
+  await expect(groundTrajectory(page)).not.toHaveAttribute("points", points!);
+  await picker.selectOption(`group:${northGroup}`);
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  moveGroundTrack(state, [10, 4]);
+  await picker.selectOption(`group:${loadingGroup}`);
+  await expect(trackMarker(page)).toBeVisible();
+  await expect(trajectoriesToggle(page)).toBeChecked();
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  expect(state.errors).toEqual([]);
+});
+
+test("BEV trajectories clear across stale data, request errors and hidden tabs", async ({
+  page,
+}) => {
+  const { state, picker } = await groundFixture(page);
+  moveGroundTrack(state, [6, 3]);
+  await picker.selectOption(`group:${loadingGroup}`);
+  await showGroundView(page);
+  await expect(trackMarker(page)).toBeVisible();
+  await trajectoriesToggle(page).check();
+  const before = state.requests.length;
+  await expect.poll(() => state.requests.length).toBeGreaterThan(before);
+  moveGroundTrack(state, [7, 4]);
+  await expect(groundTrajectory(page)).toHaveCount(1);
+  state.status = "stale";
+  await expect(trackMarker(page)).toHaveCount(0);
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  state.status = "ready";
+  moveGroundTrack(state, [8, 4]);
+  await expect(trackMarker(page)).toBeVisible();
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  moveGroundTrack(state, [9, 4]);
+  await expect(groundTrajectory(page)).toHaveCount(1);
+  state.fail = true;
+  await expect(groundStatus(page)).toHaveText("Ground view unavailable");
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  state.fail = false;
+  moveGroundTrack(state, [10, 4]);
+  await expect(trackMarker(page)).toBeVisible();
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  moveGroundTrack(state, [11, 4]);
+  await expect(groundTrajectory(page)).toHaveCount(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(trackMarker(page)).toHaveCount(0);
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  moveGroundTrack(state, [10, 5]);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(trackMarker(page)).toBeVisible();
+  await expect(groundTrajectory(page)).toHaveCount(0);
+  moveGroundTrack(state, [9, 5]);
+  await expect(groundTrajectory(page)).toHaveCount(1);
   expect(state.errors).toEqual([]);
 });
