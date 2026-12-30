@@ -468,7 +468,9 @@ def create_frame_source(
             latest_camera_frame=latest_camera_frame,
         )
     source_text = str(source)
-    if any(token in source_text for token in "*?["):
+    # URL queries, IPv6 hosts and existing file names also use glob characters.
+    is_literal = "://" in source_text or Path(source_text).expanduser().exists()
+    if not is_literal and any(token in source_text for token in "*?["):
         matches = sorted(glob(source_text))
         if not matches:
             raise FileNotFoundError(source_text)
