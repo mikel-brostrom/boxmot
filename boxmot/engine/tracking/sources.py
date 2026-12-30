@@ -419,6 +419,31 @@ class DirectorySource(_BaseFrameSource):
             self._active = None
 
 
+class _ImageSequenceSource(_BaseFrameSource):
+    """Glob-matched images of one directory, read as consecutive frames."""
+
+    def __init__(self, paths: list[Path], *, stride: int = 1) -> None:
+        self.paths = paths
+        self.stride = int(stride)
+        if self.stride < 1:
+            raise ValueError("stride must be at least one")
+
+    def __iter__(self) -> Iterator[Frame]:
+        sequence_id = _sequence_id(self.paths[0].parent.as_uri())
+        for frame_index, path in enumerate(self.paths[:: self.stride]):
+            image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+            if image is None:
+                raise ValueError(f"Could not decode image: {path}")
+            yield frame_from_bgr(
+                image,
+                sample_id=path.name,
+                sequence_id=sequence_id,
+                frame_index=frame_index,
+                timestamp_s=None,
+                source_uri=path.as_uri(),
+            )
+
+
 class CompositeSource(_BaseFrameSource):
     """Ordered composition used for glob expansion."""
 
@@ -472,8 +497,21 @@ def create_frame_source(
         matches = sorted(glob(source_text))
         if not matches:
             raise FileNotFoundError(source_text)
+        # Images that share a directory are frames of one sequence, not one sequence each.
+        entries: dict[Path, list[Path] | None] = {}
+        for match in matches:
+            path = Path(match).expanduser().resolve()
+            if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+                entries.setdefault(path.parent, []).append(path)
+            else:
+                entries[path] = None
         return CompositeSource(
-            [create_frame_source(match, stride=stride, camera_warmup_s=camera_warmup_s) for match in matches]
+            [
+                create_frame_source(key, stride=stride, camera_warmup_s=camera_warmup_s)
+                if images is None
+                else _ImageSequenceSource(images, stride=stride)
+                for key, images in entries.items()
+            ]
         )
     if "://" in source_text:
         return VideoSource(

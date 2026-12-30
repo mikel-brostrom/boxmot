@@ -58,6 +58,21 @@ def test_directory_source_is_sorted_and_applies_stride(tmp_path) -> None:
     assert len({frame.sequence_id for frame in frames}) == 1
 
 
+def test_image_glob_is_one_sequence_per_directory_and_applies_stride(tmp_path) -> None:
+    for directory in ("a", "b"):
+        (tmp_path / directory).mkdir()
+        for name in ("001.png", "002.png", "003.png"):
+            assert cv2.imwrite(str(tmp_path / directory / name), np.zeros((2, 2, 3), dtype=np.uint8))
+
+    frames = list(create_frame_source(str(tmp_path / "*" / "*.png"), stride=2))
+
+    assert [frame.sample_id for frame in frames] == ["001.png", "003.png"] * 2
+    assert [frame.frame_index for frame in frames] == [0, 1, 0, 1]
+    assert frames[0].sequence_id == frames[1].sequence_id
+    assert frames[2].sequence_id == frames[3].sequence_id
+    assert frames[0].sequence_id != frames[2].sequence_id
+
+
 def test_directory_source_ignores_appledouble_sidecars(tmp_path) -> None:
     assert cv2.imwrite(str(tmp_path / "001.jpg"), np.zeros((2, 2, 3), dtype=np.uint8))
     assert cv2.imwrite(str(tmp_path / ".002.jpg"), np.ones((2, 2, 3), dtype=np.uint8))
