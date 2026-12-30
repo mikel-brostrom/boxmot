@@ -360,3 +360,25 @@ def test_invalid_camera_warmup_rejected_before_opening_capture(
 
     with pytest.raises((TypeError, ValueError), match="camera_warmup_s"):
         create_frame_source(0, camera_warmup_s=warmup_s)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "rtsp://10.0.0.2/cam/realmonitor?channel=1&subtype=0",
+        "rtsp://[fe80::1]:554/stream",
+        "https://example.com/video.mp4?token=abc",
+    ],
+)
+def test_url_with_glob_characters_is_a_video_source(url: str) -> None:
+    source = create_frame_source(url)
+
+    assert isinstance(source, VideoSource)
+    assert source.source == url
+
+
+def test_existing_file_with_brackets_is_not_a_glob(tmp_path) -> None:
+    path = tmp_path / "frame [1].png"
+    assert cv2.imwrite(str(path), np.zeros((2, 2, 3), dtype=np.uint8))
+
+    assert [frame.sample_id for frame in create_frame_source(path)] == ["frame [1].png"]
