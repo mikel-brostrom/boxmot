@@ -12,8 +12,9 @@ test("selection, time-aware attributes, history and search share one identity", 
   await camera.getByRole("button", { name: "Select Person track 42" }).click();
   const inspector = page.locator(".inspector");
   await expect(
-    inspector.getByRole("heading", { name: "Person T42" }),
+    inspector.getByRole("heading", { name: "Person Gfixture-" }),
   ).toBeVisible();
+  await expect(inspector.locator(".object-title")).toContainText("Local L42");
   await expect(
     inspector.getByRole("button", { name: "upper color blue" }),
   ).toBeVisible();
@@ -66,7 +67,9 @@ test("offline camera, enlarged grid, keyboard selection and narrow viewport", as
   await box.focus();
   await page.keyboard.press("Enter");
   await expect(
-    page.locator(".inspector").getByRole("heading", { name: "Person T42" }),
+    page
+      .locator(".inspector")
+      .getByRole("heading", { name: "Person Gfixture-" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Show grid north-gate" }).click();
   await expect(page.locator(".camera-card")).toHaveCount(4);
@@ -163,6 +166,16 @@ test("missing analysis crops do not hide a retained supporting frame", async ({
     ),
   ).toBeVisible();
   await expect(inspector.locator(".analysis-crop-card")).toHaveCount(0);
+  // Reading the inspector can scroll the feeds offscreen and pause their
+  // polling. Opening exact evidence must still identify the retained frame.
+  await inspector
+    .getByRole("button", { name: "Search this object", exact: true })
+    .scrollIntoViewIfNeeded();
+  await expect(
+    page
+      .getByRole("region", { name: "loading-bay", exact: true })
+      .getByText("Paused", { exact: true }),
+  ).toBeVisible();
   await inspector
     .getByRole("button", { name: "View supporting frame" })
     .click();
@@ -175,6 +188,9 @@ test("missing analysis crops do not hide a retained supporting frame", async ({
   await expect(
     inspector.getByText("fixture-loading-bay", { exact: true }),
   ).toBeVisible();
+  await expect(
+    inspector.getByText("Frame index", { exact: true }).locator("+ dd"),
+  ).toHaveText("10");
 });
 
 test("a stopped camera worker keeps its PostgreSQL history searchable and playable", async ({

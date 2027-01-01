@@ -581,25 +581,32 @@ function CameraView({
                       "--track-stroke-width": `${Math.max(2, frame.width / 450)}px`,
                     } as React.CSSProperties
                   }
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`Select ${label(track)} track ${track.track_id}`}
-                  aria-pressed={Boolean(active)}
-                  data-global-id={presentation.globalId || undefined}
                   onClick={() => choose(frame, track)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      choose(frame, track);
-                    }
-                  }}
                 >
-                  <title>{presentation.title}</title>
-                  <polygon
-                    points={points.map((p) => p.join(",")).join(" ")}
-                    strokeWidth={Math.max(2, frame.width / 450)}
-                  />
+                  {/* Keep the accessible target on the box: a long label can
+                      otherwise place its center outside the clickable geometry. */}
+                  <g
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Select ${label(track)} track ${track.track_id}`}
+                    aria-pressed={Boolean(active)}
+                    data-global-id={presentation.globalId || undefined}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        choose(frame, track);
+                      }
+                    }}
+                  >
+                    <title>{presentation.title}</title>
+                    <polygon
+                      points={points.map((p) => p.join(",")).join(" ")}
+                      strokeWidth={Math.max(2, frame.width / 450)}
+                      pointerEvents="all"
+                    />
+                  </g>
                   <text
+                    aria-hidden="true"
                     x={x}
                     y={y}
                     fontSize={fontSize}
@@ -1505,7 +1512,7 @@ function ObservationWorkspace({
   }));
   const selectedState =
     at !== null
-      ? matching
+      ? matching || selectedFrame?.captured_at_unix_s === at
         ? "Recorded observation"
         : "Not in selected frame"
       : matching

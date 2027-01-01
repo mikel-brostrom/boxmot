@@ -1,8 +1,10 @@
 import { openWorkspace } from "./navigation";
 import { openSession } from "./session";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { IncidentEvent, IncidentZone } from "../src/incidents";
 import type { Frame, Track } from "../src/domain";
+
+const trackLabel = (button: Locator) => button.locator("..").locator("text");
 
 const image =
   "data:image/svg+xml," +
@@ -361,7 +363,7 @@ test("live and incident evidence preserve distinct track colors for AABB and OBB
       exact: true,
     });
     await expect(track.locator("polygon")).toHaveCSS("stroke", color);
-    await expect(track.locator("text")).toHaveCSS("fill", color);
+    await expect(trackLabel(track)).toHaveCSS("fill", color);
   }
   await openWorkspace(page, "Alerts");
   await page
@@ -449,7 +451,7 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
   expect(state.evidence).toContain("new-south");
   const alertsLink = page.getByRole("link", { name: "Alerts", exact: true });
   await expect(alertsLink).toHaveAccessibleDescription(
-    "2 alerts need review across all cameras.",
+    "2 alerts need review across cameras and groups.",
   );
   const beforeInboxReview = state.summaryPolls;
   await page.clock.pauseAt(await page.evaluate(() => Date.now()));
@@ -461,7 +463,7 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
     .poll(() => state.summaryPolls)
     .toBeGreaterThan(beforeInboxReview);
   await expect(alertsLink).toHaveAccessibleDescription(
-    "1 alerts need review across all cameras.",
+    "1 alerts need review across cameras and groups.",
   );
   await nextPoll(page, state, "south-gate");
   await expect(alert).toHaveCount(0);
@@ -476,7 +478,7 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
     exact: true,
   });
   await expect(alertsLink).toHaveAccessibleDescription(
-    "2 alerts need review across all cameras.",
+    "2 alerts need review across cameras and groups.",
   );
   await expect(
     north.getByRole("button", { name: "Mark as reviewed", exact: true }),
@@ -499,7 +501,7 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
     .poll(() => state.summaryPolls)
     .toBeGreaterThan(beforeNorthReview);
   await expect(alertsLink).toHaveAccessibleDescription(
-    "1 alerts need review across all cameras.",
+    "1 alerts need review across cameras and groups.",
   );
   await expect(north).toHaveCount(0);
   await nextPoll(page, state);
@@ -567,7 +569,9 @@ test("occupancy notifications keep evidence in Alerts and opening does not revie
   expect(state.acknowledged).toEqual([]);
   await expect(
     page.getByRole("link", { name: "Alerts", exact: true }),
-  ).toHaveAccessibleDescription("1 alerts need review across all cameras.");
+  ).toHaveAccessibleDescription(
+    "1 alerts need review across cameras and groups.",
+  );
   await openWorkspace(page, "Live view");
   await nextPoll(page, state, "south-gate");
   await expect(alert).toHaveCount(0);
@@ -609,7 +613,7 @@ test("alerts follow group scope and dismissing keeps the incident in the inbox",
   await expect(alert).toBeVisible();
   const alertsLink = page.getByRole("link", { name: "Alerts", exact: true });
   await expect(alertsLink).toHaveAccessibleDescription(
-    "3 alerts need review across all cameras.",
+    "3 alerts need review across cameras and groups.",
   );
   await alert
     .getByRole("button", { name: "Dismiss notification", exact: true })
@@ -618,7 +622,7 @@ test("alerts follow group scope and dismissing keeps the incident in the inbox",
   await expect(alert).toHaveCount(0);
   expect(state.acknowledged).toEqual([]);
   await expect(alertsLink).toHaveAccessibleDescription(
-    "3 alerts need review across all cameras.",
+    "3 alerts need review across cameras and groups.",
   );
   await openWorkspace(page, "Alerts");
   await expect(

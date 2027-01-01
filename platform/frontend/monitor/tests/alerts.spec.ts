@@ -159,7 +159,7 @@ test("the all-camera review badge keeps the exact count across groups and naviga
   const badge = alerts.locator(".nav-alert-count");
   await expect(badge).toHaveText("99+");
   await expect(alerts).toHaveAccessibleDescription(
-    "121 alerts need review across all cameras.",
+    "121 alerts need review across cameras and groups.",
   );
   await page
     .getByLabel("Camera group", { exact: true })
@@ -168,7 +168,7 @@ test("the all-camera review badge keeps the exact count across groups and naviga
     await openWorkspace(page, workspace);
     await expect(badge).toHaveText("99+");
     await expect(alerts).toHaveAccessibleDescription(
-      "121 alerts need review across all cameras.",
+      "121 alerts need review across cameras and groups.",
     );
   }
   await page
@@ -176,7 +176,7 @@ test("the all-camera review badge keeps the exact count across groups and naviga
     .selectOption("south");
   await expect(page.locator(".incident-list button")).toHaveCount(100);
   await expect(alerts).toHaveAccessibleDescription(
-    "121 alerts need review across all cameras.",
+    "121 alerts need review across cameras and groups.",
   );
   state.events = [];
   const polls = state.summaryQueries.length;
@@ -184,7 +184,7 @@ test("the all-camera review badge keeps the exact count across groups and naviga
   await expect.poll(() => state.summaryQueries.length).toBeGreaterThan(polls);
   await expect(badge).toHaveCount(0);
   await expect(alerts).toHaveAccessibleDescription(
-    "0 alerts need review across all cameras.",
+    "0 alerts need review across cameras and groups.",
   );
   expect(state.summaryQueries.every((query) => query === "")).toBe(true);
   expect(state.errors).toEqual([]);
@@ -209,7 +209,7 @@ test("an unavailable review count is explicit and recovers on the next poll", as
   await page.clock.runFor(5100);
   await expect(badge).toHaveText("1");
   await expect(alerts).toHaveAccessibleDescription(
-    "1 alerts need review across all cameras.",
+    "1 alerts need review across cameras and groups.",
   );
   expect(state.errors).toEqual([]);
 });

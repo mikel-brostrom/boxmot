@@ -264,7 +264,7 @@ test("live guides follow current geometry and isolate camera, session, generatio
   await expect(object(page, 1)).toHaveCount(0);
   await expect(guides(page)).toHaveCount(0);
   await expect(
-    page.locator(".inspector").getByRole("heading", { name: "Person T1" }),
+    page.locator(".inspector").getByRole("heading", { name: "Person L1" }),
   ).toBeVisible();
   expect(state.errors).toEqual([]);
 });

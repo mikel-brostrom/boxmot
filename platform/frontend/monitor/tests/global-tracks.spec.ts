@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { AssociationAssignment, Frame, Track } from "../src/domain";
 import { openSession } from "./session";
 
@@ -149,6 +149,7 @@ const track = (page: Page, camera: string, id: number) =>
     name: `Select Person track ${id}`,
     exact: true,
   });
+const trackLabel = (button: Locator) => button.locator("..").locator("text");
 const objectRow = (page: Page, camera: string) =>
   page.locator(".object-section tbody tr").filter({
     has: page.getByRole("cell", { name: camera, exact: true }),
@@ -160,14 +161,14 @@ test("the same global object keeps its label and color on both live cameras and 
   const state = await fixture(page);
   const first = track(page, "terrace-0", 7);
   const second = track(page, "terrace-1", 82);
-  await expect(first.locator("text")).toHaveText("Person · G72b39b31");
-  await expect(second.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(trackLabel(first)).toHaveText("Person · G72b39b31");
+  await expect(trackLabel(second)).toHaveText("Person · G72b39b31");
   await expect(second).toHaveAttribute("data-global-id", globalId);
   const color = await first.evaluate(
     (element) => getComputedStyle(element).color,
   );
   await expect(second.locator("polygon")).toHaveCSS("stroke", color);
-  await expect(second.locator("text")).toHaveCSS("fill", color);
+  await expect(trackLabel(second)).toHaveCSS("fill", color);
   for (const [camera, localId] of [
     ["terrace-0", 7],
     ["terrace-1", 82],
@@ -195,7 +196,8 @@ test("the same global object keeps its label and color on both live cameras and 
     page.getByRole("region", { name: "Global identity", exact: true }),
   ).toContainText("G72b39b31");
   await expect(first.locator("title")).toContainText("ground plane");
-  await second.locator("polygon").click();
+  // The label remains a mouse target even though it is outside the button bounds.
+  await trackLabel(second).click();
   await expect(second).toHaveAttribute("aria-pressed", "true");
   await expect(first).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".object-title h2")).toHaveText("Person G72b39b31");
@@ -206,7 +208,7 @@ test("the same global object keeps its label and color on both live cameras and 
   // A new local fragment can be linked to the same global object without changing its appearance.
   state.frames.set("terrace-1", frame("terrace-1", 83, 251));
   const replacement = track(page, "terrace-1", 83);
-  await expect(replacement.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(trackLabel(replacement)).toHaveText("Person · G72b39b31");
   await expect(replacement.locator("polygon")).toHaveCSS("stroke", color);
   await expect(replacement).toHaveAttribute("aria-pressed", "true");
   expect(state.errors).toEqual([]);
@@ -221,7 +223,7 @@ test("pending local tracks become global only after confirmation and scope chang
   pending.tracks[0].association = null;
   state.frames.set("terrace-1", pending);
   const second = track(page, "terrace-1", 82);
-  await expect(second.locator("text")).toHaveText("Person · L82");
+  await expect(trackLabel(second)).toHaveText("Person · L82");
   await expect(second).not.toHaveAttribute("data-global-id");
   await expect(objectRow(page, "terrace-1").locator("strong")).toHaveText(
     "Person L82",
@@ -232,7 +234,7 @@ test("pending local tracks become global only after confirmation and scope chang
     page.getByRole("region", { name: "Global identity", exact: true }),
   ).toHaveCount(0);
   state.frames.set("terrace-1", frame("terrace-1", 82, 252));
-  await expect(second.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(trackLabel(second)).toHaveText("Person · G72b39b31");
   await expect(objectRow(page, "terrace-1").locator("strong")).toHaveText(
     "Person G72b39b31",
   );
@@ -240,7 +242,7 @@ test("pending local tracks become global only after confirmation and scope chang
   await page
     .getByRole("combobox", { name: "Camera group", exact: true })
     .selectOption("group:another");
-  await expect(second.locator("text")).toHaveText("Person · L82");
+  await expect(trackLabel(second)).toHaveText("Person · L82");
   await expect(second).not.toHaveAttribute("data-global-id");
   await expect(objectRow(page, "terrace-1").locator("strong")).toHaveText(
     "Person L82",
@@ -253,7 +255,7 @@ test("pending local tracks become global only after confirmation and scope chang
   await page
     .getByRole("combobox", { name: "Camera group", exact: true })
     .selectOption("group:terrace");
-  await expect(second.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(trackLabel(second)).toHaveText("Person · G72b39b31");
   expect(state.errors).toEqual([]);
   expect(state.writes).toEqual([]);
 });
@@ -305,7 +307,7 @@ test("asynchronous live confirmations update boxes, trails, list and selection b
   const state = await fixture(page, true);
   const first = track(page, "terrace-0", 7);
   const second = track(page, "terrace-1", 82);
-  await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(trackLabel(first)).toHaveText("Person · G72b39b31");
   const color = await first.evaluate(
     (element) => getComputedStyle(element).color,
   );
@@ -343,7 +345,7 @@ test("asynchronous live confirmations update boxes, trails, list and selection b
   const pending = frame("terrace-1", 82, 252);
   pending.tracks[0].association = null;
   state.frames.set("terrace-1", pending);
-  await expect(second.locator("text")).toHaveText("Person · L82");
+  await expect(trackLabel(second)).toHaveText("Person · L82");
   await expect(objectRow(page, "terrace-1").locator("strong")).toHaveText(
     "Person L82",
   );
@@ -356,7 +358,7 @@ test("asynchronous live confirmations update boxes, trails, list and selection b
     live_identity_confirmed: true,
   };
   state.frames.set("terrace-1", confirmed);
-  await expect(second.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(trackLabel(second)).toHaveText("Person · G72b39b31");
   await expect(second.locator("polygon")).toHaveCSS("stroke", color);
   await expect(objectRow(page, "terrace-1").locator("strong .mono")).toHaveCSS(
     "color",
@@ -428,7 +430,7 @@ test("live identity stays stable through advancing frames with old motion eviden
     live_identity_confirmed: true,
   };
   const first = track(page, "terrace-0", 7);
-  await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(trackLabel(first)).toHaveText("Person · G72b39b31");
   await expect(card(page, "terrace-0").locator("svg > image")).toHaveAttribute(
     "href",
     /^blob:/,
@@ -451,7 +453,7 @@ test("live identity stays stable through advancing frames with old motion eviden
       "points",
       `${x},60 ${x + 40},60 ${x + 40},180 ${x},180`,
     );
-    await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+    await expect(trackLabel(first)).toHaveText("Person · G72b39b31");
     await expect(first.locator("polygon")).toHaveCSS("stroke", color);
     await expect(objectRow(page, "terrace-0").locator("strong")).toHaveText(
       "Person G72b39b31",
@@ -469,7 +471,7 @@ test("live identity stays stable through advancing frames with old motion eviden
     captured_at_unix_s: latest - 2,
   });
   await slider.fill(String(latest - 1));
-  await expect(first.locator("text")).toHaveText("Person · L7");
+  await expect(trackLabel(first)).toHaveText("Person · L7");
   await expect(objectRow(page, "terrace-0").locator("strong")).toHaveText(
     "Person L7",
   );
@@ -480,7 +482,7 @@ test("live identity stays stable through advancing frames with old motion eviden
     page.getByRole("region", { name: "Global identity", exact: true }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Live", exact: true }).click();
-  await expect(first.locator("text")).toHaveText("Person · G72b39b31");
+  await expect(trackLabel(first)).toHaveText("Person · G72b39b31");
 
   // A contradictory local-ID switch closes the previous interval even if a
   // delayed packet still includes its old live proof.
@@ -498,7 +500,7 @@ test("live identity stays stable through advancing frames with old motion eviden
       },
     ],
   });
-  await expect(first.locator("text")).toHaveText("Person · L7");
+  await expect(trackLabel(first)).toHaveText("Person · L7");
   await expect(objectRow(page, "terrace-0").locator("strong")).toHaveText(
     "Person L7",
   );
@@ -509,7 +511,7 @@ test("live identity stays stable through advancing frames with old motion eviden
     timestamp_s: 27,
     tracks: [{ ...current.tracks[0], association: null }],
   });
-  await expect(first.locator("text")).toHaveText("Person · L7");
+  await expect(trackLabel(first)).toHaveText("Person · L7");
   state.frames.set("terrace-0", {
     ...current,
     id: "new-interval",
@@ -526,7 +528,7 @@ test("live identity stays stable through advancing frames with old motion eviden
       },
     ],
   });
-  await expect(first.locator("text")).toHaveText("Person · Ga9c39b31");
+  await expect(trackLabel(first)).toHaveText("Person · Ga9c39b31");
   await expect(first.locator("polygon")).not.toHaveCSS("stroke", color);
   await expect(objectRow(page, "terrace-0").locator("strong")).toHaveText(
     "Person Ga9c39b31",

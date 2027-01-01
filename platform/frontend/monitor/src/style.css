@@ -746,14 +746,14 @@ main {
 }
 .track-box:hover polygon,
 .track-box.selected polygon,
-.track-box:focus-visible polygon {
+.track-box [role="button"]:focus-visible polygon {
   stroke-width: calc(var(--track-stroke-width) * 1.75);
   fill-opacity: 0.12;
 }
-.track-box:focus {
+.track-box [role="button"]:focus {
   outline: none;
 }
-.track-box:focus-visible polygon {
+.track-box [role="button"]:focus-visible polygon {
   stroke-dasharray: calc(var(--track-stroke-width) * 3)
     calc(var(--track-stroke-width) * 2);
 }

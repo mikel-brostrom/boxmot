@@ -330,12 +330,18 @@ test("register, verify and group a camera without calibration", async ({
     .getByRole("button", { name: "Manage groups", exact: true })
     .click();
   await expectOpenCameraManagement(page);
+  // Only display preferences may persist; camera settings and credentials must not.
   expect(
     await page.evaluate(() => ({
       local: Object.keys(localStorage),
       session: Object.keys(sessionStorage),
     })),
-  ).toEqual({ local: [], session: [] });
+  ).toEqual({ local: ["boxmot.live-layout"], session: [] });
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("boxmot.live-layout")!),
+    ),
+  ).toEqual({ showMap: false, camerasPerRow: "auto" });
   expect(errors).toEqual([]);
 });
 

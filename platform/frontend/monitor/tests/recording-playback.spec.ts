@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openSession } from "./session";
 import type { Camera, Track } from "../src/domain";
 import type { RecordingRun } from "../src/recordingPlayback";
@@ -174,6 +174,8 @@ async function fixture(
 
 const card = (page: Page) =>
   page.getByRole("region", { name: "mot17-04", exact: true });
+// Labels are siblings of the accessible box target within its track wrapper.
+const trackLabel = (target: Locator) => target.locator("..").locator("text");
 const openPlaybackDetails = async (page: Page) => {
   const summary = card(page).getByText("Playback details", { exact: true });
   if ((await summary.locator("..").getAttribute("open")) === null)
@@ -398,8 +400,8 @@ test("track colors follow identity across frames and seeks, including OBB and in
     for (const [id, color] of colors.entries()) {
       await expect(track(id)).toHaveCSS("color", color);
       await expect(track(id).locator("polygon")).toHaveCSS("stroke", color);
-      await expect(track(id).locator("text")).toHaveCSS("fill", color);
-      await expect(track(id).locator("text")).toHaveText(`Person · ${id}`);
+      await expect(trackLabel(track(id))).toHaveCSS("fill", color);
+      await expect(trackLabel(track(id))).toHaveText(`Person · ${id}`);
     }
   };
   await assertColors();
@@ -417,7 +419,7 @@ test("track colors follow identity across frames and seeks, including OBB and in
     );
   await track(0).hover();
   await expect(track(0).locator("polygon")).toHaveCSS("stroke", colors[0]);
-  await expect(track(0).locator("text")).toHaveCSS("fill", colors[0]);
+  await expect(trackLabel(track(0))).toHaveCSS("fill", colors[0]);
   await expect(track(0).locator("polygon")).toHaveCSS("fill-opacity", "0.12");
   expect(
     await track(0)
@@ -437,7 +439,7 @@ test("track colors follow identity across frames and seeks, including OBB and in
     "none",
   );
   await expect(oriented.locator("polygon")).toHaveCSS("stroke", colors[2]);
-  await expect(oriented.locator("text")).toHaveCSS("fill", colors[2]);
+  await expect(trackLabel(oriented)).toHaveCSS("fill", colors[2]);
   await oriented.press("Enter");
   await expect(oriented).toHaveAttribute("aria-pressed", "true");
   await expect(oriented.locator("polygon")).toHaveCSS("fill-opacity", "0.12");
@@ -553,7 +555,7 @@ test("track labels scale with box size while staying readable in grid, enlarged 
   await small.focus();
   await small.press("Enter");
   await expect(small).toHaveAttribute("aria-pressed", "true");
-  await expect(small.locator("text")).toHaveCSS("fill", "rgb(242, 60, 60)");
+  await expect(trackLabel(small)).toHaveCSS("fill", "rgb(242, 60, 60)");
   await assertLabelSizes();
   expect(state.writes).toEqual([]);
   expect(state.errors).toEqual([]);
