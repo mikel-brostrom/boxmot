@@ -530,6 +530,64 @@ test("group alerts show retained metric evidence and persist review in PostgreSQ
   expect(state.errors).toEqual([]);
 });
 
+test("choosing group alerts during camera loading preserves the selected source", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  let releaseCameras!: () => void;
+  const camerasReady = new Promise<void>((resolve) => {
+    releaseCameras = resolve;
+  });
+  await page.route("**/api/cameras", async (route) => {
+    await camerasReady;
+    await route.continue();
+  });
+  await page.addInitScript((groupId) => {
+    // Choose as soon as the camera options appear, before the pending effect
+    // that defaults an empty source. This forces the user-selection race.
+    const observer = new MutationObserver(() => {
+      const source = document.querySelector<HTMLSelectElement>(
+        ".analytics-camera-choice select",
+      );
+      if (
+        !source?.querySelector('option[value="north-gate"]') ||
+        !source.querySelector(`option[value="group:${groupId}"]`)
+      )
+        return;
+      observer.disconnect();
+      source.value = `group:${groupId}`;
+      source.dispatchEvent(new Event("change", { bubbles: true }));
+      document.documentElement.dataset.groundSourceSelected = "true";
+    });
+    observer.observe(document, { subtree: true, childList: true });
+  }, groupId);
+  try {
+    await page.goto("/#incidents");
+    const source = page.getByRole("combobox", {
+      name: "Camera or group",
+      exact: true,
+    });
+    await expect(
+      source.locator(`option[value="group:${groupId}"]`),
+    ).toHaveCount(1);
+    releaseCameras();
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-ground-source-selected",
+      "true",
+    );
+    await expect(source).toHaveValue(`group:${groupId}`);
+    const state = page
+      .getByRole("region", { name: "Group alerts", exact: true })
+      .getByRole("combobox", { name: "State", exact: true });
+    await state.selectOption("reviewed");
+    await expect(state).toHaveValue("reviewed");
+    expect(errors).toEqual([]);
+  } finally {
+    releaseCameras();
+  }
+});
+
 test("an unsaved ground rule survives hiding the tab but is cleared when its group changes", async ({
   page,
 }) => {

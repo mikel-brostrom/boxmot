@@ -25,5 +25,13 @@ runs:
       working-directory: platform/frontend/monitor
       run: |
         npx playwright install --with-deps chromium
-        npm run test:browser
-        BOXMOT_MONITOR_TEST_REGISTRY=1 npm run test:browser -- registry-live.spec.ts
+        npm run test:browser -- --output=test-results/workflows
+        BOXMOT_MONITOR_TEST_REGISTRY=1 npm run test:browser -- registry-live.spec.ts --output=test-results/registry
+    - name: Retain failed browser diagnostics
+      if: failure() && inputs.browser-tests == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: monitor-browser-failures-${{ github.job }}-${{ github.run_attempt }}
+        path: platform/frontend/monitor/test-results/
+        if-no-files-found: ignore
+        retention-days: 7

@@ -13,6 +13,7 @@ export default defineConfig({
     baseURL,
     viewport: { width: 1512, height: 1100 },
     browserName: "chromium",
+    screenshot: "only-on-failure",
   },
   webServer: {
     command: `.venv/bin/python -m tests.e2e.monitor_fixture --port ${port}`,

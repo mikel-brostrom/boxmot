@@ -26,7 +26,48 @@ test("selection, time-aware attributes, history and search share one identity", 
   ).toBeVisible();
   await inspector.getByRole("tab", { name: "history", exact: true }).click();
   await expect(inspector.locator(".history-list button")).not.toHaveCount(0);
+  const historyFrameResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname === "/api/cameras/north-gate/frame" &&
+      url.searchParams.has("id")
+    );
+  });
   await inspector.locator(".history-list button").last().click();
+  const { frame: historyFrame } = await (await historyFrameResponse).json();
+  await expect(
+    inspector.getByText("Recorded observation", { exact: true }),
+  ).toBeVisible();
+  await inspector
+    .getByRole("tab", { name: "diagnostics", exact: true })
+    .click();
+  await expect(
+    inspector.getByText("Frame index", { exact: true }).locator("+ dd"),
+  ).toHaveText(String(historyFrame.frame_index));
+  await expect(
+    inspector.getByText("Source time", { exact: true }).locator("+ dd"),
+  ).toHaveText(`${historyFrame.timestamp_s.toFixed(3)} s`);
+
+  // History is bounded to the latest 250 observations. A long-running suite
+  // can fill that window; the timeline still reaches the retained first frame.
+  const timeline = page.getByRole("slider", {
+    name: "Playback time",
+    exact: true,
+  });
+  const earliest = (await timeline.getAttribute("min"))!;
+  await timeline.fill(earliest);
+  await camera.scrollIntoViewIfNeeded();
+  await expect(camera.locator("svg[data-captured-at]")).toHaveAttribute(
+    "data-captured-at",
+    earliest,
+  );
+  await expect(
+    inspector.getByText("Frame index", { exact: true }).locator("+ dd"),
+  ).toHaveText("0");
+  await expect(
+    inspector.getByText("Source time", { exact: true }).locator("+ dd"),
+  ).toHaveText("0.000 s");
+  await inspector.getByRole("tab", { name: "attributes", exact: true }).click();
   await expect(
     inspector.getByText("Attributes not yet observed", { exact: true }),
   ).toBeVisible();

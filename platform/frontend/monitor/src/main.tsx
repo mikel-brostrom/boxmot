@@ -2354,7 +2354,13 @@ function ObservationWorkspace({
                             : 0
                         }
                         onChange={(e) => {
-                          setAt(Number(e.target.value));
+                          // Range inputs can round a timestamp below the first retained frame.
+                          setAt(
+                            Math.min(
+                              latest,
+                              Math.max(earliest, Number(e.target.value)),
+                            ),
+                          );
                           setPlaying(false);
                         }}
                       />

@@ -1406,7 +1406,11 @@ function ActivityWorkspace({
       return;
     }
     if (!cameras.some((camera) => camera.id === cameraId) && !selectedGroup)
-      setCameraId(preferredCameraId);
+      // Camera data can arrive just before a user chooses a group. Do not let
+      // this render's fallback overwrite that newer selection.
+      setCameraId((current) =>
+        current === cameraId ? preferredCameraId : current,
+      );
   }, [cameras, cameraId, selectedGroup, focus?.cameraId, focus?.requestId]);
   useEffect(() => {
     if (

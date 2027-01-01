@@ -396,7 +396,11 @@ test("live and incident evidence preserve distinct track colors for AABB and OBB
 test("new dwell alerts survive navigation, open exact evidence and do not replay", async ({
   page,
 }) => {
-  await page.clock.install();
+  // Pause before application timers exist: reviewing must refresh the count
+  // without relying on a scheduled poll or racing a running clock.
+  const now = Date.now();
+  await page.clock.install({ time: now - 60_000 });
+  await page.clock.pauseAt(now);
   const state = await mockIncidents(page, [incident("historic")]);
   await page.goto("/");
   await expect.poll(() => state.polls["south-gate"]).toBeGreaterThan(0);
@@ -454,7 +458,6 @@ test("new dwell alerts survive navigation, open exact evidence and do not replay
     "2 alerts need review across cameras and groups.",
   );
   const beforeInboxReview = state.summaryPolls;
-  await page.clock.pauseAt(await page.evaluate(() => Date.now()));
   await selected
     .getByRole("button", { name: "Mark as reviewed", exact: true })
     .click();
