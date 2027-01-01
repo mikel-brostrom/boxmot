@@ -72,7 +72,7 @@ class _ResumeMixin:
         if resume_path is None:
             return ResumeState()
 
-        checkpoint = torch.load(resume_path, map_location=self.device, weights_only=False)
+        checkpoint = torch.load(resume_path, map_location=self.device, weights_only=True)
         resumable = checkpoint.get("resumable", "optimizer" in checkpoint)
         if not resumable:
             raise ValueError(

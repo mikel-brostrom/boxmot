@@ -21,7 +21,7 @@ def pytest_configure(config: pytest.Config) -> None:
             importlib.import_module(dependency)
         except ImportError as error:
             raise pytest.UsageError(
-                f"Required PostgreSQL/attribute tests need {dependency}; install the attributes extra."
+                f"Required PostgreSQL/attribute tests need {dependency}; install the platform dependency group."
             ) from error
 
 
@@ -34,7 +34,7 @@ def attribute_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     import psycopg
     from psycopg.rows import dict_row
 
-    from boxmot.attributes.spool import AttributeSpool
+    from boxmot_platform.attributes.spool import AttributeSpool
 
     monkeypatch.setenv("BOXMOT_ATTRIBUTES_DATABASE_URL", url)
     run_ids: list[str] = []
@@ -47,6 +47,12 @@ def attribute_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
 
     monkeypatch.setattr(AttributeSpool, "__init__", record_run)
     with psycopg.connect(url, autocommit=True, row_factory=dict_row, connect_timeout=5) as connection:
+        # These contracts exercise database-wide ownership, retention policy
+        # and transactional schema upgrades. Serialize only PostgreSQL tests
+        # when xdist workers share a database; other tests remain parallel.
+        # A session lock survives the explicit rollbacks used by migration
+        # tests and is released when this fixture connection closes.
+        connection.execute("SELECT pg_advisory_lock(1112821588,1)")
         try:
             yield connection
         finally:

@@ -1,5 +1,5 @@
-# Mikel Broström 🔥 BoxMOT 🧾 AGPL-3.0 license
-# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSE
+# Mikel Broström 🔥 BoxMOT 🧾 Apache-2.0 license
+# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSES/Apache-2.0.txt
 
 """Reusable Global Tracklet Association (GTA) algorithms.
 
@@ -221,7 +221,7 @@ def query_subtracks(
     track1: Tracklet,
     track2: Tracklet,
 ) -> list[Tracklet]:
-    """Pairs segments from two tracks into temporally-sorted subtracks.
+    """Combines segments from two tracks into temporally-sorted subtracks.
 
     Processes non-overlapping segments from two tracks and returns them
     sorted by their starting frame time.
@@ -233,38 +233,14 @@ def query_subtracks(
         track2: Second tracklet.
 
     Returns:
-        List of subtracks sorted ascending by time.
+        List of subtracks sorted ascending by starting frame time.
     """
-    # Make copies to avoid mutating the caller's lists
-    seg1 = list(seg1)
-    seg2 = list(seg2)
-
-    subtracks: list[Tracklet] = []
-    while seg1 and seg2:
-        s1_start, s1_end = seg1[0]
-        s2_start, s2_end = seg2[0]
-
-        subtrack_1 = track1.extract(s1_start, s1_end)
-        subtrack_2 = track2.extract(s2_start, s2_end)
-
-        s1_start_frame = track1.times[s1_start]
-        s2_start_frame = track2.times[s2_start]
-
-        if s1_start_frame < s2_start_frame:
-            subtracks.append(subtrack_1)
-            subtracks.append(subtrack_2)
-        else:
-            subtracks.append(subtrack_2)
-            subtracks.append(subtrack_1)
-        seg1.pop(0)
-        seg2.pop(0)
-
-    # Handle remaining segments
-    seg_remain = seg1 if seg1 else seg2
-    track_remain = track1 if seg1 else track2
-    for s_start, s_end in seg_remain:
-        subtracks.append(track_remain.extract(s_start, s_end))
-
+    subtracks = [
+        track.extract(start, end)
+        for track, segments in ((track1, seg1), (track2, seg2))
+        for start, end in segments
+    ]
+    subtracks.sort(key=lambda subtrack: subtrack.times[0])
     return subtracks
 
 

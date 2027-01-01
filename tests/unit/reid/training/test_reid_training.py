@@ -1036,7 +1036,7 @@ def test_reid_checkpoint_saves_center_loss_state(tmp_path):
         best_mAP=0.0,
     )
 
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
 
     assert "center_loss_state_dict" in ckpt
     assert ckpt["checkpoint_precision"] == "native"
@@ -1081,7 +1081,7 @@ def test_last_checkpoint_keeps_live_and_ema_weights_separate(tmp_path):
         best_rank1=0.8,
     )
 
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     assert checkpoint["checkpoint_precision"] == "native"
     torch.testing.assert_close(checkpoint["state_dict"]["weight"], live_model.weight)
     torch.testing.assert_close(checkpoint["ema_state_dict"]["weight"], ema_model.weight)
@@ -1132,7 +1132,7 @@ def test_native_last_checkpoint_replays_next_adamw_step_exactly(tmp_path):
         ema_model=None,
         best_mAP=0.0,
     )
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
 
     resumed_model = nn.Linear(3, 2)
     resumed_optimizer = torch.optim.AdamW(resumed_model.parameters(), lr=3e-4)
@@ -1173,7 +1173,7 @@ def test_last_checkpoint_keeps_train_only_classifier_weights_for_resume(tmp_path
         best_mAP=0.7,
     )
 
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
 
     assert checkpoint["state_dict"]["backbone.weight"].dtype == torch.float32
     assert checkpoint["state_dict"]["classifier.weight"].dtype == torch.float32
@@ -1205,7 +1205,7 @@ def test_best_checkpoint_records_metric_and_is_weights_only(tmp_path):
         best_mAP=validation.mAP,
     )
 
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     assert checkpoint["checkpoint_precision"] == "float16"
     assert checkpoint["state_dict"]["backbone.weight"].dtype == torch.float16
     assert not any(key.startswith("classifier.") or ".classifier." in key for key in checkpoint["state_dict"])
@@ -1390,7 +1390,7 @@ def test_resume_round_trips_pretrained_provenance_to_live_and_ema_models(tmp_pat
         best_mAP=0.0,
         scheduler=optimization.scheduler,
     )
-    round_trip = torch.load(round_trip_path, map_location="cpu", weights_only=False)
+    round_trip = torch.load(round_trip_path, map_location="cpu", weights_only=True)
     assert round_trip["pretrained"] == expected
     assert round_trip["model"]["pretrained"] == expected
 
@@ -1413,7 +1413,7 @@ def test_checkpoint_fp16_compaction_clamps_non_finite_weights(tmp_path):
         best_mAP=validation.mAP,
     )
 
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     weights = checkpoint["state_dict"]["weight"]
 
     assert weights.dtype == torch.float16
@@ -2575,7 +2575,7 @@ def test_csl_tinyvit_pretrained_requires_complete_backbone_and_safe_load(monkeyp
             sha256="0" * 64,
         )
 
-    assert captured["weights_only"] is True
+    assert "weights_only" not in captured
     assert captured["sha256"] == "0" * 64
 
 

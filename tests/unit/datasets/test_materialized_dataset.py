@@ -302,7 +302,7 @@ def test_sequence_stream_defers_optional_payload_reads_until_iteration(
 
     monkeypatch.setattr(pq.ParquetFile, "iter_batches", recording_batches)
 
-    dataset = CachedVisionDataset._stream_sequence(
+    dataset = CachedVisionDataset.stream_sequence(
         materialized_build["root"],
         sequence_id="seq-a",
         split="train",
@@ -346,7 +346,7 @@ def test_sequence_stream_replaces_samples_only_for_payload_enrichment(
             yield sample
 
     monkeypatch.setattr(CachedVisionDataset, "__iter__", record_samples)
-    dataset = CachedVisionDataset._stream_sequence(
+    dataset = CachedVisionDataset.stream_sequence(
         materialized_build["root"],
         sequence_id="seq-a",
         load_masks=load_masks,
@@ -381,7 +381,7 @@ def test_sequence_stream_key_joins_independently_reordered_payloads(materialized
 
     sample = next(
         iter(
-            CachedVisionDataset._stream_sequence(
+            CachedVisionDataset.stream_sequence(
                 materialized_build["root"],
                 sequence_id="seq-a",
                 split="train",
@@ -424,7 +424,7 @@ def test_sequence_stream_validates_all_embedding_keys_before_first_sample(
         rows.append({**rows[0], "instance_id": "foreign-instance"})
     pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path, compression="zstd", row_group_size=1)
     iterator = iter(
-        CachedVisionDataset._stream_sequence(
+        CachedVisionDataset.stream_sequence(
             materialized_build["root"],
             sequence_id="seq-a",
             split="train",
@@ -455,7 +455,7 @@ def test_sequence_stream_skips_heavy_tail_after_prevalidated_keys(
     monkeypatch.setattr(pq.ParquetFile, "iter_batches", guarded_iter)
 
     samples = tuple(
-        CachedVisionDataset._stream_sequence(
+        CachedVisionDataset.stream_sequence(
             materialized_build["root"],
             sequence_id="seq-a",
             split="train",

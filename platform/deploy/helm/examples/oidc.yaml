@@ -1,0 +1,13 @@
+# Optional confidential OIDC client; create the referenced Secret separately.
+# Route an external HTTPS gateway to the monitor ClusterIP service.
+# Register exactly https://cameras.example.com/auth/callback at the provider.
+# Requires a CNI that enforces the automatically rendered camera NetworkPolicy.
+dashboard:
+  enabled: true
+  oidc:
+    enabled: true
+    issuerUrl: https://identity.example.com/realms/cameras
+    clientId: boxmot-platform
+    publicUrl: https://cameras.example.com
+    clientSecret: {name: boxmot-oidc, key: client-secret}
+    sessionTtlSeconds: 28800

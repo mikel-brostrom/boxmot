@@ -57,7 +57,7 @@ jobs:
 
       - name: Install docs dependencies
         run: |
-          uv sync --locked --no-default-groups --extra cpu --group docs --group test
+          uv sync --locked --no-default-groups --extra cpu --group platform --group docs --group test
 
       - name: Validate documentation tooling
         run: |

@@ -17,6 +17,14 @@ An architecture being registered does not imply that a trained ReID checkpoint
 is available for download. ImageNet initialization is a training starting
 point; it is not a substitute for identity-supervised ReID weights.
 
+ReID PyTorch checkpoints are loaded with `weights_only=True`. Use a tensor
+state dictionary, or a dictionary containing `state_dict` and plain metadata
+(strings, numbers, lists, tuples, and dictionaries). Pickled model objects and
+custom Python classes are rejected; there is no unrestricted loading fallback.
+This applies to tracking, evaluation, pretrained initialization, and training
+resume. BoxMOT requires PyTorch 2.6 or newer because earlier versions have a
+[restricted-loader vulnerability](https://github.com/pytorch/pytorch/security/advisories/GHSA-53q9-r3pm-6pq6).
+
 The table below is a selection, not the complete registry. Additional families
 include ResNet/ResNeXt, MobileNetV2, HACNN, MLFN, OSNet AIN/IBN, hybrid
 MobileNetV4, and CSL-TinyViT LMBN variants. List names supported by your checkout

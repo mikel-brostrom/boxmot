@@ -5,6 +5,10 @@
 .cmake/
 .env
 .env.*
+**/node_modules/
+**/test-results/
+**/playwright-report/
+platform/boxmot_platform/engine/monitoring/static/
 
 **/__pycache__/
 **/*.py[cod]

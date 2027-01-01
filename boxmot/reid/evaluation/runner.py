@@ -242,7 +242,7 @@ class ReIDValidator:
         self.latency_iters = getattr(self.args, "latency_iters", 30)
 
         LOGGER.info(f"Loading checkpoint from {self.weights_path}")
-        self.checkpoint = torch.load(self.weights_path, map_location="cpu", weights_only=False)
+        self.checkpoint = torch.load(self.weights_path, map_location="cpu", weights_only=True)
         self.hparams = _load_hparams(self.weights_path)
 
         self.model_name = getattr(self.args, "model", None) or self.checkpoint.get("model_name")

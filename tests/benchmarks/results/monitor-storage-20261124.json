@@ -1,0 +1,1194 @@
+{
+  "database_schema_version": "boxmot_attributes:3",
+  "date": "2026-11-24",
+  "limitations": [
+    "Report format version 1 is unrelated to PostgreSQL schema version 3.",
+    "This is a single-run comparison on a shared laptop, not a controlled capacity certification.",
+    "Existing deployment workloads, including its VLM server, remained running and competed for memory.",
+    "All camera clients share one Python process; real Helm deployments use a separate worker pod per camera.",
+    "PostgreSQL timings include the host-to-Minikube kubectl port-forward; SQLite writes use a local filesystem.",
+    "Viewer timings measure direct archive reads, excluding browser rendering and HTTP gateway serialization.",
+    "No camera capture, detector model, ReID model, or VLM inference is included.",
+    "SQLite crop completion precedes asynchronous crop archival; PostgreSQL commits the result and exact crops atomically.",
+    "PostgreSQL WAL counters cover the entire server, including concurrent live databases.",
+    "Physical database growth can reuse existing pages; logical retained payload bytes are reported separately.",
+    "CPU/RSS/swap measurements describe the benchmark client and host, not PostgreSQL server CPU.",
+    "The 60-second scenarios produce about 65 historical results per track; they do not characterize seven-day result-history queries.",
+    "Preview FPS is an upper sampling cap; input scheduling and bounded-queue drops reduce achieved FPS.",
+    "The optimized PostgreSQL reruns occurred later under different host memory pressure; short-run before/after latency differences do not isolate the code optimization.",
+    "The optimized eight-camera pressure attempt exceeded the PostgreSQL 256 MiB memory limit and was OOMKilled; it has no complete final metrics.",
+    "The final successful PostgreSQL pressure rerun increased only the database memory request/limit from 128/256 MiB to 256/512 MiB; its improved rates are not a controlled software-only comparison."
+  ],
+  "method": {
+    "camera_client_processes": 1,
+    "client_topology": "host client to Minikube PostgreSQL through kubectl port-forward",
+    "comparison_order": [
+      "sqlite-normal",
+      "postgres-normal",
+      "postgres-pressure",
+      "sqlite-pressure",
+      "sqlite-retention",
+      "postgres-retention"
+    ],
+    "crop_load": "One real PostgreSQL AttributeSpool job/second/camera with deterministic synthetic model output",
+    "database_isolation": "Separate benchmark database in the existing Minikube PostgreSQL server; no live camera rows were modified",
+    "database_server_version_number": 170012,
+    "existing_workloads_changed_during_comparison": false,
+    "image_height": 480,
+    "image_width": 640,
+    "initial_postgresql_pod_resources": {
+      "cpu_limit_millicores": 500,
+      "cpu_request_millicores": 100,
+      "memory_limit_bytes": 268435456,
+      "memory_request_bytes": 134217728,
+      "pvc_requested_bytes": 1073741824
+    },
+    "logical_cpu_count": 12,
+    "minikube_resources": {
+      "cpu_count": 8,
+      "memory_bytes": 10737418240
+    },
+    "normal_and_pressure_measurement_seconds": 60,
+    "optimized_postgres_run_order": [
+      "postgres-normal-final",
+      "postgres-pressure-final-failed",
+      "postgres-pressure-final-512m"
+    ],
+    "pixels_sha256": "eabd27835202a2600466440939d3d06e3b9c116d2702aec925bba755f922f86d",
+    "platform": "Linux-7.2.6-76070206-generic-x86_64-with-glibc2.39",
+    "postgresql_memory_changed_for_pressure_recovery_rerun": true,
+    "python": "3.11.15",
+    "retention_measurement_seconds": 20,
+    "tracker": "Python ByteTrack, twenty synthetic detections, ten offered updates/second/camera",
+    "viewer_load": "Five direct archive reads/second/camera: 60% frame, 10% status, 20% scoped search, 10% exact crop",
+    "warmup_seconds_each_run": 5
+  },
+  "optimized_postgres_failed_attempts": [
+    {
+      "camera_count": 8,
+      "duration_requested_seconds": 60,
+      "error": "server closed the connection unexpectedly",
+      "error_type": "psycopg.OperationalError",
+      "failure_phase": "final database snapshot after measured window and writer drain",
+      "postgresql_pod_resources": {
+        "cpu_limit_millicores": 500,
+        "cpu_request_millicores": 100,
+        "memory_limit_bytes": 268435456,
+        "memory_request_bytes": 134217728,
+        "pvc_requested_bytes": 1073741824
+      },
+      "preview_fps_cap_per_camera": 5,
+      "raw_record": "runs/monitor-storage-benchmark/postgres-pressure-final-failed.json",
+      "result_available": false,
+      "scenario": "pressure",
+      "server_cause": "PostgreSQL container OOMKilled (exit 137)",
+      "server_finished_at_utc": "2026-11-24T11:55:40Z",
+      "server_restarted_at_utc": "2026-11-24T11:55:41Z",
+      "source_sha256": {
+        "/home/mikel/boxmot/tests/benchmarks/monitor_storage.py": "7b8e61c1e8e2196527487f55c5ebb790caacfdfd5cb84b0fb4e244df3ee3adbb",
+        "platform/boxmot_platform/attributes/evidence.py": "c58051535b639aa08db085a006dd23d3936bf0b94fa0b808040b1b9a6a3760b4",
+        "platform/boxmot_platform/attributes/spool.py": "10394a3bae5e054c9e69d1b79f6070e31b0e667a04c1ca11c3c57740d8b3979f",
+        "platform/boxmot_platform/engine/monitoring/archive.py": "5b9db1a8372144caf7df21fb2369b197b924243f155afb1d01b0e8fc25118c68",
+        "platform/boxmot_platform/engine/streaming/preview.py": "8d5218744d11797427194d406c0f0f929f12b6128653158350578df6dc43e266"
+      }
+    }
+  ],
+  "optimized_postgres_results": [
+    {
+      "archive_frames_per_second_per_camera_mean": 0.95,
+      "archive_frames_per_second_total": 1.9,
+      "archived_frames": 114,
+      "backend": "postgres",
+      "camera_count": 2,
+      "client_cpu_percent_one_core": 11.117115547320775,
+      "crop_archive_drops": 0,
+      "crop_archive_errors": 0,
+      "crop_completions": 122,
+      "database_counter_deltas": {
+        "deadlocks": 0,
+        "temp_bytes": 0,
+        "tup_deleted": 484,
+        "tup_inserted": 3818,
+        "tup_updated": 1113,
+        "xact_commit": 1227
+      },
+      "database_growth_bytes": 1122304,
+      "duration_seconds": 60.0,
+      "duration_with_drain_seconds": 60.08752874399943,
+      "exact_crop_byte_checks": 60,
+      "frame_drops": 0,
+      "frame_errors": 0,
+      "host_swap_in_delta_bytes": 2907254784,
+      "host_swap_out_delta_bytes": 3387355136,
+      "host_swap_used_bytes_after": 8711737344,
+      "latency_ms": {
+        "crop_completion": {
+          "p50": 53.98344199784333,
+          "p95": 110.17013340097034,
+          "p99": 164.41192649945114
+        },
+        "crop_job": {
+          "p50": 110.82801299926359,
+          "p95": 298.29940960553336,
+          "p99": 415.5185169300239
+        },
+        "frame_submit": {
+          "p50": 0.006564994691871107,
+          "p95": 0.3011668501130768,
+          "p99": 0.6249301068601197
+        },
+        "frame_write": {
+          "p50": 20.270710498152766,
+          "p95": 73.33131094856068,
+          "p99": 115.8428334325436
+        },
+        "read_all": {
+          "p50": 15.321701997891068,
+          "p95": 43.85642629786161,
+          "p99": 70.09222657696226
+        },
+        "read_crops": {
+          "p50": 10.416519500722643,
+          "p95": 22.735600045416497,
+          "p99": 34.950160999433095
+        },
+        "read_frame": {
+          "p50": 15.30497500061756,
+          "p95": 44.204571943555536,
+          "p99": 77.8187276665998
+        },
+        "read_search": {
+          "p50": 20.198214500851464,
+          "p95": 48.16324784915195,
+          "p99": 54.58815840742319
+        },
+        "read_status": {
+          "p50": 10.670812996977475,
+          "p95": 43.85256785535603,
+          "p99": 57.07892344013082
+        },
+        "sampled_frame_submit": {
+          "p50": 0.328534995787777,
+          "p95": 0.9322864061687136,
+          "p99": 2.0984788442729037
+        },
+        "tracker_update": {
+          "p50": 2.2979969944572076,
+          "p95": 4.876778055768223,
+          "p99": 9.371517106628744
+        }
+      },
+      "logical_crop_bytes_retained": 335266,
+      "logical_frame_bytes_retained": 6376189,
+      "minimum_host_available_bytes": 7618560,
+      "operation_errors": {},
+      "peak_client_rss_bytes": 303054848,
+      "peak_client_swap_bytes": 186748928,
+      "postgresql_pod_resources": {
+        "cpu_limit_millicores": 500,
+        "cpu_request_millicores": 100,
+        "memory_limit_bytes": 268435456,
+        "memory_request_bytes": 134217728,
+        "pvc_requested_bytes": 1073741824
+      },
+      "preview_fps_cap_per_camera": 1,
+      "raw_record": "runs/monitor-storage-benchmark/postgres-normal-final.json",
+      "retained_crops_per_camera": [
+        65,
+        65
+      ],
+      "retained_frames_per_camera": [
+        62,
+        62
+      ],
+      "retention_config": {
+        "crop_max_bytes": 1048576,
+        "crop_retention_seconds": 86400,
+        "enabled": true,
+        "fps": 1,
+        "max_bytes": 134217728,
+        "max_frames": 1800,
+        "retention_seconds": 3600,
+        "width": 640
+      },
+      "scenario": "normal",
+      "source_changed_during_run": false,
+      "sqlite_disk_bytes": null,
+      "tracker_updates": 1200,
+      "viewer_reads": 600,
+      "wal_bytes_delta_cluster_wide": 7850568
+    },
+    {
+      "archive_frames_per_second_per_camera_mean": 3.3270833333333334,
+      "archive_frames_per_second_total": 26.616666666666667,
+      "archived_frames": 1597,
+      "backend": "postgres",
+      "camera_count": 8,
+      "client_cpu_percent_one_core": 86.05540166789103,
+      "crop_archive_drops": 0,
+      "crop_archive_errors": 0,
+      "crop_completions": 503,
+      "database_counter_deltas": {
+        "deadlocks": 0,
+        "temp_bytes": 0,
+        "tup_deleted": 17586,
+        "tup_inserted": 43597,
+        "tup_updated": 4667,
+        "xact_commit": 5774
+      },
+      "database_growth_bytes": 78987264,
+      "duration_seconds": 60.0,
+      "duration_with_drain_seconds": 60.08919718899415,
+      "exact_crop_byte_checks": 201,
+      "frame_drops": 272,
+      "frame_errors": 0,
+      "host_swap_in_delta_bytes": 1096921088,
+      "host_swap_out_delta_bytes": 1305899008,
+      "host_swap_used_bytes_after": 8628178944,
+      "latency_ms": {
+        "crop_completion": {
+          "p50": 202.95245600573253,
+          "p95": 640.7423460041173,
+          "p99": 1020.0284040038241
+        },
+        "crop_job": {
+          "p50": 514.708253002027,
+          "p95": 1529.335093004192,
+          "p99": 2096.637926571565
+        },
+        "frame_submit": {
+          "p50": 0.006704998668283224,
+          "p95": 6.462600339727929,
+          "p99": 17.54753880173654
+        },
+        "frame_write": {
+          "p50": 129.20898500306066,
+          "p95": 386.9207602052474,
+          "p99": 511.2908399233116
+        },
+        "read_all": {
+          "p50": 57.262399001047015,
+          "p95": 204.35358999820883,
+          "p99": 293.74407079769304
+        },
+        "read_crops": {
+          "p50": 60.747702009393834,
+          "p95": 205.09854699776042,
+          "p99": 285.97018800792284
+        },
+        "read_frame": {
+          "p50": 50.51933501090389,
+          "p95": 151.94151919422436,
+          "p99": 234.12203855958037
+        },
+        "read_search": {
+          "p50": 93.5763089946704,
+          "p95": 289.5164697998552,
+          "p99": 370.3213457734091
+        },
+        "read_status": {
+          "p50": 50.19506099051796,
+          "p95": 196.55615625015344,
+          "p99": 245.25678590289314
+        },
+        "sampled_frame_submit": {
+          "p50": 0.8246899960795417,
+          "p95": 11.549378195195441,
+          "p99": 28.962192279868813
+        },
+        "tracker_update": {
+          "p50": 15.09772000281373,
+          "p95": 88.67905424995115,
+          "p99": 141.36386174504878
+        }
+      },
+      "logical_crop_bytes_retained": 1366599,
+      "logical_frame_bytes_retained": 49374125,
+      "minimum_host_available_bytes": 207785984,
+      "operation_errors": {},
+      "peak_client_rss_bytes": 245260288,
+      "peak_client_swap_bytes": 141008896,
+      "postgresql_pod_resources": {
+        "cpu_limit_millicores": 500,
+        "cpu_request_millicores": 100,
+        "memory_limit_bytes": 536870912,
+        "memory_request_bytes": 268435456,
+        "pvc_requested_bytes": 1073741824
+      },
+      "preview_fps_cap_per_camera": 5,
+      "raw_record": "runs/monitor-storage-benchmark/postgres-pressure-final-512m.json",
+      "retained_crops_per_camera": [
+        65,
+        66,
+        66,
+        65,
+        66,
+        66,
+        65,
+        66
+      ],
+      "retained_frames_per_camera": [
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120
+      ],
+      "retention_config": {
+        "crop_max_bytes": 1048576,
+        "crop_retention_seconds": 86400,
+        "enabled": true,
+        "fps": 5,
+        "max_bytes": 8388608,
+        "max_frames": 120,
+        "retention_seconds": 3600,
+        "width": 640
+      },
+      "scenario": "pressure",
+      "source_changed_during_run": false,
+      "sqlite_disk_bytes": null,
+      "tracker_updates": 4682,
+      "viewer_reads": 2061,
+      "wal_bytes_delta_cluster_wide": 92648216
+    }
+  ],
+  "postgresql_server_resource_evidence_after_pressure_recovery": {
+    "cpu_stat": {
+      "nr_periods": 916,
+      "nr_throttled": 162,
+      "throttled_usec": 14176621
+    },
+    "memory_current_bytes": 136151040,
+    "memory_events": {
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0
+    },
+    "memory_peak_bytes": 269524992,
+    "raw_record": "runs/postgres-consolidation-20261124/postgres-resources.json",
+    "restart_count": 0,
+    "scope": "Pod lifetime after memory resize, including setup; not the exact benchmark window"
+  },
+  "report_format_version": 1,
+  "results": [
+    {
+      "archive_frames_per_second_per_camera_mean": 0.95,
+      "archive_frames_per_second_total": 1.9,
+      "archived_frames": 114,
+      "backend": "sqlite",
+      "camera_count": 2,
+      "client_cpu_percent_one_core": 9.56882563808911,
+      "crop_archive_drops": 0,
+      "crop_archive_errors": 0,
+      "crop_completions": 122,
+      "database_counter_deltas": {
+        "deadlocks": 0,
+        "temp_bytes": 0,
+        "tup_deleted": 480,
+        "tup_inserted": 631,
+        "tup_updated": 1129,
+        "xact_commit": 533
+      },
+      "database_growth_bytes": 221184,
+      "duration_seconds": 60.0,
+      "duration_with_drain_seconds": 60.718004693000694,
+      "exact_crop_byte_checks": 60,
+      "frame_drops": 0,
+      "frame_errors": 0,
+      "host_swap_in_delta_bytes": 811831296,
+      "host_swap_out_delta_bytes": 1050808320,
+      "host_swap_used_bytes_after": 8144363520,
+      "latency_ms": {
+        "crop_completion": {
+          "p50": 27.763447498728056,
+          "p95": 39.38204375153872,
+          "p99": 61.6102310620771
+        },
+        "crop_job": {
+          "p50": 80.5298205013969,
+          "p95": 104.30637774115894,
+          "p99": 169.0888656285826
+        },
+        "frame_submit": {
+          "p50": 0.005727008101530373,
+          "p95": 0.30250494746724144,
+          "p99": 0.4283882868185173
+        },
+        "frame_write": {
+          "p50": 20.126274503127206,
+          "p95": 39.555002653651165,
+          "p99": 61.15428426099252
+        },
+        "read_all": {
+          "p50": 2.312732998689171,
+          "p95": 19.554372650600268,
+          "p99": 33.823370540922035
+        },
+        "read_crops": {
+          "p50": 0.36974099930375814,
+          "p95": 18.144512956496325,
+          "p99": 21.303983109100937
+        },
+        "read_frame": {
+          "p50": 2.500397495168727,
+          "p95": 19.251177892874693,
+          "p99": 34.09258183994099
+        },
+        "read_search": {
+          "p50": 4.780584502441343,
+          "p95": 19.676777747372398,
+          "p99": 23.425163827050717
+        },
+        "read_status": {
+          "p50": 1.513396498921793,
+          "p95": 22.13145354689912,
+          "p99": 51.63920437291381
+        },
+        "sampled_frame_submit": {
+          "p50": 0.3118419990641996,
+          "p95": 0.5230431910604237,
+          "p99": 0.9110637952107921
+        },
+        "tracker_update": {
+          "p50": 2.1530054946197197,
+          "p95": 3.293385246070101,
+          "p99": 4.042370909301097
+        }
+      },
+      "logical_crop_bytes_retained": 337992,
+      "logical_frame_bytes_retained": 6376573,
+      "minimum_host_available_bytes": 215760896,
+      "operation_errors": {},
+      "peak_client_rss_bytes": 294494208,
+      "peak_client_swap_bytes": 177000448,
+      "postgresql_pod_resources": {
+        "cpu_limit_millicores": 500,
+        "cpu_request_millicores": 100,
+        "memory_limit_bytes": 268435456,
+        "memory_request_bytes": 134217728,
+        "pvc_requested_bytes": 1073741824
+      },
+      "preview_fps_cap_per_camera": 1,
+      "raw_record": "runs/monitor-storage-benchmark/sqlite-normal.json",
+      "retained_crops_per_camera": [
+        65,
+        66
+      ],
+      "retained_frames_per_camera": [
+        62,
+        62
+      ],
+      "retention_config": {
+        "crop_max_bytes": 1048576,
+        "crop_retention_seconds": 86400,
+        "enabled": true,
+        "fps": 1,
+        "max_bytes": 134217728,
+        "max_frames": 1800,
+        "retention_seconds": 3600,
+        "width": 640
+      },
+      "scenario": "normal",
+      "source_changed_during_run": false,
+      "sqlite_disk_bytes": 7319552,
+      "tracker_updates": 1200,
+      "viewer_reads": 600,
+      "wal_bytes_delta_cluster_wide": 1369720
+    },
+    {
+      "archive_frames_per_second_per_camera_mean": 0.95,
+      "archive_frames_per_second_total": 1.9,
+      "archived_frames": 114,
+      "backend": "postgres",
+      "camera_count": 2,
+      "client_cpu_percent_one_core": 10.93830813158314,
+      "crop_archive_drops": null,
+      "crop_archive_errors": null,
+      "crop_completions": 122,
+      "database_counter_deltas": {
+        "deadlocks": 0,
+        "temp_bytes": 0,
+        "tup_deleted": 490,
+        "tup_inserted": 3854,
+        "tup_updated": 1158,
+        "xact_commit": 1263
+      },
+      "database_growth_bytes": 6504448,
+      "duration_seconds": 60.0,
+      "duration_with_drain_seconds": 60.06413351101219,
+      "exact_crop_byte_checks": 60,
+      "frame_drops": 0,
+      "frame_errors": 0,
+      "host_swap_in_delta_bytes": 1539784704,
+      "host_swap_out_delta_bytes": 1484632064,
+      "host_swap_used_bytes_after": 8111788032,
+      "latency_ms": {
+        "crop_completion": {
+          "p50": 29.1047200007597,
+          "p95": 65.05013250498449,
+          "p99": 99.14926175246337
+        },
+        "crop_job": {
+          "p50": 91.99612649535993,
+          "p95": 175.53167664882488,
+          "p99": 252.14174472144805
+        },
+        "frame_submit": {
+          "p50": 0.007194001227617264,
+          "p95": 0.371919953613542,
+          "p99": 0.8217103280185252
+        },
+        "frame_write": {
+          "p50": 31.566389996442012,
+          "p95": 61.97943684965139,
+          "p99": 73.01112886416378
+        },
+        "read_all": {
+          "p50": 10.187402498559095,
+          "p95": 28.365655547531766,
+          "p99": 38.68861397058935
+        },
+        "read_crops": {
+          "p50": 6.041817992809229,
+          "p95": 12.63055120289209,
+          "p99": 16.35223391174804
+        },
+        "read_frame": {
+          "p50": 10.057707004307304,
+          "p95": 27.15006730213645,
+          "p99": 36.36926417602818
+        },
+        "read_search": {
+          "p50": 17.948545500985347,
+          "p95": 33.147599352378165,
+          "p99": 40.389926253119484
+        },
+        "read_status": {
+          "p50": 7.573408496682532,
+          "p95": 20.34029295173241,
+          "p99": 23.818687747552747
+        },
+        "sampled_frame_submit": {
+          "p50": 0.38430299900937825,
+          "p95": 1.5169756516115736,
+          "p99": 2.3727385244274073
+        },
+        "tracker_update": {
+          "p50": 2.3585135058965534,
+          "p95": 4.357725248701172,
+          "p99": 7.2603169482317735
+        }
+      },
+      "logical_crop_bytes_retained": 337883,
+      "logical_frame_bytes_retained": 6273385,
+      "minimum_host_available_bytes": 192643072,
+      "operation_errors": {},
+      "peak_client_rss_bytes": 311193600,
+      "peak_client_swap_bytes": 186548224,
+      "postgresql_pod_resources": {
+        "cpu_limit_millicores": 500,
+        "cpu_request_millicores": 100,
+        "memory_limit_bytes": 268435456,
+        "memory_request_bytes": 134217728,
+        "pvc_requested_bytes": 1073741824
+      },
+      "preview_fps_cap_per_camera": 1,
+      "raw_record": "runs/monitor-storage-benchmark/postgres-normal.json",
+      "retained_crops_per_camera": [
+        65,
+        66
+      ],
+      "retained_frames_per_camera": [
+        61,
+        61
+      ],
+      "retention_config": {
+        "crop_max_bytes": 1048576,
+        "crop_retention_seconds": 86400,
+        "enabled": true,
+        "fps": 1,
+        "max_bytes": 134217728,
+        "max_frames": 1800,
+        "retention_seconds": 3600,
+        "width": 640
+      },
+      "scenario": "normal",
+      "source_changed_during_run": false,
+      "sqlite_disk_bytes": null,
+      "tracker_updates": 1200,
+      "viewer_reads": 600,
+      "wal_bytes_delta_cluster_wide": 7603824
+    },
+    {
+      "archive_frames_per_second_per_camera_mean": 2.370833333333333,
+      "archive_frames_per_second_total": 18.966666666666665,
+      "archived_frames": 1138,
+      "backend": "sqlite",
+      "camera_count": 8,
+      "client_cpu_percent_one_core": 74.52854878553386,
+      "crop_archive_drops": 0,
+      "crop_archive_errors": 0,
+      "crop_completions": 488,
+      "database_counter_deltas": {
+        "deadlocks": 0,
+        "temp_bytes": 0,
+        "tup_deleted": 1902,
+        "tup_inserted": 2404,
+        "tup_updated": 4464,
+        "xact_commit": 2035
+      },
+      "database_growth_bytes": 1064960,
+      "duration_seconds": 60.0,
+      "duration_with_drain_seconds": 62.92890545200498,
+      "exact_crop_byte_checks": 128,
+      "frame_drops": 598,
+      "frame_errors": 0,
+      "host_swap_in_delta_bytes": 7352512512,
+      "host_swap_out_delta_bytes": 8095916032,
+      "host_swap_used_bytes_after": 8416387072,
+      "latency_ms": {
+        "crop_completion": {
+          "p50": 158.18132600543322,
+          "p95": 571.8525107986351,
+          "p99": 1370.8712259087768
+        },
+        "crop_job": {
+          "p50": 575.3621924959589,
+          "p95": 1912.5666021449429,
+          "p99": 3486.457922500849
+        },
+        "frame_submit": {
+          "p50": 0.006216010660864413,
+          "p95": 8.54791944075259,
+          "p99": 34.52591477223899
+        },
+        "frame_write": {
+          "p50": 118.11025299539324,
+          "p95": 659.6978699963074,
+          "p99": 1574.2013574054033
+        },
+        "read_all": {
+          "p50": 87.83819600648712,
+          "p95": 616.1024936052853,
+          "p99": 1274.9284750697584
+        },
+        "read_crops": {
+          "p50": 54.62214250292163,
+          "p95": 535.5038959001831,
+          "p99": 708.0624312865269
+        },
+        "read_frame": {
+          "p50": 69.63958000415005,
+          "p95": 374.93444610299764,
+          "p99": 744.4232683209699
+        },
+        "read_search": {
+          "p50": 262.7580999978818,
+          "p95": 1110.8813008002426,
+          "p99": 4233.025718171119
+        },
+        "read_status": {
+          "p50": 60.628971506957896,
+          "p95": 374.7402591005084,
+          "p99": 859.627878797326
+        },
+        "sampled_frame_submit": {
+          "p50": 0.6755069916835055,
+          "p95": 22.71155439375431,
+          "p99": 68.56720844225495
+        },
+        "tracker_update": {
+          "p50": 23.323658999288455,
+          "p95": 129.72548829784492,
+          "p99": 238.50083141354915
+        }
+      },
+      "logical_crop_bytes_retained": 1359849,
+      "logical_frame_bytes_retained": 49374030,
+      "minimum_host_available_bytes": 905216,
+      "operation_errors": {},
+      "peak_client_rss_bytes": 175325184,
+      "peak_client_swap_bytes": 194891776,
+      "postgresql_pod_resources": {
+        "cpu_limit_millicores": 500,
+        "cpu_request_millicores": 100,
+        "memory_limit_bytes": 268435456,
+        "memory_request_bytes": 134217728,
+        "pvc_requested_bytes": 1073741824
+      },
+      "preview_fps_cap_per_camera": 5,
+      "raw_record": "runs/monitor-storage-benchmark/sqlite-pressure.json",
+      "retained_crops_per_camera": [
+        65,
+        65,
+        66,
+        65,
+        66,
+        66,
+        65,
+        66
+      ],
+      "retained_frames_per_camera": [
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120
+      ],
+      "retention_config": {
+        "crop_max_bytes": 1048576,
+        "crop_retention_seconds": 86400,
+        "enabled": true,
+        "fps": 5,
+        "max_bytes": 8388608,
+        "max_frames": 120,
+        "retention_seconds": 3600,
+        "width": 640
+      },
+      "scenario": "pressure",
+      "source_changed_during_run": false,
+      "sqlite_disk_bytes": 54476800,
+      "tracker_updates": 4264,
+      "viewer_reads": 1681,
+      "wal_bytes_delta_cluster_wide": 5114400
+    },
+    {
+      "archive_frames_per_second_per_camera_mean": 2.6125,
+      "archive_frames_per_second_total": 20.9,
+      "archived_frames": 1254,
+      "backend": "postgres",
+      "camera_count": 8,
+      "client_cpu_percent_one_core": 82.62761885870421,
+      "crop_archive_drops": null,
+      "crop_archive_errors": null,
+      "crop_completions": 447,
+      "database_counter_deltas": {
+        "deadlocks": 0,
+        "temp_bytes": 0,
+        "tup_deleted": 8986,
+        "tup_inserted": 34781,
+        "tup_updated": 4153,
+        "xact_commit": 4950
+      },
+      "database_growth_bytes": 66895872,
+      "duration_seconds": 60.0,
+      "duration_with_drain_seconds": 60.34301930600486,
+      "exact_crop_byte_checks": 175,
+      "frame_drops": 544,
+      "frame_errors": 0,
+      "host_swap_in_delta_bytes": 4061560832,
+      "host_swap_out_delta_bytes": 4965146624,
+      "host_swap_used_bytes_after": 8671825920,
+      "latency_ms": {
+        "crop_completion": {
+          "p50": 390.30178300163243,
+          "p95": 1106.0671039995202,
+          "p99": 1733.0779080877242
+        },
+        "crop_job": {
+          "p50": 923.426348992507,
+          "p95": 2021.6326730005676,
+          "p99": 3891.194353002364
+        },
+        "frame_submit": {
+          "p50": 0.0071929971454665065,
+          "p95": 12.25161750844561,
+          "p99": 51.510193543799566
+        },
+        "frame_write": {
+          "p50": 234.61561700241873,
+          "p95": 662.6296785034356,
+          "p99": 1008.1970474551771
+        },
+        "read_all": {
+          "p50": 106.99154701433145,
+          "p95": 413.6801629938418,
+          "p99": 603.6932547984184
+        },
+        "read_crops": {
+          "p50": 98.67586099426262,
+          "p95": 205.82461980520725,
+          "p99": 318.96632198535343
+        },
+        "read_frame": {
+          "p50": 100.75581199635053,
+          "p95": 277.85400075226767,
+          "p99": 425.0965170405106
+        },
+        "read_search": {
+          "p50": 172.29759698966518,
+          "p95": 603.1433152049432,
+          "p99": 698.5886144332466
+        },
+        "read_status": {
+          "p50": 100.33990599913523,
+          "p95": 296.45337799302047,
+          "p99": 551.0812453561812
+        },
+        "sampled_frame_submit": {
+          "p50": 1.1161379952682182,
+          "p95": 26.754067992442288,
+          "p99": 110.83867120323707
+        },
+        "tracker_update": {
+          "p50": 28.355325004667975,
+          "p95": 139.87199020630206,
+          "p99": 235.0582449289504
+        }
+      },
+      "logical_crop_bytes_retained": 1216250,
+      "logical_frame_bytes_retained": 49374038,
+      "minimum_host_available_bytes": 9371648,
+      "operation_errors": {},
+      "peak_client_rss_bytes": 176787456,
+      "peak_client_swap_bytes": 214900736,
+      "postgresql_pod_resources": {
+        "cpu_limit_millicores": 500,
+        "cpu_request_millicores": 100,
+        "memory_limit_bytes": 268435456,
+        "memory_request_bytes": 134217728,
+        "pvc_requested_bytes": 1073741824
+      },
+      "preview_fps_cap_per_camera": 5,
+      "raw_record": "runs/monitor-storage-benchmark/postgres-pressure.json",
+      "retained_crops_per_camera": [
+        59,
+        58,
+        60,
+        58,
+        58,
+        59,
+        59,
+        57
+      ],
+      "retained_frames_per_camera": [
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120
+      ],
+      "retention_config": {
+        "crop_max_bytes": 1048576,
+        "crop_retention_seconds": 86400,
+        "enabled": true,
+        "fps": 5,
+        "max_bytes": 8388608,
+        "max_frames": 120,
+        "retention_seconds": 3600,
+        "width": 640
+      },
+      "scenario": "pressure",
+      "source_changed_during_run": false,
+      "sqlite_disk_bytes": null,
+      "tracker_updates": 4298,
+      "viewer_reads": 1789,
+      "wal_bytes_delta_cluster_wide": 72244992
+    },
+    {
+      "archive_frames_per_second_per_camera_mean": 3.875,
+      "archive_frames_per_second_total": 7.75,
+      "archived_frames": 155,
+      "backend": "sqlite",
+      "camera_count": 2,
+      "client_cpu_percent_one_core": 10.09857656759234,
+      "crop_archive_drops": 0,
+      "crop_archive_errors": 0,
+      "crop_completions": 42,
+      "database_counter_deltas": {
+        "deadlocks": 0,
+        "temp_bytes": 0,
+        "tup_deleted": 172,
+        "tup_inserted": 207,
+        "tup_updated": 383,
+        "xact_commit": 177
+      },
+      "database_growth_bytes": 106496,
+      "duration_seconds": 20.0,
+      "duration_with_drain_seconds": 20.695986072998494,
+      "exact_crop_byte_checks": 20,
+      "frame_drops": 2,
+      "frame_errors": 0,
+      "host_swap_in_delta_bytes": 521879552,
+      "host_swap_out_delta_bytes": 838979584,
+      "host_swap_used_bytes_after": 8514920448,
+      "latency_ms": {
+        "crop_completion": {
+          "p50": 20.537888995022513,
+          "p95": 53.65632129833101,
+          "p99": 75.31179826008156
+        },
+        "crop_job": {
+          "p50": 87.00585950282402,
+          "p95": 138.53742228675347,
+          "p99": 335.77858050353825
+        },
+        "frame_submit": {
+          "p50": 0.006216010660864413,
+          "p95": 0.464715244743274,
+          "p99": 2.329194716439814
+        },
+        "frame_write": {
+          "p50": 24.985818003187887,
+          "p95": 41.0441608983092,
+          "p99": 65.30252952215965
+        },
+        "read_all": {
+          "p50": 0.8105809974949807,
+          "p95": 35.34326600201893,
+          "p99": 63.88256528298098
+        },
+        "read_crops": {
+          "p50": 0.23093049821909517,
+          "p95": 35.32207990283496,
+          "p99": 36.18393357653986
+        },
+        "read_frame": {
+          "p50": 0.8497629896737635,
+          "p95": 36.031891207676374,
+          "p99": 337.9776147898531
+        },
+        "read_search": {
+          "p50": 0.7902575089246966,
+          "p95": 29.200453049270436,
+          "p99": 36.57766529446234
+        },
+        "read_status": {
+          "p50": 0.16409250383730978,
+          "p95": 21.246899454126837,
+          "p99": 26.389993484917788
+        },
+        "sampled_frame_submit": {
+          "p50": 0.3054870030609891,
+          "p95": 0.9668031998444303,
+          "p99": 3.1712762388633533
+        },
+        "tracker_update": {
+          "p50": 2.190545499615837,
+          "p95": 4.429191396047827,
+          "p99": 6.915041358734011
+        }
+      },
+      "logical_crop_bytes_retained": 10322,
+      "logical_frame_bytes_retained": 514311,
+      "minimum_host_available_bytes": 254537728,
+      "operation_errors": {},
+      "peak_client_rss_bytes": 309202944,
+      "peak_client_swap_bytes": 175845376,
+      "postgresql_pod_resources": {
+        "cpu_limit_millicores": 500,
+        "cpu_request_millicores": 100,
+        "memory_limit_bytes": 268435456,
+        "memory_request_bytes": 134217728,
+        "pvc_requested_bytes": 1073741824
+      },
+      "preview_fps_cap_per_camera": 5,
+      "raw_record": "runs/monitor-storage-benchmark/sqlite-retention.json",
+      "retained_crops_per_camera": [
+        2,
+        2
+      ],
+      "retained_frames_per_camera": [
+        5,
+        5
+      ],
+      "retention_config": {
+        "crop_max_bytes": 24576,
+        "crop_retention_seconds": 2,
+        "enabled": true,
+        "fps": 5,
+        "max_bytes": 262144,
+        "max_frames": 8,
+        "retention_seconds": 3,
+        "width": 640
+      },
+      "scenario": "retention",
+      "source_changed_during_run": false,
+      "sqlite_disk_bytes": 745472,
+      "tracker_updates": 400,
+      "viewer_reads": 197,
+      "wal_bytes_delta_cluster_wide": 374960
+    },
+    {
+      "archive_frames_per_second_per_camera_mean": 3.825,
+      "archive_frames_per_second_total": 7.65,
+      "archived_frames": 153,
+      "backend": "postgres",
+      "camera_count": 2,
+      "client_cpu_percent_one_core": 14.19486416488029,
+      "crop_archive_drops": null,
+      "crop_archive_errors": null,
+      "crop_completions": 42,
+      "database_counter_deltas": {
+        "deadlocks": 0,
+        "temp_bytes": 0,
+        "tup_deleted": 4243,
+        "tup_inserted": 4282,
+        "tup_updated": 413,
+        "xact_commit": 555
+      },
+      "database_growth_bytes": 131072,
+      "duration_seconds": 20.0,
+      "duration_with_drain_seconds": 20.21858023200184,
+      "exact_crop_byte_checks": 20,
+      "frame_drops": 0,
+      "frame_errors": 0,
+      "host_swap_in_delta_bytes": 1008484352,
+      "host_swap_out_delta_bytes": 827760640,
+      "host_swap_used_bytes_after": 8255410176,
+      "latency_ms": {
+        "crop_completion": {
+          "p50": 55.341895000310615,
+          "p95": 92.19747954339255,
+          "p99": 325.07092293017166
+        },
+        "crop_job": {
+          "p50": 136.7173019971233,
+          "p95": 277.76518360915225,
+          "p99": 750.6480169176939
+        },
+        "frame_submit": {
+          "p50": 0.007124006515368819,
+          "p95": 1.5690251500927799,
+          "p99": 3.2416025538986992
+        },
+        "frame_write": {
+          "p50": 42.93991999293212,
+          "p95": 130.7874881982572,
+          "p99": 227.95568220550192
+        },
+        "read_all": {
+          "p50": 16.149673494510353,
+          "p95": 67.38987595526847,
+          "p99": 101.37651301702127
+        },
+        "read_crops": {
+          "p50": 13.59235599375097,
+          "p95": 87.40791269374314,
+          "p99": 98.50913693342589
+        },
+        "read_frame": {
+          "p50": 17.806595002184622,
+          "p95": 61.48289320917683,
+          "p99": 93.40406536008233
+        },
+        "read_search": {
+          "p50": 14.179268997395411,
+          "p95": 67.54499334783758,
+          "p99": 95.39795306380253
+        },
+        "read_status": {
+          "p50": 15.559826504613739,
+          "p95": 32.93576510914137,
+          "p99": 46.43634582229422
+        },
+        "sampled_frame_submit": {
+          "p50": 0.38475700421258807,
+          "p95": 2.3542895913124084,
+          "p99": 7.067457633675003
+        },
+        "tracker_update": {
+          "p50": 2.6774110010592267,
+          "p95": 11.852583806466969,
+          "p99": 26.789084287011
+        }
+      },
+      "logical_crop_bytes_retained": 15470,
+      "logical_frame_bytes_retained": 514308,
+      "minimum_host_available_bytes": 14102528,
+      "operation_errors": {},
+      "peak_client_rss_bytes": 315088896,
+      "peak_client_swap_bytes": 177233920,
+      "postgresql_pod_resources": {
+        "cpu_limit_millicores": 500,
+        "cpu_request_millicores": 100,
+        "memory_limit_bytes": 268435456,
+        "memory_request_bytes": 134217728,
+        "pvc_requested_bytes": 1073741824
+      },
+      "preview_fps_cap_per_camera": 5,
+      "raw_record": "runs/monitor-storage-benchmark/postgres-retention.json",
+      "retained_crops_per_camera": [
+        3,
+        3
+      ],
+      "retained_frames_per_camera": [
+        5,
+        5
+      ],
+      "retention_config": {
+        "crop_max_bytes": 24576,
+        "crop_retention_seconds": 2,
+        "enabled": true,
+        "fps": 5,
+        "max_bytes": 262144,
+        "max_frames": 8,
+        "retention_seconds": 3,
+        "width": 640
+      },
+      "scenario": "retention",
+      "source_changed_during_run": false,
+      "sqlite_disk_bytes": null,
+      "tracker_updates": 400,
+      "viewer_reads": 200,
+      "wal_bytes_delta_cluster_wide": 9331424
+    }
+  ],
+  "source_versions": {
+    "initial_comparison": {
+      "/home/mikel/boxmot/tests/benchmarks/monitor_storage.py": "7b8e61c1e8e2196527487f55c5ebb790caacfdfd5cb84b0fb4e244df3ee3adbb",
+      "platform/boxmot_platform/attributes/evidence.py": "c58051535b639aa08db085a006dd23d3936bf0b94fa0b808040b1b9a6a3760b4",
+      "platform/boxmot_platform/attributes/spool.py": "10394a3bae5e054c9e69d1b79f6070e31b0e667a04c1ca11c3c57740d8b3979f",
+      "platform/boxmot_platform/engine/monitoring/archive.py": "0ad63767cfc193964fe551bd0745a4fdf94e6fdc23d4386e7b82f3358f194054",
+      "platform/boxmot_platform/engine/streaming/preview.py": "8d5218744d11797427194d406c0f0f929f12b6128653158350578df6dc43e266"
+    },
+    "optimized_postgres": {
+      "/home/mikel/boxmot/tests/benchmarks/monitor_storage.py": "7b8e61c1e8e2196527487f55c5ebb790caacfdfd5cb84b0fb4e244df3ee3adbb",
+      "platform/boxmot_platform/attributes/evidence.py": "c58051535b639aa08db085a006dd23d3936bf0b94fa0b808040b1b9a6a3760b4",
+      "platform/boxmot_platform/attributes/spool.py": "10394a3bae5e054c9e69d1b79f6070e31b0e667a04c1ca11c3c57740d8b3979f",
+      "platform/boxmot_platform/engine/monitoring/archive.py": "5b9db1a8372144caf7df21fb2369b197b924243f155afb1d01b0e8fc25118c68",
+      "platform/boxmot_platform/engine/streaming/preview.py": "8d5218744d11797427194d406c0f0f929f12b6128653158350578df6dc43e266"
+    },
+    "optimized_postgres_database_ddl_source": {
+      "platform/boxmot_platform/attributes/database.py": "2ce56975f01b55166eae81284a84285a83b6f134a35c3694cbefd2a0725fa28a"
+    }
+  },
+  "sqlite_baseline_sha256": "14cf31bdce5308c7c34014ed7a941c65bc44405f99baa7fb5d530eb53519b3a9",
+  "validation": {
+    "high_load_result": "Neither backend sustained the nominal 8-camera by 5-FPS sampling cap on this shared host.",
+    "initial_six_runs": {
+      "all_operations_without_reported_errors": true,
+      "all_retained_counts_and_bytes_within_configured_limits": true,
+      "all_runs_drained": true,
+      "source_unchanged_during_each_run": true,
+      "total_exact_crop_byte_checks": 463
+    },
+    "optimized_postgres_normal": {
+      "drained": true,
+      "exact_crop_byte_checks": 60,
+      "operation_errors": {},
+      "source_changed_during_run": false
+    },
+    "optimized_postgres_pressure": {
+      "all_retained_counts_and_bytes_within_configured_limits": true,
+      "completed": true,
+      "drained": true,
+      "exact_crop_byte_checks": 201,
+      "final_metrics_available": true,
+      "memory_limit_bytes": 536870912,
+      "operation_errors": {},
+      "source_changed_during_run": false
+    },
+    "starting_preview_fps_per_camera": 1,
+    "total_exact_crop_byte_checks_successful_runs": 724
+  }
+}

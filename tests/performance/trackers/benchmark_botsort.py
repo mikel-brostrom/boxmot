@@ -57,7 +57,7 @@ def _instrument(tracker: BotSort, timings: dict[str, float]) -> None:
 def _measure(args: argparse.Namespace, sequence: str) -> dict[str, Any]:
     """Load one bounded frame prefix, then replay it with independent trackers."""
     started = time.perf_counter()
-    source = iter(CachedVisionDataset._stream_sequence(
+    source = iter(CachedVisionDataset.stream_sequence(
         args.build, sequence_id=sequence, split=args.split,
         load_images=True, load_embeddings=True,
     ))

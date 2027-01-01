@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-DOCKERFILE = Path(__file__).resolve().parents[2] / "docker" / "Dockerfile"
+DOCKERFILE = Path(__file__).resolve().parents[2] / "platform" / "docker" / "Dockerfile"
 OPENCV_RUNTIME_PACKAGES = frozenset(
     {
         "libopencv-calib3d406",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
 import time
 from dataclasses import replace
@@ -12,11 +13,8 @@ import torch
 
 from boxmot.attributes import AttributeConfig, AttributeEnricher
 from boxmot.attributes.errors import AttributeAnalysisError, TransientAttributeError
-from boxmot.attributes.spool import AttributeSpool
+from boxmot.attributes.local import LocalAttributeStorage
 from boxmot.structures import Boxes, Frame, Tracks
-
-psycopg = pytest.importorskip("psycopg")
-pytestmark = pytest.mark.usefixtures("attribute_database")
 
 
 def _frame(index: int, sequence: str = "video") -> Frame:
@@ -104,10 +102,11 @@ def test_partial_departed_track_and_eof_are_analyzed(tmp_path):
     finally:
         session.close()
     assert backend.closed
-    assert session._spool._db.closed
+    assert session._spool._closed
+    assert not session._spool.path.exists()
 
 
-def test_fifo_refresh_replacement_retains_latest_samples(attribute_database):
+def test_fifo_refresh_replacement_retains_latest_samples():
     backend = _Backend(blocked=True)
     session = AttributeEnricher(_config(batch_size=1, sample_every=1), backend=backend)
     try:
@@ -118,24 +117,22 @@ def test_fifo_refresh_replacement_retains_latest_samples(attribute_database):
             frame = _frame(index)
             session.update(frame, _tracks(frame, (1, 2)))
         assert session.pending_count == 3
-        row = attribute_database.execute(
-            "SELECT max(n) AS maximum FROM (SELECT count(*) n FROM boxmot_attributes.crops "
-            "WHERE run_id = %s GROUP BY job_id) AS batches", (session.run_id,),
-        ).fetchone()
-        assert row["maximum"] == 1
         backend.release.set()
         outcomes = list(session.finish())
         assert [call[0] for call in backend.calls] == [0, 1, 2]
+        assert all(len(samples) == len(images) == 1 for _, samples, images in backend.calls)
         assert [(event.track_id, event.samples[-1].frame_index) for event in outcomes] == [(0, 0), (1, 7), (2, 7)]
     finally:
         session.close()
 
 
 def test_overload_preserves_thousands_of_short_tracks_in_postgres(attribute_database, monkeypatch):
+    from boxmot_platform.attributes.spool import AttributeSpool
+
     # Avoid image encoding cost: this test exercises spool capacity, not crops.
     monkeypatch.setattr("boxmot.attributes.session.encode_track_crop", lambda *_args: b"small JPEG")
     backend = _Backend(blocked=True)
-    session = AttributeEnricher(_config(batch_size=1), backend=backend)
+    session = AttributeEnricher(_config(batch_size=1), backend=backend, storage_factory=AttributeSpool)
     try:
         first = _frame(0)
         session.update(first, _tracks(first, (0,)))
@@ -226,15 +223,15 @@ def test_transient_retry_yields_to_other_tracks_and_preserves_previous_values(
 ) -> None:
     """Respect provider cooldowns while retaining the queue's per-track fairness."""
     delays = []
-    original_retry = AttributeSpool.retry
+    original_retry = LocalAttributeStorage.retry
 
-    def record_retry(spool: AttributeSpool, job, delay: float) -> None:
+    def record_retry(spool: LocalAttributeStorage, job, delay: float) -> None:
         """Capture the deadline passed to the real spool without a wall-clock wait."""
         delays.append(delay)
         # Record the worker's requested delay without making the test sleep.
         original_retry(spool, job, delay=0)
 
-    monkeypatch.setattr(AttributeSpool, "retry", record_retry)
+    monkeypatch.setattr(LocalAttributeStorage, "retry", record_retry)
 
     class Backend(_Backend):
         async def extract(self, track_id, samples, images):
@@ -320,12 +317,12 @@ def test_spool_write_failure_propagates_instead_of_dropping_work(tmp_path, monke
     session = AttributeEnricher(_config(), backend=_Backend())
 
     def fail(*_args):
-        raise psycopg.OperationalError("database or disk is full")
+        raise sqlite3.OperationalError("database or disk is full")
 
     monkeypatch.setattr(session._spool, "append", fail)
     try:
         frame = _frame(0)
-        with pytest.raises(RuntimeError, match="PostgreSQL operation failed"):
+        with pytest.raises(RuntimeError, match="Attribute local storage operation failed"):
             session.update(frame, _tracks(frame, (1,)))
     finally:
         session.close()
@@ -337,7 +334,7 @@ def test_background_spool_failure_is_reported(tmp_path, monkeypatch):
     original = session._spool.complete
 
     def fail(*_args, **_kwargs):
-        raise psycopg.OperationalError("database or disk is full")
+        raise sqlite3.OperationalError("database or disk is full")
 
     try:
         frame = _frame(0)
@@ -347,12 +344,13 @@ def test_background_spool_failure_is_reported(tmp_path, monkeypatch):
         backend.release.set()
         with pytest.raises(RuntimeError, match="worker failed") as exc:
             list(session.finish())
-        assert isinstance(exc.value.__cause__, psycopg.OperationalError)
+        assert isinstance(exc.value.__cause__, sqlite3.OperationalError)
     finally:
         monkeypatch.setattr(session._spool, "complete", original)
         with pytest.raises(RuntimeError, match="worker failed"):
             session.close()
-    assert session._spool._db.closed
+    assert session._spool._closed
+    assert not session._spool.path.exists()
 
 
 def test_database_failure_during_cancellation_still_stops_request(tmp_path, monkeypatch):
@@ -363,17 +361,18 @@ def test_database_failure_during_cancellation_still_stops_request(tmp_path, monk
     assert backend.entered.wait(2)
 
     def fail(*_args, **_kwargs):
-        raise psycopg.OperationalError("database or disk is full")
+        raise sqlite3.OperationalError("database or disk is full")
 
     monkeypatch.setattr(session._spool, "cancel", fail)
     started = time.monotonic()
-    with pytest.raises(psycopg.OperationalError, match="disk is full"):
+    with pytest.raises(sqlite3.OperationalError, match="disk is full"):
         session.cancel()
-    with pytest.raises(psycopg.OperationalError, match="disk is full"):
+    with pytest.raises(sqlite3.OperationalError, match="disk is full"):
         session.close()
     assert backend.closed
     assert not session._thread.is_alive()
-    assert session._spool._db.closed
+    assert session._spool._closed
+    assert not session._spool.path.exists()
     assert time.monotonic() - started < 2
 
 

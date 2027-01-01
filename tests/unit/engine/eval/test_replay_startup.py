@@ -80,7 +80,7 @@ def test_worker_reports_loading_before_lazy_embedding_iteration(monkeypatch, tmp
     def _owned_tracker(_spec):
         yield _EmbeddingTracker()
 
-    def _stream_sequence(
+    def stream_sequence(
         _cls,
         _build,
         *,
@@ -101,8 +101,8 @@ def test_worker_reports_loading_before_lazy_embedding_iteration(monkeypatch, tmp
     monkeypatch.setattr(replay_module, "_owned_tracker", _owned_tracker)
     monkeypatch.setattr(
         replay_module.CachedVisionDataset,
-        "_stream_sequence",
-        classmethod(_stream_sequence),
+        "stream_sequence",
+        classmethod(stream_sequence),
     )
     monkeypatch.setattr(replay_module, "validate_build_compatibility", lambda *args, **kwargs: None)
     monkeypatch.setattr(replay_module, "_WORKER_PROGRESS_QUEUE", _ProgressQueue())
@@ -189,7 +189,7 @@ def test_parent_reads_only_sequence_ids_before_workers_report_progress(monkeypat
     monkeypatch.setattr(replay_module, "_run_spawned_sequence_tasks", _run_tasks)
     monkeypatch.setattr(
         replay_module.CachedVisionDataset,
-        "_stream_sequence",
+        "stream_sequence",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("parent eagerly opened the build")),
     )
 

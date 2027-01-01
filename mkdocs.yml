@@ -74,6 +74,7 @@ plugins:
         python:
           paths:
             - .
+            - platform
           options:
             allow_inspection: false
             docstring_style: google

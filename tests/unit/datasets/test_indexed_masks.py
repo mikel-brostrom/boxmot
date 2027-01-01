@@ -171,7 +171,7 @@ def test_stream_early_close_releases_mask_files_and_replays_independently(materi
         original_close(self)
 
     monkeypatch.setattr(IndexedMaskReader, "close", recording_close)
-    stream = CachedVisionDataset._stream_sequence(materialized_build["root"], sequence_id="seq-a", load_masks=True)
+    stream = CachedVisionDataset.stream_sequence(materialized_build["root"], sequence_id="seq-a", load_masks=True)
     iterator = iter(stream)
     first = next(iterator).detections.masks.values
     expected = first.clone()

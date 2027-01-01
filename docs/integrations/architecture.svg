@@ -539,7 +539,7 @@ z
     <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2463c5" x="282.24" y="196.318125" transform="rotate(-0 282.24 196.318125)">CAMERA POD  ×  N</text>
    </g>
    <g id="text_19">
-    <text style="font-weight: 700; font-size: 18px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #16243b" x="282.24" y="222.477187" transform="rotate(-0 282.24 222.477187)">One container: boxmot stream</text>
+    <text style="font-weight: 700; font-size: 18px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #16243b" x="282.24" y="222.477187" transform="rotate(-0 282.24 222.477187)">One container: boxmot-platform stream</text>
    </g>
    <g id="text_20">
     <text style="font-size: 11px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #53647b" x="725.04" y="199.878281" transform="rotate(-0 725.04 199.878281)">1 replica / camera</text>
@@ -687,7 +687,7 @@ z
     <text style="font-weight: 700; font-size: 13px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #a46913" x="1035.36" y="820.597969" transform="rotate(-0 1035.36 820.597969)">Schema migration  ×  0 or 1</text>
    </g>
    <g id="text_64">
-    <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #53647b" transform="translate(1035.36 844.998281)">Explicit Job: boxmot stream-db upgrade</text>
+    <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #53647b" transform="translate(1035.36 844.998281)">Explicit Job: boxmot-platform stream-db upgrade</text>
     <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #53647b" transform="translate(1035.36 861.495016)">Run after stopping clients and taking a backup</text>
     <text style="font-size: 11px; font-family: 'DejaVu Sans'; fill: #53647b" transform="translate(1035.36 877.99175)">Connects to PostgreSQL; no Helm lifecycle hook</text>
    </g>

@@ -104,7 +104,7 @@ For segmentation evaluation, install the COCO mask codec, retaining the extras
 used by your environment:
 
 ```bash
-uv sync --extra cpu --extra yolo --extra evolve --extra service --extra mots \
+uv sync --extra cpu --extra yolo --extra evolve --group platform --extra mots \
   --group dev --group test --group docs
 ```
 

@@ -1,0 +1,42 @@
+# Apply alongside existing camera/database values and immutable image reference.
+# Existing databases require the explicit schema v14 upgrade first.
+# Activate a validated floor calibration in the UI before expecting global IDs.
+# The worker remains idle when no calibration group is active.
+association:
+  enabled: true
+  config:
+    reorder_delay_s: 0.3
+    max_lag_s: 5
+    retention_days: 7
+    max_assignments: 100000
+    max_assignment_bytes: 67108864
+  publisher:
+    fps: 5
+    max_queue_age_s: 30
+    max_queue_rows: 10000
+    max_queue_bytes: 16777216
+    # Measure each source's delay and uncertainty; these are starting values.
+    time_offset_s: 0
+    timing_uncertainty_s: 0.25
+
+# For people crossing close together, publish appearance descriptors from the
+# same encoder/checkpoint in every participating camera. This adds ReID work
+# even when the local tracker itself only uses motion (for example ByteTrack).
+# cameraDefaults:
+#   config:
+#     tracking:
+#       reid: osnet-x0-25-msmt17
+#     association:
+#       include_embeddings: true
+#       embedding_model: osnet-x0-25-msmt17-v1
+# Use a distinct embedding_model identifier when the checkpoint or preprocessing
+# changes; descriptors from different versions must not be compared.
+
+# Per-camera timing overrides use the existing config map:
+# cameras:
+#   camera-02:
+#     sourceSecret: {name: camera-02, key: url}
+#     config:
+#       association:
+#         time_offset_s: -0.12  # subtract an estimated 120 ms decoder delay
+#         timing_uncertainty_s: 0.05

@@ -5,8 +5,8 @@ Start with a source checkout and the development dependencies:
 ```bash
 git clone https://github.com/mikel-brostrom/boxmot.git
 cd boxmot
-pip install "uv==0.12.4"
-uv sync --extra cpu --extra yolo --extra evolve --extra service \
+pip install "uv==0.13.7"
+uv sync --extra cpu --extra yolo --extra evolve --group platform \
   --group dev --group test --group docs
 uv run --no-sync python -m boxmot.engine.cli --help
 ```
@@ -15,6 +15,20 @@ Use your fork's URL when contributing through a fork. Replace `cpu` with
 `cu130` for CUDA 13.0, and repeat the selected extras on later syncs. Create a
 short branch such as `docs/update-examples`, keep changes focused, and include
 the exact [tests](testing.md) you ran in the pull request.
+
+This editable source installation includes the online platform. Published
+PyPI wheels and source distributions contain the library and local CLI only;
+`--group platform` installs the separate platform workspace package.
+
+## Contribution licensing
+
+Contributions use the license of the component they modify: Apache-2.0 for
+the tracker library and local CLI, and AGPL-3.0-or-later for the online
+platform. The repository's
+[LICENSE](https://github.com/mikel-brostrom/boxmot/blob/master/LICENSE)
+defines the exact path map and links to both license texts. Changes spanning
+components follow each component's license. Retain third-party notices and
+identify the source and license of code, dependencies, or model weights you add.
 
 ## Where code belongs
 

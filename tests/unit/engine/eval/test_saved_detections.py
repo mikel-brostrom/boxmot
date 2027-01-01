@@ -401,7 +401,7 @@ def _fail_saved_sequence_task(task):
 
 @pytest.mark.parametrize("cache_inputs", (False, True))
 @pytest.mark.parametrize("with_reid", (False, True))
-def test_saved_parallel_replay_matches_serial_and_reports_child_progress(
+def test_saved_parallel_replay_matches_serial_and_reports_completion(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache_inputs: bool, with_reid: bool
 ) -> None:
     dataset = _dataset(tmp_path, sequences=("0000", "0001"))
@@ -411,7 +411,15 @@ def test_saved_parallel_replay_matches_serial_and_reports_child_progress(
         monkeypatch.setattr(saved_detections, "_initialize_saved_worker", _initialize_stub_saved_worker)
     else:
         options.update(tracker="ocsort", reid=None)
-    serial = saved_detections.run_saved_detections(_args(tmp_path, dataset, **options))
+    emitted = []
+    replay_sequence = saved_detections._replay_saved_sequence
+
+    def record_emissions(task, sequence, tracking, visualizer, _progress_callback):
+        return replay_sequence(task, sequence, tracking, visualizer, emitted.append)
+
+    with monkeypatch.context() as serial_patch:
+        serial_patch.setattr(saved_detections, "_replay_saved_sequence", record_emissions)
+        serial = saved_detections.run_saved_detections(_args(tmp_path, dataset, **options))
     events = []
     run_parallel = saved_detections._run_saved_sequence_tasks
 
@@ -431,8 +439,21 @@ def test_saved_parallel_replay_matches_serial_and_reports_child_progress(
     assert os.getpid() not in manifest["sequence_processes"].values()
     for name in ("0000", "0001"):
         assert (parallel.exp_dir / f"{name}.txt").read_bytes() == (serial.exp_dir / f"{name}.txt").read_bytes()
-        assert any(event.sequence_id == name and event.status == "running" for event in events)
-        assert any(event.sequence_id == name and event.status == "completed" for event in events)
+        # Both paths use the same replay function; verify every emission without
+        # depending on the asynchronous, deliberately lossy worker queue.
+        assert [(event.status, event.completed, event.total) for event in emitted if event.sequence_id == name] == [
+            ("running", 0, 3),
+            ("running", 1, 3),
+            ("running", 2, 3),
+            ("running", 3, 3),
+            ("completed", 3, 3),
+        ]
+        # A Future may finish before any queued progress arrives. The parent
+        # guarantees completion, and delayed running events must not undo it.
+        sequence_events = [event for event in events if event.sequence_id == name]
+        assert sequence_events
+        final = sequence_events[-1]
+        assert (final.status, final.completed, final.total) == ("completed", 3, 3)
     if options["save"]:
         assert [path.name for path in parallel.args.video_paths] == ["0000.mp4", "0001.mp4"]
         assert all(path.is_file() for path in parallel.args.video_paths)

@@ -108,7 +108,7 @@ def _trained_dataset_keys(weights_path: Path) -> set[str]:
         return _dataset_keys(dataset)
 
     try:
-        checkpoint = torch.load(weights_path, map_location="cpu", weights_only=False)
+        checkpoint = torch.load(weights_path, map_location="cpu", weights_only=True)
     except Exception as exc:
         LOGGER.warning(f"Could not inspect {weights_path} for training dataset: {exc}")
         return set()

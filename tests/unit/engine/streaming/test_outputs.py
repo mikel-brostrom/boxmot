@@ -3,11 +3,11 @@
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
-
-from boxmot.engine.streaming.health import StreamHealth
-from boxmot.engine.streaming.outputs import AttributeEventWriter, RotatingJsonl, export_events, prune_outputs
+from boxmot_platform.engine.streaming.health import StreamHealth
+from boxmot_platform.engine.streaming.outputs import AttributeEventWriter, RotatingJsonl, export_events, prune_outputs
 
 
 class Journal:
@@ -122,3 +122,88 @@ def test_nonfinite_record_fails_before_persistence(tmp_path):
     with pytest.raises(ValueError):
         writer.write({"invalid": float("inf")})
     assert not list(tmp_path.iterdir())
+
+
+def segment(directory: Path, number: int, *, size: int = 10, age_days: float = 0, opened: bool = False) -> Path:
+    """Create a recognized segment with deterministic size and modification age."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"tracks-{number}-1234abcd.jsonl{'.open' if opened else ''}"
+    path.write_bytes(b"x" * size)
+    modified = time.time() - age_days * 86400
+    os.utime(path, (modified, modified))
+    return path
+
+
+def test_size_retention_removes_oldest_segments_across_sessions(tmp_path):
+    oldest = segment(tmp_path / "session-b", 1, age_days=3)
+    middle = segment(tmp_path / "session-a", 2, age_days=2)
+    newest = segment(tmp_path / "session-b", 3, age_days=1)
+
+    assert prune_outputs(tmp_path, max_bytes=20) == 1
+    assert not oldest.exists()
+    assert middle.exists() and newest.exists()
+
+
+def test_age_and_size_retention_both_apply(tmp_path):
+    expired = segment(tmp_path / "session", 1, age_days=8)
+    excess = segment(tmp_path / "session", 2, age_days=3)
+    retained = segment(tmp_path / "session", 3, age_days=1)
+
+    assert prune_outputs(tmp_path, max_bytes=10) == 2
+    assert not expired.exists() and not excess.exists()
+    assert retained.exists()
+    os.utime(retained, (time.time() - 8 * 86400,) * 2)
+    assert prune_outputs(tmp_path, max_bytes=100) == 1
+
+
+def test_size_budget_counts_protected_segments_without_deleting_them(tmp_path):
+    active = segment(tmp_path / "live", 1, age_days=9)
+    # A live worker can replay events into an older session, so every open
+    # segment remains protected while any camera session is alive.
+    opened = segment(tmp_path / "older", 2, age_days=10, opened=True)
+    eligible = segment(tmp_path / "live", 3, age_days=1)
+
+    assert prune_outputs(tmp_path, max_bytes=15, active=(active,), live_sessions=frozenset({"live"})) == 1
+    assert active.exists() and opened.exists()
+    assert not eligible.exists()
+    assert prune_outputs(tmp_path, max_bytes=15, active=(active,)) == 1
+    assert active.exists() and not opened.exists()
+
+
+def test_retention_ignores_unrelated_files_and_symlinks(tmp_path):
+    session = tmp_path / "session"
+    eligible = segment(session, 1, age_days=1)
+    unrelated = [session / "notes.jsonl", session / "tracks-2-1234abcd.jsonl.backup", session / "notes.txt"]
+    for path in unrelated:
+        path.write_bytes(b"x" * 100)
+        os.utime(path, (time.time() - 8 * 86400,) * 2)
+    target = tmp_path / "original.txt"
+    target.write_bytes(b"x" * 100)
+    linked_file = session / "attributes-3-1234abcd.jsonl"
+    linked_file.symlink_to(target)
+    linked_directory = tmp_path / "linked-session"
+    linked_directory.symlink_to(session, target_is_directory=True)
+
+    assert prune_outputs(tmp_path, max_bytes=10) == 0
+    assert prune_outputs(linked_directory, max_bytes=0) == 0
+    assert eligible.exists() and target.exists()
+    assert linked_file.is_symlink() and linked_directory.is_symlink()
+    assert all(path.exists() for path in unrelated)
+    assert prune_outputs(tmp_path, max_bytes=0) == 1
+    assert linked_file.is_symlink() and target.exists()
+
+
+def test_concurrent_cleanup_does_not_remove_extra_segments(tmp_path, monkeypatch):
+    raced = segment(tmp_path / "session", 1, age_days=2)
+    retained = segment(tmp_path / "session", 2, age_days=1)
+    original_unlink = Path.unlink
+
+    def concurrent_unlink(path: Path, *args, **kwargs) -> None:
+        """Simulate another cleaner removing the oldest segment first."""
+        original_unlink(path, *args, **kwargs)
+        if path == raced:
+            raise FileNotFoundError(path)
+
+    monkeypatch.setattr(Path, "unlink", concurrent_unlink)
+    assert prune_outputs(tmp_path, max_bytes=10) == 0
+    assert not raced.exists() and retained.exists()

@@ -1,3 +1,4 @@
+import pickle
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +9,51 @@ import torch
 from boxmot.reid.evaluation import comparison as comparison_module
 from boxmot.reid.evaluation import runner as evaluator_module
 from boxmot.reid.training.evaluator import compute_distance_matrix
+
+
+def _write_checkpoint_marker(path: str) -> None:
+    """Record execution if an unrestricted unpickler invokes the test payload."""
+    Path(path).write_text("checkpoint payload executed", encoding="utf-8")
+
+
+class _CheckpointMarker:
+    """A harmless pickle gadget that must never execute while loading weights."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = str(path)
+
+    def __reduce__(self) -> tuple:
+        return _write_checkpoint_marker, (self.path,)
+
+
+def test_eval_reid_rejects_pickle_payload_before_dataset_setup(tmp_path: Path) -> None:
+    marker = tmp_path / "executed.txt"
+    weights = tmp_path / "best.pt"
+    torch.save({"state_dict": {}, "meta": _CheckpointMarker(marker)}, weights)
+    validator = evaluator_module.ReIDValidator(
+        evaluator_module.ReIDEvaluationConfig(
+            weights=weights,
+            dataset="market1501",
+            data_dir=tmp_path,
+        )
+    )
+
+    with pytest.raises(pickle.UnpicklingError):
+        validator.setup()
+
+    assert not marker.exists()
+
+
+def test_compare_reid_does_not_execute_pickle_payload_when_inspecting_metadata(tmp_path: Path) -> None:
+    marker = tmp_path / "executed.txt"
+    weights = tmp_path / "best.pt"
+    torch.save(
+        {"state_dict": {}, "dataset": "market1501", "meta": _CheckpointMarker(marker)},
+        weights,
+    )
+
+    assert comparison_module._trained_dataset_keys(weights) == set()
+    assert not marker.exists()
 
 
 def test_reid_evaluator_exposes_domain_owned_lifecycle_methods():

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import tomllib
 
-CHART_METADATA = "deploy/helm/boxmot/Chart.yaml"
+CHART_METADATA = "platform/deploy/helm/boxmot/Chart.yaml"
 VERSION_FILES = frozenset({"pyproject.toml", "boxmot/__init__.py", "uv.lock", CHART_METADATA})
 BUMP_TYPES = ("major", "minor", "patch")
 _STABLE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")

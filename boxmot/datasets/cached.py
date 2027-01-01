@@ -121,7 +121,7 @@ class CachedVisionDataset(Sequence[DatasetSample]):
         return dataset
 
     @classmethod
-    def _stream_sequence(
+    def stream_sequence(
         cls,
         build: str | Path,
         *,
@@ -131,13 +131,16 @@ class CachedVisionDataset(Sequence[DatasetSample]):
         load_masks: bool = False,
         load_embeddings: bool = False,
     ) -> _SequenceDatasetStream:
-        """Open a replay-only sequence view with lazy optional payload joins.
+        """Open one published sequence with bounded optional payload joins.
 
         Samples and detection rows are loaded up front because they are small
         and define canonical frame/detection order. Large keyed masks and
         embeddings are streamed only as iteration advances. The ordinary
         constructor and :meth:`_for_sequence` retain their eager, random-access
-        behavior.
+        behavior. This method checks publication and schemas; applications must
+        verify artifact hashes with ``validate_published_build`` once before
+        opening streams from an externally supplied build, then keep the build
+        immutable. ``source_is_current()`` detects changes during replay.
         """
 
         dataset = cls._for_sequence(

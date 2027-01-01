@@ -6,10 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
+from boxmot_platform.attributes.spool import AttributeSpool
 
 from boxmot.attributes.config import AttributeConfig
 from boxmot.attributes.models import AttributeSample
-from boxmot.attributes.spool import AttributeSpool
 from boxmot.utils.config import ConfigurationError
 
 

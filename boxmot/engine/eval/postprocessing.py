@@ -248,7 +248,7 @@ def _process_sequence(
 
                 with closing(
                     iter(
-                        CachedVisionDataset._stream_sequence(
+                        CachedVisionDataset.stream_sequence(
                             task.build, sequence_id=sequence, split=task.split, load_embeddings=True
                         )
                     )

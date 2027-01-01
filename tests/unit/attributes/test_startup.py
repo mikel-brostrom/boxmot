@@ -1,4 +1,4 @@
-"""Check resource ownership when PostgreSQL attribute sessions cannot start."""
+"""Check resource ownership when local attribute sessions cannot start."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 
 from boxmot.attributes.config import AttributeConfig
+from boxmot.attributes.local import LocalAttributeStorage
 from boxmot.attributes.session import AttributeEnricher
-from boxmot.attributes.spool import AttributeSpool
 
 
 class _Backend:
@@ -34,24 +34,23 @@ def _config() -> AttributeConfig:
 
 
 @pytest.fixture
-def captured_spools(attribute_database: Any, monkeypatch: pytest.MonkeyPatch) -> list[AttributeSpool]:
+def captured_spools(monkeypatch: pytest.MonkeyPatch) -> list[LocalAttributeStorage]:
     """Keep initialized connections visible after a constructor raises."""
-    del attribute_database
-    spools: list[AttributeSpool] = []
-    initialize = AttributeSpool.__init__
+    spools: list[LocalAttributeStorage] = []
+    initialize = LocalAttributeStorage.__init__
 
-    def capture(self: AttributeSpool, config: AttributeConfig, run_id: str) -> None:
-        """Preserve the database fixture's run cleanup and record the connection."""
+    def capture(self: LocalAttributeStorage, config: AttributeConfig, run_id: str) -> None:
+        """Record each local storage object before the session worker starts."""
         initialize(self, config, run_id)
         spools.append(self)
 
-    monkeypatch.setattr(AttributeSpool, "__init__", capture)
+    monkeypatch.setattr(LocalAttributeStorage, "__init__", capture)
     return spools
 
 
 @pytest.mark.parametrize("inside_event_loop", [False, True])
 def test_thread_start_failure_closes_database_without_creating_backend(
-    captured_spools: list[AttributeSpool], monkeypatch: pytest.MonkeyPatch, inside_event_loop: bool,
+    captured_spools: list[LocalAttributeStorage], monkeypatch: pytest.MonkeyPatch, inside_event_loop: bool,
 ) -> None:
     """Thread exhaustion must not allocate an HTTP client, even in async callers."""
     created: list[_Backend] = []
@@ -79,13 +78,14 @@ def test_thread_start_failure_closes_database_without_creating_backend(
             AttributeEnricher(_config())
     assert created == []
     assert len(captured_spools) == 1
-    assert captured_spools[0]._db.closed
+    assert captured_spools[0]._closed
+    assert not captured_spools[0].path.exists()
 
 
 def test_backend_constructor_failure_closes_database(
-    captured_spools: list[AttributeSpool], monkeypatch: pytest.MonkeyPatch,
+    captured_spools: list[LocalAttributeStorage], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A backend factory failure must not strand a PostgreSQL connection."""
+    """A backend factory failure must not strand a local database connection."""
     def fail_backend(_config: AttributeConfig) -> _Backend:
         """Reject initialization before a backend can be returned."""
         raise ValueError("Backend initialization failed.")
@@ -94,43 +94,46 @@ def test_backend_constructor_failure_closes_database(
     with pytest.raises(RuntimeError, match="Attribute worker failed") as error:
         AttributeEnricher(_config())
     assert isinstance(error.value.__cause__, ValueError)
-    assert captured_spools[0]._db.closed
+    assert captured_spools[0]._closed
+    assert not captured_spools[0].path.exists()
 
 
 def test_initial_worker_query_failure_closes_backend_and_database(
-    captured_spools: list[AttributeSpool], monkeypatch: pytest.MonkeyPatch,
+    captured_spools: list[LocalAttributeStorage], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Readiness must include the first DB query and clean up a failed worker."""
     backend = _Backend()
 
-    def fail_claim(self: AttributeSpool) -> None:
-        """Trigger a real PostgreSQL error inside the normal transaction guard."""
+    def fail_claim(self: LocalAttributeStorage) -> None:
+        """Trigger a real SQLite error inside the normal transaction guard."""
         with self.transaction():
-            self._db.execute("SELECT 1 / 0")
+            self._db.execute("SELECT * FROM missing_fixture_table")
 
-    monkeypatch.setattr(AttributeSpool, "claim", fail_claim)
+    monkeypatch.setattr(LocalAttributeStorage, "claim", fail_claim)
     with pytest.raises(RuntimeError, match="Attribute worker failed") as error:
         AttributeEnricher(_config(), backend=backend)
-    assert "PostgreSQL operation failed" in str(error.value.__cause__)
+    assert "Attribute local storage operation failed" in str(error.value.__cause__)
     assert backend.closed
-    assert captured_spools[0]._db.closed
+    assert captured_spools[0]._closed
+    assert not captured_spools[0].path.exists()
 
 
 def test_close_stops_worker_before_database_inspection(
-    captured_spools: list[AttributeSpool], monkeypatch: pytest.MonkeyPatch,
+    captured_spools: list[LocalAttributeStorage], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A database failure during shutdown must not keep the worker running."""
     backend = _Backend()
     session = AttributeEnricher(_config(), backend=backend)
 
-    def unavailable(_spool: AttributeSpool) -> int:
+    def unavailable(_spool: LocalAttributeStorage) -> int:
         """Check that cancellation precedes the first shutdown query."""
         assert session._stop.is_set()
         raise RuntimeError("Database unavailable during shutdown.")
 
-    monkeypatch.setattr(AttributeSpool, "pending_count", property(unavailable))
+    monkeypatch.setattr(LocalAttributeStorage, "pending_count", property(unavailable))
     with pytest.raises(RuntimeError, match="Database unavailable during shutdown"):
         session.close()
     assert backend.closed
     assert not session._thread.is_alive()
-    assert captured_spools[0]._db.closed
+    assert captured_spools[0]._closed
+    assert not captured_spools[0].path.exists()

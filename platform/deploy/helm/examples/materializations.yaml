@@ -1,0 +1,7 @@
+# Use after camera-registry.yaml and recordings.yaml. Populate this PVC first:
+# builds/<build-id>/ contains a complete canonical materialization;
+# datasets/MOT17/ contains the original MOT17 dataset, including its split folders.
+materializations:
+  enabled: true
+  existingClaim: boxmot-materializations
+  mountPath: /materializations

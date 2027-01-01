@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from boxmot_platform.engine.streaming import capture
 
-from boxmot.engine.streaming import capture
 from boxmot.engine.tracking.timestamps import LiveTimestamps, SourceTimestamps
 
 
@@ -41,7 +41,7 @@ def test_capture_clock_is_explicit_and_does_not_consult_advertised_fps(monkeypat
     monkeypatch.setattr(cv2, "VideoCapture", lambda *_args: decoder)
     monkeypatch.setattr(capture.os, "dup2", lambda *_args: None)
     monkeypatch.setattr(capture, "time", SimpleNamespace(monotonic=lambda: next(clock), time=lambda: 500))
-    capture._capture("http://fixture", 10, SimpleNamespace(put=frames.append), threading.Event(), source)
+    capture._capture("http://fixture", 10, SimpleNamespace(put=frames.append), threading.Event(), source, "auto", "default")
     assert decoder.released
     assert [frame.timestamp_s for frame in frames] == pytest.approx(expected)
     assert [frame.captured_at for frame in frames] == [100, 100.2, 100.6]

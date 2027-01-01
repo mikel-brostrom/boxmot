@@ -19,7 +19,6 @@ from boxmot.attributes.crops import build_storyboard
 from boxmot.attributes.errors import AttributeAnalysisError, TransientAttributeError
 from boxmot.attributes.models import AttributeSample
 from boxmot.utils.config import ConfigurationError
-from boxmot.utils.dependencies import require_extra
 
 
 class HttpAttributeBackend(ABC):
@@ -29,7 +28,6 @@ class HttpAttributeBackend(ABC):
 
     def __init__(self, config: AttributeConfig) -> None:
         """Check optional dependencies, schemas, and credentials before connecting."""
-        require_extra("attributes", purpose=f"{self.name} track attribute extraction")
         self._httpx = import_module("httpx")
         self._jsonschema = import_module("jsonschema")
         referencing = import_module("referencing")

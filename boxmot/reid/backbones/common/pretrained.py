@@ -1,5 +1,5 @@
-# BoxMOT AGPL-3.0 license
-# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSE
+# BoxMOT Apache-2.0 license
+# Full license text: https://github.com/mikel-brostrom/boxmot/blob/master/LICENSES/Apache-2.0.txt
 
 from __future__ import annotations
 
@@ -53,15 +53,16 @@ def load_torch_url(
     *,
     filename: str | None = None,
     map_location: str | torch.device = "cpu",
-    weights_only: bool = False,
     sha256: str | None = None,
     logger=None,
 ) -> Any:
-    """Download a URL into the torch cache, verify it, and load it.
+    """Download a URL into the torch cache, verify it, and load restricted weights.
 
     ``sha256`` is intentionally checked before ``torch.load``.  A digest
     mismatch therefore cannot reach pickle deserialization, even when a
     corrupt or replaced file was already present in the local torch cache.
+    Only tensor state dictionaries and restricted checkpoint metadata are loaded;
+    checkpoint-defined Python objects are never unpickled unrestrictedly.
     """
     cached = resolve_torch_cache_path(url, filename)
     cached.parent.mkdir(parents=True, exist_ok=True)
@@ -81,7 +82,7 @@ def load_torch_url(
                 f"SHA-256 mismatch for pretrained checkpoint {cached}: "
                 f"expected {expected}, got {actual}"
             )
-    return torch.load(cached, map_location=map_location, weights_only=weights_only)
+    return torch.load(cached, map_location=map_location, weights_only=True)
 
 
 def load_hub_checkpoint(
@@ -90,7 +91,6 @@ def load_hub_checkpoint(
     filename: str | None = None,
     checkpoint_key: str | None = None,
     map_location: str | torch.device = "cpu",
-    weights_only: bool = False,
     sha256: str | None = None,
     logger=None,
 ) -> Mapping[str, Any]:
@@ -99,7 +99,6 @@ def load_hub_checkpoint(
         url,
         filename=filename,
         map_location=map_location,
-        weights_only=weights_only,
         sha256=sha256,
         logger=logger,
     )
@@ -111,11 +110,10 @@ def load_gdrive_url(
     *,
     filename: str,
     map_location: str | torch.device = "cpu",
-    weights_only: bool = False,
     quiet: bool = False,
     logger=None,
 ) -> Any:
-    """Download a Google Drive URL into the torch cache if needed and load it."""
+    """Download a Google Drive URL into the torch cache and load restricted weights."""
     import gdown
 
     cached = resolve_torch_cache_path(url, filename)
@@ -124,7 +122,7 @@ def load_gdrive_url(
         if logger is not None:
             logger.info(f"Downloading pretrained weights from {url}")
         gdown.download(url, str(cached), quiet=quiet)
-    return torch.load(cached, map_location=map_location, weights_only=weights_only)
+    return torch.load(cached, map_location=map_location, weights_only=True)
 
 
 def load_gdrive_checkpoint(
@@ -133,7 +131,6 @@ def load_gdrive_checkpoint(
     filename: str,
     checkpoint_key: str | None = None,
     map_location: str | torch.device = "cpu",
-    weights_only: bool = False,
     quiet: bool = False,
     logger=None,
 ) -> Mapping[str, Any]:
@@ -142,7 +139,6 @@ def load_gdrive_checkpoint(
         url,
         filename=filename,
         map_location=map_location,
-        weights_only=weights_only,
         quiet=quiet,
         logger=logger,
     )
@@ -207,7 +203,6 @@ def load_url_pretrained(
         filename=filename,
         checkpoint_key=checkpoint_key,
         logger=logger,
-        weights_only=False,
     )
     return load_partial_state_dict(
         model,

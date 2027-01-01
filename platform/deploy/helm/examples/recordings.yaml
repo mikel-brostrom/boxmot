@@ -1,0 +1,7 @@
+# Use with camera-registry.yaml or an existing registry-enabled installation.
+recordings:
+  enabled: true
+  persistence:
+    size: 20Gi
+    # Single-node Minikube. Use ReadWriteMany shared storage for multiple nodes.
+    accessModes: [ReadWriteOnce]

@@ -334,7 +334,7 @@ def test_training_only_memory_is_saved_only_in_resumable_checkpoint(tmp_path):
         best_mAP=0.0,
         training_state={"global_ap_state_dict": {"memory_step": torch.tensor(3)}},
     )
-    last = torch.load(last_path, weights_only=False)
+    last = torch.load(last_path, weights_only=True)
     assert last["training_state"]["global_ap_state_dict"]["memory_step"].item() == 3
 
     best_path = tmp_path / "best.pt"
@@ -347,7 +347,7 @@ def test_training_only_memory_is_saved_only_in_resumable_checkpoint(tmp_path):
         criterion_classifier=None,
         best_mAP=0.1,
     )
-    best = torch.load(best_path, weights_only=False)
+    best = torch.load(best_path, weights_only=True)
     assert "training_state" not in best
 
 

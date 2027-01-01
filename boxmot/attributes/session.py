@@ -1,10 +1,10 @@
-"""Background, sequence-aware attribute extraction with a PostgreSQL backlog."""
+"""Background, sequence-aware attribute extraction with pluggable storage."""
 
 from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Protocol
@@ -13,9 +13,9 @@ from uuid import uuid4
 from boxmot.attributes.config import AttributeConfig, resolve_attribute_config
 from boxmot.attributes.crops import encode_track_crop
 from boxmot.attributes.errors import TransientAttributeError
+from boxmot.attributes.local import LocalAttributeStorage
 from boxmot.attributes.models import AttributeResult, AttributeSample
-from boxmot.attributes.spool import AttributeSpool
-from boxmot.attributes.streams import CameraLease
+from boxmot.attributes.storage import AttributeStorage
 from boxmot.components.registry import LazyComponentRegistry
 from boxmot.structures import Frame, Tracks
 
@@ -46,6 +46,11 @@ class AttributeEnricher:
     isolates a new sequence without losing the old sequence's queued work.
     The context manager drains on normal exit and cancels on exceptional exit.
     Backend ownership transfers when the worker starts successfully.
+
+    By default, crops and outcomes are held in a temporary SQLite database
+    removed by ``close()``. A custom ``storage_factory`` can provide durable
+    storage. Set ``preserve_on_close`` only when an external journal owns
+    outstanding work and terminal events after this session stops.
     """
 
     def __init__(
@@ -53,9 +58,8 @@ class AttributeEnricher:
         config: AttributeConfig,
         *,
         backend: AttributeBackend | None = None,
-        ownership: CameraLease | None = None,
-        max_pending_jobs: int = 1000,
-        max_crop_bytes: int = 256 * 1024 * 1024,
+        storage_factory: Callable[[AttributeConfig, str], AttributeStorage] | None = None,
+        preserve_on_close: bool = False,
     ) -> None:
         if not isinstance(config, AttributeConfig):
             raise TypeError("config must be an AttributeConfig.")
@@ -63,18 +67,8 @@ class AttributeEnricher:
         self.run_id = uuid4().hex
         # The worker creates owned backends only after its thread has started.
         # Database or thread startup failure therefore cannot leak an HTTP client.
-        self._stream_owned = ownership is not None
-        self._spool = (
-            AttributeSpool(config, self.run_id)
-            if ownership is None
-            else AttributeSpool(
-                config,
-                self.run_id,
-                ownership=ownership,
-                max_pending_jobs=max_pending_jobs,
-                max_crop_bytes=max_crop_bytes,
-            )
-        )
+        self._preserve_on_close = preserve_on_close
+        self._spool = (storage_factory or LocalAttributeStorage)(config, self.run_id)
         self._backend = backend
         self._generation = 0
         self._sequence_id: str | None = None
@@ -352,7 +346,7 @@ class AttributeEnricher:
         """Release resources; consume ``finish()`` first to retain all outcomes."""
         if self._closed:
             return
-        if self._stream_owned:
+        if self._preserve_on_close:
             # The engine's camera journal owns terminal events and replay. Do not
             # consume those events or issue unfenced writes after ownership loss.
             self._accepting = False

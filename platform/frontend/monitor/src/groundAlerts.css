@@ -1,0 +1,48 @@
+.ground-alert-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.ground-alert-list button {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+.ground-alert-list button:hover {
+  border-color: var(--accent);
+}
+.ground-alert-list small,
+.ground-incident-evidence figcaption {
+  color: var(--muted);
+}
+.ground-alert-detail {
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  overflow-wrap: anywhere;
+}
+.ground-alert-detail .form-row {
+  margin-top: 14px;
+}
+.ground-incident-evidence {
+  margin: 16px 0;
+}
+.ground-incident-evidence svg {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  background: #f7faf8;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.ground-incident-evidence figcaption {
+  margin-top: 8px;
+  font-size: 0.8rem;
+}

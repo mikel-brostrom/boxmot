@@ -103,10 +103,11 @@ class _RuntimeMixin:
 
     @staticmethod
     def _capture_rng_state() -> dict:
-        """Capture process and accelerator RNG states for checkpoint resume."""
+        """Capture RNG state using tensors and plain values for restricted loading."""
+        numpy_state = np.random.get_state()
         state = {
             "python": random.getstate(),
-            "numpy": np.random.get_state(),
+            "numpy": (numpy_state[0], numpy_state[1].tolist(), *numpy_state[2:]),
             "torch": torch.get_rng_state(),
         }
         if torch.cuda.is_available():
@@ -122,7 +123,10 @@ class _RuntimeMixin:
             LOGGER.warning("Checkpoint has no RNG state; the next epoch will use its configured seeded RNG stream")
             return
         random.setstate(state["python"])
-        np.random.set_state(state["numpy"])
+        numpy_state = state["numpy"]
+        np.random.set_state(
+            (numpy_state[0], np.asarray(numpy_state[1], dtype=np.uint32), *numpy_state[2:])
+        )
         torch.set_rng_state(state["torch"].cpu())
         if torch.cuda.is_available() and state.get("cuda") is not None:
             torch.cuda.set_rng_state_all([rng_state.cpu() for rng_state in state["cuda"]])

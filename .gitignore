@@ -98,3 +98,10 @@ CMakeCache.txt
 CMakeFiles/
 CMakeInit.txt
 cmake_install.cmake
+
+# The monitor bundle is built by npm and the container builder.
+!platform/frontend/monitor/index.html
+platform/frontend/monitor/node_modules/
+platform/frontend/monitor/test-results/
+platform/frontend/monitor/playwright-report/
+platform/boxmot_platform/engine/monitoring/static/

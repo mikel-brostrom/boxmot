@@ -1,0 +1,67 @@
+# Single-node development profile. Pass --set-string image="$CAMERA_IMAGE".
+# Release name "boxmot", namespace "boxmot-helm":
+# Import the root .env into Secret boxmot-local; see docs/integrations/kubernetes.md.
+# DATABASE_URL must address boxmot-postgres:5432/boxmot and match POSTGRES_PASSWORD.
+database:
+  existingSecret: boxmot-local
+  urlKey: DATABASE_URL
+
+postgres:
+  enabled: true
+  passwordKey: POSTGRES_PASSWORD
+  persistence:
+    size: 1Gi
+    accessModes: [ReadWriteOnce]
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+cameraDefaults:
+  resources:
+    # The default MOT17 experiment uses YOLOX-X at 800 x 1440.
+    requests: {cpu: "1", memory: 1Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  models:
+    size: 1Gi
+    accessModes: [ReadWriteOnce]
+  outputs:
+    size: 1Gi
+    accessModes: [ReadWriteOnce]
+
+# Applied only with examples/camera-registry.yaml; static cameras keep the
+# cameraDefaults budget above. These budgets do not pin threads or cores.
+cameraRegistry:
+  maxConcurrentRecordings: 1
+  computeProfiles:
+    live:
+      resources:
+        requests: {cpu: "2"}
+        limits: {cpu: "3"}
+      env: {OMP_NUM_THREADS: "2", MKL_NUM_THREADS: "2"}
+    recording:
+      resources:
+        requests: {cpu: "2"}
+        limits: {cpu: "2"}
+      env: {OMP_NUM_THREADS: "2", MKL_NUM_THREADS: "2"}
+    materialized:
+      resources:
+        requests: {cpu: "1"}
+        limits: {cpu: "1"}
+      env: {OMP_NUM_THREADS: "1", MKL_NUM_THREADS: "1"}
+
+vllm:
+  resources:
+    requests: {cpu: "2", memory: 4Gi}
+    limits: {cpu: "4", memory: 8Gi}
+  persistence:
+    size: 3Gi
+    accessModes: [ReadWriteOnce]
+
+maintenance:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+
+cameras:
+  camera-01:
+    sourceSecret: {name: boxmot-local, key: CAMERA_01_URL}

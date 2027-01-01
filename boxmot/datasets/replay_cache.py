@@ -327,7 +327,7 @@ def _load_entry(
 
 
 def _write_entry(staging: Path, build: Path, manifest: DatasetManifest, signatures: dict, identity: dict) -> None:
-    stream = CachedVisionDataset._stream_sequence(
+    stream = CachedVisionDataset.stream_sequence(
         build,
         sequence_id=identity["sequence_id"],
         split=identity["split"],

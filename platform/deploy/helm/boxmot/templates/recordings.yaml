@@ -1,0 +1,4 @@
+{{- if .Values.recordings.enabled }}
+{{- $ctx := dict "root" . "component" "recordings" "name" (printf "%s-recordings" (include "boxmot.fullname" .)) "persistence" .Values.recordings.persistence }}
+{{ include "boxmot.pvc" $ctx }}
+{{- end }}

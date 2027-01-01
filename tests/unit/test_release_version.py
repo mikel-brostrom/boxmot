@@ -45,7 +45,7 @@ def _commit(root: Path) -> None:
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Create a dependency-free editable package using the repository's pinned uv."""
     if shutil.which("uv") is None:
-        pytest.skip("Release bump integration checks require uv 0.12.4.")
+        pytest.skip("Release bump integration checks require the repository's pinned uv executable.")
     root = tmp_path / "project"
     root.mkdir()
     monkeypatch.setenv("UV_OFFLINE", "1")
@@ -56,7 +56,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     (root / "pyproject.toml").write_text(
         '[project]\nname = "boxmot"\nversion = "1.2.3"\nrequires-python = ">=3.11"\n'
         'dependencies = []\n\n[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n'
-        '\n[tool.uv]\nrequired-version = "==0.12.4"\n',
+        '\n[tool.uv]\nrequired-version = "==0.13.7"\n',
         encoding="utf-8",
     )
     (root / "boxmot").mkdir()
