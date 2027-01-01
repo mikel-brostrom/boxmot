@@ -11,6 +11,8 @@ import type {
 } from "./liveSync";
 import { TrajectoryHistory } from "./trajectories";
 import type { TrackTrajectory, TrajectoryFrame } from "./trajectories";
+import type { HeatmapSnapshot } from "./heatmap";
+import { useCameraHeatmap } from "./useCameraHeatmap";
 
 export type FeedState = {
   frame: Frame | null;
@@ -25,6 +27,7 @@ export type FeedState = {
   trajectories?: TrackTrajectory[];
   trajectoryStatus?: string;
   trajectoryFrames?: TrajectoryFrame[];
+  heatmap?: HeatmapSnapshot;
   recordingPlaying?: boolean;
   recordingWorker?: boolean;
   onRecordingWorkerFailure?: () => void;
@@ -109,12 +112,14 @@ function NetworkCameraFeed({
   at,
   onSnapshot,
   showTrajectories,
+  showHeatmap,
   liveSync,
   children,
 }: {
   camera: Camera;
   at: number | null;
   showTrajectories: boolean;
+  showHeatmap: boolean;
   liveSync?: LiveSyncBinding;
   onSnapshot: (
     id: string,
@@ -146,6 +151,11 @@ function NetworkCameraFeed({
   );
   const fps = Math.max(0.1, Math.min(30, camera.live?.fps || 1));
   const maxAge = Math.max(0.1, camera.live?.max_age_s || 5);
+  const { heatmap, updateHeatmap } = useCameraHeatmap(
+    showHeatmap && at === null && !useVideo && active,
+    frame,
+    Math.max(5, 3 / fps),
+  );
   const history = useRef(new TrajectoryHistory());
   const [trajectories, setTrajectories] = useState<TrackTrajectory[]>([]);
   const frameRef = useRef(frame);
@@ -213,6 +223,7 @@ function NetworkCameraFeed({
     let lastFresh = 0;
     const cadence = new CameraSnapshotCadence(live && at === null);
     const publish = (next: Frame | null, force = false) => {
+      updateHeatmap(next);
       if (next?.live_blob) urls.current.add(next.image);
       if (trajectoryEnabledRef.current) {
         setTrajectories(history.current.push(next, Math.max(5, 3 / fps)));
@@ -367,6 +378,7 @@ function NetworkCameraFeed({
       {children({
         frame: frameAt === at ? frame : null,
         trajectories: trajectoryEnabled ? trajectories : [],
+        heatmap,
         trackingFps,
         failed,
         statusText:
@@ -418,10 +430,13 @@ export function CameraFeed(
   > & {
     showTrajectories: boolean;
     onToggleTrajectories: () => void;
+    onToggleHeatmap: () => void;
     children: (
       state: FeedState & {
         showTrajectories: boolean;
         onToggleTrajectories: () => void;
+        showHeatmap: boolean;
+        onToggleHeatmap: () => void;
       },
     ) => React.ReactNode;
   },
@@ -431,12 +446,15 @@ export function CameraFeed(
       ...state,
       showTrajectories: props.showTrajectories,
       onToggleTrajectories: props.onToggleTrajectories,
+      showHeatmap: props.showHeatmap,
+      onToggleHeatmap: props.onToggleHeatmap,
     });
   return props.camera.source_type === "recording" ? (
     <RecordingPlayer
       camera={props.camera}
       onSnapshot={props.onSnapshot}
       showTrajectories={props.showTrajectories}
+      showHeatmap={props.showHeatmap}
     >
       {render}
     </RecordingPlayer>

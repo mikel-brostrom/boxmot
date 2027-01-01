@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import type { Frame, Track } from "./domain.ts";
+import { heatmapColor } from "./heatmap.ts";
+import type { HeatmapSnapshot } from "./heatmap.ts";
 import type { IncidentZone } from "./incidents.ts";
 import {
   buildRecordingScene,
@@ -81,6 +83,14 @@ const request = (
   ...overrides,
 });
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+const heatmap = (
+  overrides: Partial<HeatmapSnapshot> = {},
+): HeatmapSnapshot => ({
+  columns: 32,
+  rows: 24,
+  cells: [{ column: 8, row: 6, seconds: 2, intensity: 0.5 }],
+  ...overrides,
+});
 
 test("scene letterboxing and hit polygons preserve the original frame coordinates", () => {
   const scene = buildRecordingScene(request());
@@ -276,12 +286,77 @@ test("backing allocation is bounded even for high-density large viewports", () =
     assert.throws(() => buildRecordingScene(request(invalid)), /dimensions/);
 });
 
+test("heatmap cells align with the letterboxed source and do not alter object hit targets", () => {
+  const plain = buildRecordingScene(request());
+  const scene = buildRecordingScene(request({ heatmap: heatmap() }));
+  assert.deepEqual(scene.heatmap, [
+    {
+      x: 100,
+      y: 150,
+      width: 12.5,
+      height: 200 / 24,
+      color: heatmapColor(0.5),
+    },
+  ]);
+  assert.deepEqual(scene.tracks, plain.tracks);
+  assert.deepEqual(plain.heatmap, []);
+});
+
+test("heatmap rendering discards invalid cells and bounds input to one grid", () => {
+  const valid = heatmap().cells[0];
+  const invalid = [
+    { column: -1 },
+    { column: 32 },
+    { row: -1 },
+    { row: 24 },
+    { column: 1.5 },
+    { seconds: 0 },
+    { seconds: NaN },
+    { intensity: 0 },
+    { intensity: 2 },
+    { intensity: Infinity },
+  ].map((values) => ({ ...valid, ...values }));
+  const filtered = buildRecordingScene(
+    request({ heatmap: heatmap({ cells: [...invalid, valid, valid] }) }),
+  );
+  assert.equal(filtered.heatmap.length, 1);
+  for (const dimensions of [
+    { columns: 0 },
+    { rows: -1 },
+    { columns: NaN },
+    { rows: 1.5 },
+    { columns: 33 },
+  ]) {
+    const scene = buildRecordingScene(
+      request({ heatmap: heatmap(dimensions) }),
+    );
+    assert.deepEqual(scene.heatmap, []);
+  }
+  const cells = Array.from({ length: 32 * 24 }, (_, index) => ({
+    column: index % 32,
+    row: Math.floor(index / 32),
+    seconds: 1,
+    intensity: 1,
+  }));
+  Object.defineProperty(cells, 32 * 24, {
+    get() {
+      assert.fail("Rendering must not inspect cells beyond the grid limit.");
+    },
+  });
+  assert.equal(
+    buildRecordingScene(request({ heatmap: heatmap({ cells }) })).heatmap
+      .length,
+    32 * 24,
+  );
+});
+
 type Call = {
   name: string;
   args: unknown[];
   alpha: unknown;
   width: unknown;
   color: unknown;
+  fillColor: unknown;
 };
 function drawingContext(fail = false) {
   const calls: Call[] = [];
@@ -296,6 +371,7 @@ function drawingContext(fail = false) {
           alpha: target.globalAlpha,
           width: target.lineWidth,
           color: target.strokeStyle,
+          fillColor: target.fillStyle,
         });
         if (fail && key === "drawImage")
           throw new Error("Drawing fixture failed.");
@@ -317,12 +393,19 @@ test("canvas composition draws the source first and preserves overlay styles and
       showRules: true,
       zones: [zone()],
       showTrajectories: true,
+      heatmap: heatmap(),
     }),
   );
   const { context, calls } = drawingContext();
   drawRecordingScene(context, {} as ImageBitmap, scene);
   const firstStroke = calls.findIndex(({ name }) => name === "stroke");
-  assert.ok(calls.findIndex(({ name }) => name === "drawImage") < firstStroke);
+  const imageDraw = calls.findIndex(({ name }) => name === "drawImage");
+  const heatmapDraw = calls.findIndex(
+    ({ name, fillColor }) =>
+      name === "fillRect" && fillColor === heatmapColor(0.5),
+  );
+  assert.ok(imageDraw < heatmapDraw && heatmapDraw < firstStroke);
+  assert.deepEqual(calls[heatmapDraw].args, [100, 150, 12.5, 200 / 24]);
   assert.equal(calls[firstStroke].color, "#f7d676");
   assert.ok(
     calls.some(
@@ -391,7 +474,12 @@ test("worker rendering reuses one surface, closes source bitmaps and returns sou
   const environment = workerEnvironment(context);
   const render = recordingFrameRenderer();
   const result = await render(
-    request({ showRules: true, zones: [zone()], showTrajectories: true }),
+    request({
+      showRules: true,
+      zones: [zone()],
+      showTrajectories: true,
+      heatmap: heatmap(),
+    }),
     () => true,
   );
   assert.deepEqual(result?.tracks, [
@@ -407,6 +495,12 @@ test("worker rendering reuses one surface, closes source bitmaps and returns sou
   ]);
   assert.deepEqual(result?.ruleLabels, ["Rule Entrance: 1 inside"]);
   assert.deepEqual(result?.trajectoryIds, [7]);
+  assert.ok(
+    environment.calls.some(
+      ({ name, fillColor }) =>
+        name === "fillRect" && fillColor === heatmapColor(0.5),
+    ),
+  );
   await render(request({ id: 2, width: 800, height: 400 }), () => true);
   assert.equal(environment.canvases.length, 1);
   assert.deepEqual(

@@ -26,6 +26,7 @@ import { recordingWork } from "./recordingStatus";
 import { supportsRecordingWorker } from "./RecordingCanvas";
 import { buildTrajectories } from "./trajectories";
 import type { TrackTrajectory, TrajectoryFrame } from "./trajectories";
+import { useCameraHeatmap } from "./useCameraHeatmap";
 
 const trajectoryKey = (frame: Frame): string =>
   `${frame.camera_id}:${frame.session_id}:${frame.generation}:${frame.frame_index}:${frame.timestamp_s}`;
@@ -38,11 +39,13 @@ const subscribeBudget = (notify: () => void) =>
 export function RecordingPlayer({
   camera,
   showTrajectories,
+  showHeatmap,
   onSnapshot,
   children,
 }: {
   camera: Camera;
   showTrajectories: boolean;
+  showHeatmap: boolean;
   onSnapshot: (
     id: string,
     frame: Frame | null,
@@ -57,7 +60,7 @@ export function RecordingPlayer({
   const [runId, setRunId] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [index, setIndex] = useState(0);
-  const [frame, setFrame] = useState<Frame | null>(null);
+  const [frame, setFrameState] = useState<Frame | null>(null);
   const [playing, setPlaying] = useState(false);
   const [workerFailed, setWorkerFailed] = useState(false);
   const [, refreshDecoded] = useState(0);
@@ -106,6 +109,18 @@ export function RecordingPlayer({
   );
   const count = run?.processed_frames ?? 0;
   const runFps = run?.fps || 1;
+  const { heatmap, updateHeatmap } = useCameraHeatmap(
+    showHeatmap && visible,
+    frame,
+    Math.max(5, 3 / runFps),
+  );
+  const setFrame = useCallback(
+    (next: Frame | null) => {
+      updateHeatmap(next);
+      setFrameState(next);
+    },
+    [updateHeatmap],
+  );
   const runWidth = run?.width || 1;
   const runHeight = run?.height || 1;
   const budgetKey = `${camera.id}/${runId}`;
@@ -541,6 +556,7 @@ export function RecordingPlayer({
     available &&
     (!visibleFrame || visibleFrame.frame_index !== index || keepWorkerFrame);
   const seek = (value: number) => {
+    updateHeatmap(null);
     buffer.current?.clearHistory();
     setTrajectoryEpoch((epoch) => epoch + 1);
     setPlaying(false);
@@ -760,6 +776,7 @@ export function RecordingPlayer({
     <div ref={element} className="camera-feed">
       {children({
         frame: visibleFrame,
+        heatmap,
         failed: Boolean(error),
         paused: !playing,
         video: null,

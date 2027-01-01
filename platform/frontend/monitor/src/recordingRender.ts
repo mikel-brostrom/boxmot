@@ -1,5 +1,7 @@
 import { identityKey, label, polygon } from "./domain.ts";
 import type { Frame, Identity, Track } from "./domain.ts";
+import { heatmapColor } from "./heatmap.ts";
+import type { HeatmapSnapshot } from "./heatmap.ts";
 import { lineSideLabels } from "./incidents.ts";
 import type { IncidentZone } from "./incidents.ts";
 import { ruleFrameCount } from "./rulePreview.ts";
@@ -17,6 +19,7 @@ export type RecordingRenderRequest = {
   selected: Identity | null;
   showRules: boolean;
   showTrajectories: boolean;
+  heatmap?: HeatmapSnapshot;
   width: number;
   height: number;
   pixelRatio: number;
@@ -64,6 +67,13 @@ export type RecordingScene = {
   pixelWidth: number;
   pixelHeight: number;
   image: { x: number; y: number; width: number; height: number; scale: number };
+  heatmap: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    color: string;
+  }[];
   tracks: RenderTrack[];
   rules: RenderRule[];
   guides: { start: RenderPoint; end: RenderPoint; color: string }[];
@@ -73,6 +83,7 @@ export type RecordingScene = {
 /** Limit one backing surface to 32 MiB, independently of display pixel density. */
 export const MAX_RENDER_PIXELS = 8 * 1024 * 1024;
 const MAX_RENDER_SIDE = 4096;
+const MAX_HEATMAP_CELLS = 32 * 24;
 const FONT = 'Inter, ui-sans-serif, -apple-system, "Segoe UI", sans-serif';
 
 function validTrack(track: Track): boolean {
@@ -123,6 +134,48 @@ export function buildRecordingScene(
     image.x + x * scale,
     image.y + y * scale,
   ];
+  const heatmap: RecordingScene["heatmap"] = [];
+  const activity = request.heatmap;
+  if (
+    activity &&
+    Number.isSafeInteger(activity.columns) &&
+    Number.isSafeInteger(activity.rows) &&
+    activity.columns > 0 &&
+    activity.rows > 0 &&
+    activity.columns * activity.rows <= MAX_HEATMAP_CELLS &&
+    Array.isArray(activity.cells)
+  ) {
+    const cellWidth = image.width / activity.columns;
+    const cellHeight = image.height / activity.rows;
+    const seen = new Set<number>();
+    for (const cell of activity.cells.slice(0, MAX_HEATMAP_CELLS)) {
+      if (
+        !cell ||
+        !Number.isSafeInteger(cell.column) ||
+        !Number.isSafeInteger(cell.row) ||
+        cell.column < 0 ||
+        cell.column >= activity.columns ||
+        cell.row < 0 ||
+        cell.row >= activity.rows ||
+        !Number.isFinite(cell.seconds) ||
+        cell.seconds <= 0 ||
+        !Number.isFinite(cell.intensity) ||
+        cell.intensity <= 0 ||
+        cell.intensity > 1
+      )
+        continue;
+      const key = cell.row * activity.columns + cell.column;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      heatmap.push({
+        x: image.x + cell.column * cellWidth,
+        y: image.y + cell.row * cellHeight,
+        width: cellWidth,
+        height: cellHeight,
+        color: heatmapColor(cell.intensity),
+      });
+    }
+  }
   const tracks: RenderTrack[] = [];
   const guides: RecordingScene["guides"] = [];
   frame.tracks.slice(0, 4096).forEach((track, trackIndex) => {
@@ -302,6 +355,7 @@ export function buildRecordingScene(
     pixelWidth: Math.max(1, Math.floor(width * density)),
     pixelHeight: Math.max(1, Math.floor(height * density)),
     image,
+    heatmap,
     tracks,
     rules,
     guides,
@@ -366,6 +420,10 @@ export function drawRecordingScene(
     context.rect(image.x, image.y, image.width, image.height);
     context.clip();
     context.drawImage(source, image.x, image.y, image.width, image.height);
+    for (const cell of scene.heatmap) {
+      context.fillStyle = cell.color;
+      context.fillRect(cell.x, cell.y, cell.width, cell.height);
+    }
     for (const rule of scene.rules) {
       path(context, rule.points, !rule.line);
       if (!rule.line) {

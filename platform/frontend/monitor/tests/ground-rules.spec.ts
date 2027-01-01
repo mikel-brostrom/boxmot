@@ -263,7 +263,10 @@ test("a calibration change hides old geometry and requires a newly drawn rule", 
     [1, 3],
   ]);
   await page.getByRole("button", { name: "Save rule", exact: true }).click();
-  await expect(panel(page).locator(".ground-rule")).toHaveCount(1);
+  // The draft also has .ground-rule; wait for the persisted overlay to replace it.
+  await expect(
+    panel(page).getByLabel("Old floor ground-plane rule", { exact: true }),
+  ).toHaveCount(1);
   const firstRevision = (await savedZones(page))[0].revision;
   state.epoch += 1;
   await expect(panel(page).locator(".ground-rule")).toHaveCount(0);

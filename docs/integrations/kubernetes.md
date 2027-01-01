@@ -739,6 +739,22 @@ live previews accumulate incoming observations while the view is active.
 Raw **Live video** and individual frames on the shared archive timeline do not
 provide trajectory overlays. Switch to tracked frames for live trajectories.
 
+Use **Heatmap** beside **Trajectories** below a video or the live bird’s-eye map
+to show where objects spend time. Each view is off by default and accumulates
+only observations received while its heatmap is enabled and visible. Camera
+views use box centroids; the map uses calibrated ground positions and counts
+each confirmed global identity once, including objects seen by several cameras.
+The rolling window covers 60 seconds of source time, with one-second bins.
+Colors show relative observed object-seconds within that view, rather than raw
+frame counts, so a higher frame rate does not make stationary objects hotter.
+
+Recording heatmaps accumulate during playback and freeze when paused. Seeking
+or changing runs starts a new heatmap; earlier frames are not fetched to fill
+it. Live interruptions, tracking-session changes and BEV calibration changes
+also reset activity. These overlays are browser-local and are not saved to the
+database. Raw **Live video** and individual archive frames do not accumulate
+heatmaps; use tracked frames or recording playback.
+
 Use **Camera group** to choose **All cameras**, a named group or **Ungrouped
 cameras** when available. Groups are the same saved camera sets used by the
 [Calibration workspace](#camera-calibration). The choice carries between Live view, Recordings

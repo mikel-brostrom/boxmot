@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { apiFetch } from "./auth.ts";
 import type { Camera } from "./domain";
 import type { CameraGroup } from "./groups";
+import { groundHeatmapPoints, groundHeatmapScope } from "./groundHeatmap.ts";
 import {
   GroundRuleOverlay,
   GroundRulesEditor,
@@ -27,6 +28,12 @@ import {
   readGroundView,
 } from "./groundView.ts";
 import type { GroundView } from "./groundView.ts";
+import {
+  HEATMAP_WINDOW_SECONDS,
+  HeatmapHistory,
+  heatmapColor,
+} from "./heatmap.ts";
+import type { HeatmapSnapshot } from "./heatmap.ts";
 import { globalTrackColor } from "./trackColors.ts";
 import { globalTrackLabel } from "./trackIdentity.ts";
 import type { GlobalTrackSelection } from "./trackIdentity.ts";
@@ -80,6 +87,14 @@ export function BirdsEyeView({
     null,
   );
   const [showRules, setShowRules] = useState(true);
+  const [showHeatmap, setShowHeatmap] = useState(false);
+  const [mapVisible, setMapVisible] = useState(false);
+  const mapRef = useRef<HTMLDivElement>(null);
+  const [heatmapHistory] = useState(() => new HeatmapHistory());
+  const [heatmapSnapshot, setHeatmapSnapshot] = useState<{
+    scope: string;
+    activity: HeatmapSnapshot;
+  } | null>(null);
   const [showTrajectories, setShowTrajectories] = useState(() => {
     try {
       return localStorage.getItem(trajectoriesStorageKey) === "true";
@@ -216,6 +231,41 @@ export function BirdsEyeView({
   const cameraName = (id: string) =>
     cameras.find((camera) => camera.id === id)?.name || id;
   const ready = view?.status === "ready" && !stale && !failed && !hidden;
+  const heatmapScope = view && bounds ? groundHeatmapScope(view, bounds) : null;
+  const heatmapActive = showHeatmap && ready && mapVisible;
+  const heatmap =
+    heatmapActive && heatmapSnapshot?.scope === heatmapScope
+      ? heatmapSnapshot.activity
+      : null;
+  useEffect(() => {
+    const element = mapRef.current;
+    if (!element) {
+      setMapVisible(false);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) =>
+      setMapVisible(entry.isIntersecting),
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [scope, Boolean(bounds)]);
+  useEffect(() => {
+    if (!heatmapActive || !view || !bounds || !heatmapScope) {
+      heatmapHistory.clear();
+      setHeatmapSnapshot(null);
+      return;
+    }
+    heatmapHistory.push(
+      heatmapScope,
+      view.generated_at,
+      groundHeatmapPoints(view, bounds, elapsed),
+      Math.min(view.max_age_s, 2),
+    );
+    setHeatmapSnapshot({
+      scope: heatmapScope,
+      activity: heatmapHistory.snapshot(view.generated_at + elapsed),
+    });
+  }, [heatmapActive, heatmapScope, view, bounds, elapsed, heatmapHistory]);
   const ruleScope: GroundRuleScope | null = !enabled
     ? null
     : view?.calibration_version && view.calibration_epoch != null
@@ -316,6 +366,7 @@ export function BirdsEyeView({
         </div>
       ) : bounds && project && grid ? (
         <div
+          ref={mapRef}
           className={`ground-view-map${rulesEnabled && rules.open && rules.draft ? " ground-view-drawing" : ""}`}
         >
           <svg
@@ -409,6 +460,41 @@ export function BirdsEyeView({
                   </title>
                 </polygon>
               ))}
+              {showHeatmap && (
+                <g
+                  className="ground-heatmap"
+                  role="img"
+                  aria-label={`${group.name} ground activity heatmap`}
+                >
+                  <title>
+                    Observed activity in the last {HEATMAP_WINDOW_SECONDS}{" "}
+                    seconds; each global identity is counted once across
+                    cameras.
+                  </title>
+                  {heatmap?.cells.map((cell) => {
+                    const width = (bounds.maxX - bounds.minX) / heatmap.columns;
+                    const height = (bounds.maxY - bounds.minY) / heatmap.rows;
+                    const topLeft = project([
+                      bounds.minX + cell.column * width,
+                      bounds.maxY - cell.row * height,
+                    ]);
+                    const bottomRight = project([
+                      bounds.minX + (cell.column + 1) * width,
+                      bounds.maxY - (cell.row + 1) * height,
+                    ]);
+                    return (
+                      <rect
+                        key={`${cell.column}:${cell.row}`}
+                        x={topLeft[0]}
+                        y={topLeft[1]}
+                        width={bottomRight[0] - topLeft[0]}
+                        height={bottomRight[1] - topLeft[1]}
+                        fill={heatmapColor(cell.intensity)}
+                      />
+                    );
+                  })}
+                </g>
+              )}
               {rulesEnabled &&
                 showRules &&
                 activeRules.map((rule) => (
@@ -571,6 +657,16 @@ export function BirdsEyeView({
           />
           Trajectories
         </label>
+        <label title="Show where confirmed identities have spent time while this map is visible. Shared identities count once across cameras.">
+          <input
+            type="checkbox"
+            aria-label="Show heatmap in bird’s-eye view"
+            checked={showHeatmap}
+            disabled={!enabled}
+            onChange={(event) => setShowHeatmap(event.target.checked)}
+          />
+          Heatmap
+        </label>
         {rulesEnabled && (
           <button
             type="button"
@@ -583,6 +679,25 @@ export function BirdsEyeView({
           </button>
         )}
       </div>
+      {showHeatmap && !needsCalibration && (
+        <div className="ground-heatmap-legend">
+          <span>Observed activity · last {HEATMAP_WINDOW_SECONDS}s</span>
+          <span className="ground-heatmap-scale">
+            Low{" "}
+            <span
+              aria-hidden="true"
+              style={{
+                background: `linear-gradient(90deg, ${[0.05, 0.25, 0.5, 0.75, 1].map(heatmapColor).join(", ")})`,
+              }}
+            />{" "}
+            High
+          </span>
+          <small>
+            Collected while enabled and visible. Relative time spent; shared
+            identities count once. Resets after interruptions.
+          </small>
+        </div>
+      )}
       {rulesEnabled && showRules && !needsCalibration && (
         <div className="camera-rule-status" role="status">
           {rules.loadError

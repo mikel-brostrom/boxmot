@@ -6,6 +6,7 @@ import {
   type Identity,
   type Track,
 } from "./domain";
+import type { HeatmapSnapshot } from "./heatmap";
 import type { IncidentZone } from "./incidents";
 import { recordingTime } from "./recordingPlayback";
 import type {
@@ -30,6 +31,7 @@ type Props = {
   selected: Identity | null;
   showRules: boolean;
   showTrajectories: boolean;
+  heatmap?: HeatmapSnapshot;
   width: number;
   height: number;
   choose: (frame: Frame, track: Track) => void;
@@ -48,6 +50,7 @@ function sameRender(left: Props, right: Props): boolean {
     left.selected === right.selected &&
     left.showRules === right.showRules &&
     left.showTrajectories === right.showTrajectories &&
+    left.heatmap === right.heatmap &&
     left.width === right.width &&
     left.height === right.height
   );
@@ -131,6 +134,7 @@ export function RecordingCanvas(props: Props) {
         selected: current.selected,
         showRules: current.showRules,
         showTrajectories: current.showTrajectories,
+        heatmap: current.heatmap,
         width: current.width,
         height: current.height,
         pixelRatio: window.devicePixelRatio || 1,
@@ -215,6 +219,7 @@ export function RecordingCanvas(props: Props) {
     props.selected,
     props.showRules,
     props.showTrajectories,
+    props.heatmap,
     props.width,
     props.height,
   ]);
@@ -292,7 +297,11 @@ export function RecordingCanvas(props: Props) {
               <span key={index} role="img" aria-label={text} />
             ))}
             {presented.result.trajectoryIds.map((id) => (
-              <span key={id} role="img" aria-label={`Trajectory for track ${id}`} />
+              <span
+                key={id}
+                role="img"
+                aria-label={`Trajectory for track ${id}`}
+              />
             ))}
           </div>
           {focused !== null && (

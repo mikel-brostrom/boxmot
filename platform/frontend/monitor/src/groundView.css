@@ -38,6 +38,34 @@
   vector-effect: non-scaling-stroke;
   pointer-events: none;
 }
+.ground-heatmap,
+.ground-heatmap * {
+  pointer-events: none;
+}
+.ground-heatmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 18px;
+  padding: 10px 22px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.ground-heatmap-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.ground-heatmap-scale > span {
+  width: 72px;
+  height: 7px;
+  border-radius: 4px;
+}
+.ground-heatmap-legend small {
+  flex-basis: 100%;
+  line-height: 1.5;
+}
 .ground-view-map {
   position: relative;
   background: #f7faf8;
@@ -176,7 +204,8 @@
 }
 @container (max-width: 600px) {
   .ground-view-header,
-  .ground-view-status {
+  .ground-view-status,
+  .ground-heatmap-legend {
     padding: 14px;
   }
   .ground-view-map svg {

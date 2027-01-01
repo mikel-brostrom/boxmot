@@ -345,6 +345,8 @@ camera, then draw that camera's region or line. Each copy can be edited independ
 Count-only regions create no alerts. Review
 retained evidence alongside live counts, queue dwell statistics and activity
 heatmaps; see [incident rules and analytics](docs/integrations/kubernetes.md#incident-rules-and-analytics).
+Enable **Heatmap** beside **Trajectories** below a video or the live bird’s-eye
+map to overlay the last 60 seconds of observed activity.
 Its Python package, frontend,
 Docker images, and Helm charts live under `platform/`.
 The dashboard stays open by default. Configure optional [OpenID Connect sign-in](docs/integrations/kubernetes.md#optional-oidc-sign-in)

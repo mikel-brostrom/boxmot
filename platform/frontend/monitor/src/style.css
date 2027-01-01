@@ -599,6 +599,39 @@ main {
   cursor: pointer;
   stroke: currentColor;
 }
+.camera-heatmap {
+  pointer-events: none;
+}
+.camera-heatmap-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 14px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.camera-heatmap-legend small {
+  flex-basis: 100%;
+}
+.camera-heatmap-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.camera-heatmap-scale i {
+  width: 56px;
+  height: 7px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    hsl(240 95% 50% / 0.15),
+    hsl(180 95% 50% / 0.25),
+    hsl(120 95% 50% / 0.35),
+    hsl(60 95% 50% / 0.45),
+    hsl(0 95% 50% / 0.55)
+  );
+}
 .track-selection-guides {
   fill: none;
   stroke: currentColor;

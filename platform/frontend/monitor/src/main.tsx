@@ -81,6 +81,8 @@ import {
   type TrajectoryFrame,
 } from "./trajectories";
 import { AssociationStatus, GlobalIdentity } from "./Association";
+import { HeatmapOverlay } from "./HeatmapOverlay";
+import type { HeatmapSnapshot } from "./heatmap";
 import {
   associationInScope,
   camerasInScope,
@@ -270,6 +272,9 @@ function CameraView({
   onFramePresented,
   showTrajectories,
   onToggleTrajectories,
+  heatmap,
+  showHeatmap,
+  onToggleHeatmap,
   showRules,
   rulesAvailable,
   onToggleRules,
@@ -301,6 +306,9 @@ function CameraView({
   onFramePresented?: (frame: Frame) => void;
   showTrajectories: boolean;
   onToggleTrajectories: () => void;
+  heatmap?: HeatmapSnapshot;
+  showHeatmap: boolean;
+  onToggleHeatmap: () => void;
   showRules: boolean;
   rulesAvailable: boolean;
   onToggleRules: () => void;
@@ -445,6 +453,7 @@ function CameraView({
             selected={selected}
             showRules={rulesAvailable && showRules}
             showTrajectories={showTrajectories}
+            heatmap={showHeatmap ? heatmap : undefined}
             width={imageSize.width}
             height={imageSize.height}
             choose={choose}
@@ -468,6 +477,14 @@ function CameraView({
               width={frame.width}
               height={frame.height}
             />
+            {showHeatmap && !historical && heatmap && (
+              <HeatmapOverlay
+                heatmap={heatmap}
+                width={frame.width}
+                height={frame.height}
+                label={`${cameraName} activity heatmap`}
+              />
+            )}
             {rulesAvailable && showRules && (
               <VideoRules
                 zones={rules.zones}
@@ -669,6 +686,24 @@ function CameraView({
           />
           Trajectories
         </label>
+        <label
+          title={
+            videoMode
+              ? "Switch to tracked frames to show activity."
+              : historical
+                ? "Heatmaps are available in live tracked frames and recording playback."
+                : "Show where tracked objects spend time while this view is open."
+          }
+        >
+          <input
+            type="checkbox"
+            aria-label={`Show heatmap for ${camera.id}`}
+            checked={showHeatmap}
+            disabled={videoMode || historical}
+            onChange={onToggleHeatmap}
+          />
+          Heatmap
+        </label>
         {showTrajectories && !videoMode && !historical && trajectoryStatus && (
           <span role="status">{trajectoryStatus}</span>
         )}
@@ -678,6 +713,23 @@ function CameraView({
           </button>
         )}
       </div>
+      {showHeatmap && !videoMode && !historical && (
+        <div className="camera-heatmap-legend">
+          <span>
+            {heatmap?.cells.length
+              ? "Observed activity · last 60s"
+              : "Collecting activity…"}
+          </span>
+          <span className="camera-heatmap-scale">
+            Less <i aria-hidden="true" /> More
+          </span>
+          <small>
+            {recording
+              ? "Time at box centroids during playback. Resets on seek or run change."
+              : "Time at box centroids observed in this view. Resets after interruptions."}
+          </small>
+        </div>
+      )}
       {rulesAvailable && showRules && !videoMode && (
         <div className="camera-rule-status">
           {rules.status !== "ready" ? (
@@ -762,6 +814,9 @@ function App() {
     () => new Set(),
   );
   const [trajectoryCameras, setTrajectoryCameras] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [heatmapCameras, setHeatmapCameras] = useState<Set<string>>(
     () => new Set(),
   );
   const [workspace, updateWorkspace] = useState<WorkspaceName>(() =>
@@ -874,6 +929,15 @@ function App() {
             : groupScopeKey(scope, groups)
         }
         trajectoryCameras={trajectoryCameras}
+        heatmapCameras={heatmapCameras}
+        toggleHeatmap={(cameraId) =>
+          setHeatmapCameras((previous) => {
+            const next = new Set(previous);
+            if (next.has(cameraId)) next.delete(cameraId);
+            else next.add(cameraId);
+            return next;
+          })
+        }
         hiddenRuleCameras={hiddenRuleCameras}
         toggleRules={(cameraId) =>
           setHiddenRuleCameras((previous) => {
@@ -962,6 +1026,8 @@ function ObservationWorkspace({
   toggleRules,
   trajectoryCameras,
   toggleTrajectory,
+  heatmapCameras,
+  toggleHeatmap,
   workspace,
   setWorkspace,
   scope,
@@ -993,6 +1059,8 @@ function ObservationWorkspace({
   toggleRules: (cameraId: string) => void;
   trajectoryCameras: Set<string>;
   toggleTrajectory: (cameraId: string) => void;
+  heatmapCameras: Set<string>;
+  toggleHeatmap: (cameraId: string) => void;
   workspace: WorkspaceName;
   setWorkspace: (workspace: WorkspaceName) => void;
   scope: string;
@@ -1975,6 +2043,8 @@ function ObservationWorkspace({
                                 : undefined
                             }
                             showTrajectories={trajectoryCameras.has(camera.id)}
+                            showHeatmap={heatmapCameras.has(camera.id)}
+                            onToggleHeatmap={() => toggleHeatmap(camera.id)}
                             onToggleTrajectories={() =>
                               toggleTrajectory(camera.id)
                             }
